@@ -44,3 +44,12 @@
   (if-not (db-up?)
     (println "SKIP the-columns-exist-in-the-schema: no database")
     (is (= [] (db/get-subtree -1 -1 hsp/panel-topic-columns)))))
+
+(deftest current-index-finds-the-open-topic
+  ;; reveal-current! scrolls to this index after a topic opens. A click on a
+  ;; row opened that topic and the old reset key sent the panel to the top.
+  (let [row (fn [id current?] {:topic {:topics/id id} :current? current?})]
+    (testing "the display order of the current row"
+      (is (= 2 (hsp/current-index [(row 1 false) (row 2 false) (row 3 true)]))))
+    (testing "nil when no row is current, as for a flattened PDF page"
+      (is (nil? (hsp/current-index [(row 1 false) (row 2 false)]))))))
