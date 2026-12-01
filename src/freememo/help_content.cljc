@@ -597,7 +597,7 @@
              :detail "The ⋯ button in that menu turns context on or off and sets how many pages it takes. Compare models… there runs the same content through two or more card models side by side, so you keep the set you prefer. Each model is a separate, billed generation."
              :commands #{:compare-card-gen}}
             {:label "Curate"
-             :detail "Add a card from a text selection ({add-new}) — the passage is marked in the editor — edit any card's question/answer or cloze, or delete the weak ones."
+             :detail "Add a card from a text selection ({add-new}). The passage becomes the answer, and you write the question. On a Cloze card it is the cloze text, and on an Overlapping card each paragraph is a list item. The passage is marked in the editor. Edit any card's question/answer or cloze, or delete the weak ones."
              :commands #{:add-new :add-card :edit-card :delete-card}}
             {:label "Filter the card table"
              :detail "Type in Filter cards above the card table to show only the cards whose question or answer holds the text. The matches are marked. Pick a kind, or press Unsynced, to narrow the rows further. Esc clears the text. The filters clear when you open another page or document."
