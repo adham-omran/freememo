@@ -54,6 +54,60 @@
          vec))
      :clj []))
 
+(defn passage-items
+  "Split a Selected Passage into Overlapping list items, one for each block line.
+
+   Pre : `html` is a passage as `selected-passage/current` gives it: the
+         editor's stored form, rendered HTML or an escaped code block. Runs on
+         both peers, so it uses regexes and no DOM.
+   Post: a vector of the inner HTML of each `<p>` and `<li>`, split again at
+         each `<br>`, trimmed, with each line dropped that has no text and no
+         `<img>` (an empty Quill line is `<p><br></p>`). A passage with no `<p>`
+         or `<li>` is one block, split at `<br>`. Inline formatting is kept.
+   Invariant: on the editor's stored form this gives what `quill-html->items`
+         gives, which reads only `<p>` and `<li>` too. Quill writes no `<br>`
+         inside a line except the empty line, so the `<br>` split changes nothing
+         there. Change the two together. A nested list is out of step: the regex
+         does not nest, and Quill stores nested items flat, with `ql-indent-N`."
+  [html]
+  (let [html (or html "")
+        blocks (map #(nth % 2) (re-seq #"<(p|li)\b[^>]*>([\s\S]*?)</\1>" html))
+        lines (mapcat #(str/split % #"<br\s*/?>") (if (seq blocks) blocks [html]))]
+    (into []
+      (keep (fn [line]
+              (let [inner (str/trim line)
+                    text (-> inner
+                           (str/replace #"<[^>]*>" "")
+                           (str/replace "&nbsp;" " ")
+                           str/trim)]
+                (when (or (not (str/blank? text)) (str/includes? inner "<img"))
+                  inner))))
+      lines)))
+
+(defn seat-passage
+  "Place the Selected Passage in the field its card kind calls for
+   (docs/adr/0004-add-new-card-puts-the-selected-passage-in-the-back-field.md).
+
+   Pre : `kind` is \"basic\", \"cloze\" or \"overlapping\", the kind
+         AddCardModal mounts with. `prefill` is AddCardInvoker's
+         {:passage html}, or a prefill with no :passage (Create copy…, or none).
+   Post: the prefill AddCardModal reads. Basic: :answer is the passage and the
+         Question stays empty. Cloze: :primary is the passage, with no deletion
+         made. Overlapping: :ol holds only :items, one for each block line
+         (`passage-items`), so the question is empty and :before and :reveal?
+         keep their defaults. With no :passage, `prefill` is returned unchanged.
+   Called once, at mount. A later kind switch moves no passage again: it
+   follows `switch-add-card-kind!`."
+  [kind prefill]
+  (if-not (contains? prefill :passage)
+    prefill
+    (let [passage (or (:passage prefill) "")
+          others (dissoc prefill :passage)]
+      (case kind
+        "basic" (assoc others :answer passage)
+        "overlapping" (assoc others :ol {:items (passage-items passage)})
+        (assoc others :primary passage)))))
+
 (defn blank-html?
   "True when QuillField HTML has no visible content — no text and no <img>.
    An empty Quill editor renders as <p><br></p>, so a bare str/blank? misses it
@@ -895,7 +949,8 @@
 ;; host clears !editing-card. Neither should be a concern of this component.
 (e/defn AddCardModal [close! !card-kind !prefill topic-id root-topic-id user-id copy-source]
   (e/client
-    (let [prefill (or @!prefill {})
+    (let [;; The passage is placed once, by the kind the modal mounts with.
+          prefill (seat-passage @!card-kind (or @!prefill {}))
           copy? (some? copy-source)
           initial-text (or (:primary prefill) "")
           prefill? (not (str/blank? initial-text))
@@ -913,8 +968,9 @@
           back-pin-html (:back pins-prefill)
           ;; Front (basic Question) and Cloze Text share !primary so typed
           ;; content carries across a Basic↔Cloze switch; Back/Extra already
-          ;; share !answer. A captured selection prefills whichever renders;
-          ;; pin HTML is appended after it to match bake ordering.
+          ;; share !answer. seat-passage put a captured selection in the field
+          ;; its kind calls for; pin HTML is appended after it to match bake
+          ;; ordering.
           init-primary (str (if prefill? initial-text "") front-pin-html)
           init-answer (str (or (:answer prefill) "") back-pin-html)
           ol-prefill (:ol prefill)
@@ -933,7 +989,8 @@
           !ol-items-html (atom init-ol-items-html)
           !ol-items-editor (atom nil)
           !ol-before (atom (str (or (:before ol-prefill) 1)))
-          !ol-reveal (atom (if (some? ol-prefill) (boolean (:reveal? ol-prefill)) true))
+          ;; A seated passage gives :items only, so the setting keeps its default.
+          !ol-reveal (atom (if (some? (:reveal? ol-prefill)) (boolean (:reveal? ol-prefill)) true))
           !freeze-side (atom :none)
           !draft-revision (atom 0)
           !keep-request (atom nil)
