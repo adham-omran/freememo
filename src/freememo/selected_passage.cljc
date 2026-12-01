@@ -5,8 +5,8 @@
    Generate, Generate with Prompt, Compare models, Extract and Add new card
    all read it, so the order the surfaces are tried in is stated once, here:
    a read-only rendered surface (the code pane's Markdown view, or a Google
-   Doc snapshot), then the code pane's source view, then — for Add new card
-   only, which passes `{:pdf? true}` — the PDF text layer, then the document
+   Doc snapshot), then the code pane's source view, then the PDF text layer
+   (for Add new card only, which passes `{:pdf? true}`), then the document
    editor. A read-only selection is the live DOM selection, so it wins over a
    Quill range the editor may still hold from earlier. Generate, Generate with
    Prompt, Compare models and Extract do not read the PDF text layer
@@ -41,18 +41,18 @@
          of :rendered, :code-source, :pdf (only with :pdf?) or :editor.
          :index and :length are present iff :surface is :editor. :html keeps
          the form each surface gave before this namespace existed — rendered
-         HTML, an escaped code block, or the editor's stored form; a :pdf
+         HTML, an escaped code block, or the editor's stored form. A :pdf
          passage is `pdf-passage-html`. :text can be blank (an image-only
          editor range), so each caller keeps its own rule for that."
   ([] (current nil))
-  ([{:keys [pdf?]}]
-   #?(:clj (do pdf? nil)
+  ([opts]
+   #?(:clj nil
       :cljs
       (if-let [html (code-pane/rendered-selection-html)]
         {:html html :text (str (.getSelection js/window)) :surface :rendered}
         (if-let [text (code-pane/pane-selection-text)]
           {:html (code-pane/source-block-html text) :text text :surface :code-source}
-          (if-let [text (when pdf? (pdf-viewer/selection-text))]
+          (if-let [text (when (:pdf? opts) (pdf-viewer/selection-text))]
             {:html (pdf-passage-html text) :text text :surface :pdf}
             (when-let [{:keys [html text index length]} (editor/get-selection-html!)]
               (when (seq html)

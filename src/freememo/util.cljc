@@ -136,6 +136,25 @@
   #?(:cljs (boolean (re-find #"(?i)firefox" (str (.-userAgent js/navigator))))
      :clj false))
 
+;; The test of "is the live selection inside this surface", shared by every
+;; read-only surface a card action takes a passage from: the code pane's views
+;; (`freememo.code-pane`) and the PDF text layer (`freememo.pdf-viewer`).
+(defn selection-root
+  "The element matching `selector` that holds both ends of the live selection.
+   Pre : none. Client only; nil on the JVM.
+   Post: [selection element], or nil when nothing is selected or the two ends
+         sit in different elements, or outside any."
+  [selector]
+  #?(:cljs
+     (when-let [sel (.getSelection js/window)]
+       (when (and (pos? (.-rangeCount sel)) (not (.-isCollapsed sel)))
+         (let [element-of (fn [n] (when n (if (= 1 (.-nodeType n)) n (.-parentElement n))))
+               anchor (some-> (element-of (.-anchorNode sel)) (.closest selector))
+               focus (some-> (element-of (.-focusNode sel)) (.closest selector))]
+           (when (and anchor (identical? anchor focus))
+             [sel anchor]))))
+     :clj nil))
+
 ;; Debounce helper for search-as-you-type inputs — delays a server-bound
 ;; derived value behind rapid client input so every keystroke doesn't fire a
 ;; query. Does not touch the input's own displayed value (callers keep that
