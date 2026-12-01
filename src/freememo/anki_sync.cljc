@@ -57,7 +57,7 @@
           show-modal (e/watch !show-modal)
           busy? (lease-client/SyncBusy user-id)]
 
-      ;; Toolbar button. The meta+shift+y shortcut and the palette invoke it
+      ;; Toolbar button. The registry chord and the palette invoke it
       ;; through the :anki-sync command. `toolbar-collapse-sync` hides it at
       ;; viewport-tier 7; the modal below is a sibling, so it stays mounted.
       ;;
