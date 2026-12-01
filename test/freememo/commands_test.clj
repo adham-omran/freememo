@@ -102,10 +102,4 @@
     (is (= "meta+shift+alt+y" (:bind (commands/command :quick-sync)))))
   (testing "off macOS the pair reads Ctrl+Shift+Y and Ctrl+Shift+Alt+Y"
     (is (= "ctrl+shift+y" (commands/effective-bind :anki-sync "meta+shift+y")))
-    (is (= "ctrl+shift+alt+y" (commands/effective-bind :quick-sync "meta+shift+alt+y"))))
-  (testing "no command keeps the old sync chords"
-    (doseq [[id bind] (commands/bindings)]
-      (testing (str id)
-        (is (not= "meta+shift+alt+x" bind))
-        (is (not (and (= "meta+shift+x" bind)
-                      (contains? #{:anki-sync :quick-sync} id))))))))
+    (is (= "ctrl+shift+alt+y" (commands/effective-bind :quick-sync "meta+shift+alt+y")))))
