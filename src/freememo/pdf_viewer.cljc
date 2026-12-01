@@ -5,6 +5,7 @@
    [hyperfiddle.electric-dom3 :as dom]
    [taoensso.telemere :as tel]
    [freememo.pdf-cache :as pdf-cache]
+   [freememo.util :as util]
    #?(:cljs [freememo.vendor-libs :as vendor])))
 
 ;; Global viewer state (similar to electric-fiddle reference)
@@ -87,14 +88,8 @@
          selection that starts in a page and ends outside it does not count."
   []
   #?(:clj nil
-     :cljs
-     (when-let [sel (js/window.getSelection)]
-       (when (and (pos? (.-rangeCount sel)) (not (.-isCollapsed sel)))
-         (let [element-of (fn [n] (when n (if (= 1 (.-nodeType n)) n (.-parentElement n))))
-               anchor (some-> (element-of (.-anchorNode sel)) (.closest ".pdfViewer"))
-               focus (some-> (element-of (.-focusNode sel)) (.closest ".pdfViewer"))]
-           (when (and anchor (identical? anchor focus))
-             (not-empty (.toString sel))))))))
+     :cljs (when-let [[sel] (util/selection-root ".pdfViewer")]
+             (not-empty (.toString sel)))))
 
 ;; Copy-to-clipboard helper — registered once globally
 #?(:cljs
