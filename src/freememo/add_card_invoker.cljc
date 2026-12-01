@@ -1,8 +1,10 @@
 (ns freememo.add-card-invoker
   "The :add-new command's owner: opens AddCardModal, with the reader's
-   selection in the front field when there is one. It renders no control. The
-   right-click menu, the compact toolbar pair, the palette and ⌘⇧A all reach it
-   through the command bus (plans/toolbar-card-actions-fold.md §2)."
+   selection placed by card kind when there is one: the answer of a Basic card,
+   the Cloze text of a Cloze card, the list items of an Overlapping card
+   (card-modals/seat-passage, docs/adr/0004). The Question stays empty.
+   It renders no control. The right-click menu, the compact toolbar pair, the
+   palette and ⌘⇧A all reach it through the command bus (plans/toolbar-card-actions-fold.md §2)."
   (:require
    [clojure.string :as str]
    [hyperfiddle.electric3 :as e]
@@ -12,16 +14,17 @@
 
 (defn- prefill-from-selection!
   "The modal's prefill map for the reader's current selection.
-   Post: {:primary html} when a surface holds non-blank text, and that passage
-         is marked gold. Otherwise {:primary \"\"} and nothing is marked. Gold is
-         Generate's mark: \"a card was made from this passage\"."
+   Post: {:passage html} when a surface holds non-blank text, and that passage
+         is marked gold. Otherwise {} and nothing is marked. Gold is Generate's
+         mark: \"a card was made from this passage\". The modal decides which
+         field the passage fills, by the kind it mounts with."
   []
-  #?(:clj {:primary ""}
+  #?(:clj {}
      :cljs (let [passage (selected-passage/current)
                  taken? (not (str/blank? (:text passage)))]
              (when taken?
                (selected-passage/mark! passage :color "var(--color-highlight-gold)"))
-             {:primary (if taken? (:html passage) "")})))
+             (if taken? {:passage (:html passage)} {}))))
 
 (e/defn AddCardInvoker
   "Pre : mounted once per viewed topic, by CardActionsHost.
@@ -32,7 +35,8 @@
     (let [!show-add (atom false)
           show-add (e/watch !show-add)
           !card-kind (atom card-type)
-          ;; Only :primary is ever set here. Create copy… fills the rest.
+          ;; Only :passage is ever set here. Create copy… fills the
+          ;; modal's own keys (:primary, :answer, :ol).
           !prefill (atom {})]
       (bus/publish-invoker! :add-new
         (fn []
