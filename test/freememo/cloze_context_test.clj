@@ -165,3 +165,29 @@
             ""))))
   (testing "a <pre> is not taken for a <p>"
     (is (= "<p>{{c1::<pre>x</pre>}}</p>" (cc/join-cloze-html "" "<pre>x</pre>" "")))))
+
+(defn- pdf-cloze
+  "The Cloze text Add cloze card… makes from a PDF page whose text layer
+   holds `parts` (strings, and :br where PDF.js ends a line), with
+   `passage`, which occurs once in the layer's text, as the passage."
+  [parts passage]
+  (cloze cc/cloze-html (cc/text-layer-text parts) passage))
+
+(deftest a-pdf-text-layer-gives-whole-sentences
+  (testing "a sentence that PDF.js splits over several spans of one line"
+    (is (= "<p>The capital of Sierra Leone is {{c1::Freetown}}.</p>"
+           (pdf-cloze ["The capital of " "Sierra Leone" " is Freetown. It " :br "lies on the coast."]
+                      "Freetown"))))
+  (testing "a sentence across two lines of the page: the line end is one space"
+    (is (= "<p>The capital of Sierra Leone is {{c1::Freetown}}.</p>"
+           (pdf-cloze ["Last line of the previous. The capital of" :br "Sierra Leone is" :br
+                       "Freetown. It lies on the coast."]
+                      "Freetown")))
+    (is (= "<p>The capital of {{c1::Sierra Leone}} is Freetown.</p>"
+           (pdf-cloze ["The capital of " :br "Sierra Leone is Freetown."] "Sierra Leone"))))
+  (testing "a passage across a line end"
+    (is (= "<p>The capital of {{c1::Sierra Leone}} is Freetown.</p>"
+           (pdf-cloze ["The capital of Sierra" :br "Leone is Freetown."] "Sierra\nLeone"))))
+  (testing "the text layer's text is the spans in order, a newline at each :br"
+    (is (= "a b\nc" (cc/text-layer-text ["a " "b" :br "c"])))
+    (is (= "" (cc/text-layer-text [])))))
