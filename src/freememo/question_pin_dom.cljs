@@ -37,6 +37,7 @@
   (:require [clojure.string :as str]
             [freememo.line-bands :as line-bands]
             [freememo.page-merge :as page-merge]
+            [freememo.icon-paths :as icon-paths]
             [freememo.question-map-view :as qmv]
             [freememo.quote-fold :as quote-fold]
             [freememo.selection-placement :as sel-place]))
@@ -357,12 +358,32 @@
 
 (defn- clear! [^js node] (set! (.-innerHTML node) ""))
 
-(defn- visible-rects
-  "The client rects of `rng` that fall inside `container`'s box."
-  [^js rng ^js container]
+(defn- view-box
+  "The part of `container` that shows: its box, cut by each ancestor that
+   clips overflow. In the source view `container` is the `code` element, as
+   tall as the file, and its `pre` is the box that scrolls.
+   Post: {:top :bottom :left :right} in viewport pixels."
+  [^js container]
   (let [^js c (.getBoundingClientRect container)]
-    (filterv (fn [^js r] (and (pos? (.-width r)) (> (.-bottom r) (.-top c))
-                           (< (.-top r) (.-bottom c))))
+    (loop [^js node (.-parentElement container)
+           box {:top (.-top c) :bottom (.-bottom c) :left (.-left c) :right (.-right c)}]
+      (if (or (nil? node) (identical? node (.-body js/document)))
+        box
+        (let [^js cs (js/getComputedStyle node)
+              clips? (or (not= "visible" (.-overflowY cs)) (not= "visible" (.-overflowX cs)))
+              ^js r (when clips? (.getBoundingClientRect node))]
+          (recur (.-parentElement node)
+            (if r
+              {:top (max (:top box) (.-top r)) :bottom (min (:bottom box) (.-bottom r))
+               :left (max (:left box) (.-left r)) :right (min (:right box) (.-right r))}
+              box)))))))
+
+(defn- visible-rects
+  "The client rects of `rng` that show inside `container` (`view-box`)."
+  [^js rng ^js container]
+  (let [{:keys [top bottom]} (view-box container)]
+    (filterv (fn [^js r] (and (pos? (.-width r)) (> (.-bottom r) top)
+                           (< (.-top r) bottom)))
       (array-seq (.getClientRects rng)))))
 
 (defn- paint-pins!
@@ -420,7 +441,7 @@
   [{:keys [^js container ^js finger !state]}]
   (clear! finger)
   (when-let [rng (some->> (:finger @!state) (range-for container))]
-    (let [^js c (.getBoundingClientRect container)
+    (let [c (view-box container)
           ^js box (.getBoundingClientRect rng)
           rects (visible-rects rng container)]
       (if (seq rects)
@@ -431,31 +452,52 @@
             (set! (.. o -style -width) (str (+ (- right left) 4) "px"))
             (set! (.. o -style -height) (str (+ (- bottom top) 4) "px"))
             (.appendChild finger o)))
-        (let [below? (>= (.-top box) (.-bottom c))
+        (let [below? (>= (.-top box) (:bottom c))
               m (el "div" (str "question-finger-edge question-finger-edge--"
                             (if below? "below" "above")))]
           (set! (.-textContent m) (if below? "↓" "↑"))
-          (set! (.. m -style -left) (str (+ (.-left c) (/ (.-width c) 2) -12) "px"))
-          (set! (.. m -style -top) (str (if below? (- (.-bottom c) 28) (+ (.-top c) 4)) "px"))
+          (set! (.. m -style -left) (str (+ (:left c) (/ (- (:right c) (:left c)) 2) -12) "px"))
+          (set! (.. m -style -top) (str (if below? (- (:bottom c) 28) (+ (:top c) 4)) "px"))
           (.appendChild finger m))))))
 
+(defn- hide-ask!
+  "Hide the Ask button, or the card that holds it, and close the card's popup."
+  [{:keys [^js ask menu]}]
+  (set! (.. ask -style -display) "none")
+  (when-let [close! (:close! menu)] (close!)))
+
 (defn- place-ask!
-  "Show the Ask button beside the live selection, or hide it."
-  [{:keys [^js container ^js ask]}]
+  "Show the Ask button, or the card that holds it, beside the live selection,
+   or hide it. A card placed above the selection gets `fmt-above`, which
+   opens its popup upward (index.css)."
+  [{:keys [^js container ^js ask menu] :as handle}]
   (if-let [rng (live-range container)]
     (let [^js box (.getBoundingClientRect rng)
-          ^js con (.getBoundingClientRect container)]
+          con (view-box container)]
       (set! (.. ask -style -display) "block")
       (if-let [p (sel-place/place
-                   {:selection {:top (.-top box) :bottom (.-bottom box)}
-                    :focus-x (.-right box) :rtl? false
-                    :container {:top (.-top con) :bottom (.-bottom con)}
-                    :viewport {:width (.-innerWidth js/window) :height (.-innerHeight js/window)}
-                    :menu {:width (.-offsetWidth ask) :height (.-offsetHeight ask)}})]
+                   (cond-> {:selection {:top (.-top box) :bottom (.-bottom box)}
+                            :focus-x (.-right box) :rtl? false
+                            :container {:top (:top con) :bottom (:bottom con)}
+                            :viewport {:width (.-innerWidth js/window) :height (.-innerHeight js/window)}
+                            :menu {:width (.-offsetWidth ask) :height (.-offsetHeight ask)}}
+                     ;; The card is as tall as the editor's format menu, so it
+                     ;; places as that menu does: beside the selection, or
+                     ;; over it when nothing clear fits. A selection that
+                     ;; fills the pane then keeps its Ask.
+                     menu (-> (assoc :allow-overlap? true)
+                              (assoc-in [:selection :left] (.-left box))
+                              (assoc-in [:selection :right] (.-right box))
+                              (assoc-in [:container :left] (:left con))
+                              (assoc-in [:container :right] (:right con)))))]
         (do (set! (.. ask -style -left) (str (js/Math.round (:left p)) "px"))
-            (set! (.. ask -style -top) (str (js/Math.round (:top p)) "px")))
-        (set! (.. ask -style -display) "none")))
-    (set! (.. ask -style -display) "none")))
+            (set! (.. ask -style -top) (str (js/Math.round (:top p)) "px"))
+            (when menu
+              (if (= :above (:side p))
+                (.add (.-classList ask) "fmt-above")
+                (.remove (.-classList ask) "fmt-above"))))
+        (hide-ask! handle)))
+    (hide-ask! handle)))
 
 (defn- repaint! [handle]
   (paint-pins! handle)
@@ -464,9 +506,9 @@
 (defn ask-current!
   "Open the popover for the live selection, as the Ask button does. Post: true
    when there was a selection to ask about."
-  [{:keys [container ask !state]}]
+  [{:keys [container !state] :as handle}]
   (if-let [c (capture container (:model @!state))]
-    (do (set! (.. ask -style -display) "none")
+    (do (hide-ask! handle)
         (when-let [f (:on-ask @!state)] (f c))
         true)
     false))
@@ -487,7 +529,11 @@
 (defn install!
   "Attach pins, the finger and the Ask button to `container`.
    `callbacks`: {:on-ask (fn [capture]) :on-open-pin (fn [pin rect])
-   :model :blocks|:source}, `:model` being the container's text model.
+   :model :blocks|:source :cards-menu (fn [hide!] menu)}, `:model` being the
+   container's text model. With `:cards-menu`, the Ask button sits in a card
+   above the Cards section that `cards-menu` builds
+   (`format-menu/selection-cards-menu`, plans/code-pane-generate-settings.md).
+   `hide!` hides that card.
    Post: a handle for `set-pins!`, `set-finger!`, `ask-current!` and
          `teardown!`. The layer repaints itself on scroll, resize, and any
          change to the pane's DOM — a new document, or KaTeX typesetting."
@@ -495,13 +541,22 @@
   (let [layer (el "div" "question-pin-layer")
         badges (el "div" "question-pin-layer__badges")
         finger (el "div" "question-pin-layer__finger")
-        ask (el "button" "btn btn-sm btn-primary question-pin-ask")
+        cards-menu (when-not (= :quill (:model callbacks)) (:cards-menu callbacks))
+        ask-btn (if cards-menu
+                  (el "button" "fmt-btn fmt-item question-pin-ask")
+                  (el "button" "btn btn-sm btn-primary question-pin-ask"))
+        ;; `ask` is the node that is placed beside the selection: the button
+        ;; alone, or the card that holds it and the Cards section.
+        ask (if cards-menu (el "div" "format-menu question-pin-menu") ask-btn)
+        !float (atom nil)
+        menu (when cards-menu (cards-menu (fn [] (some-> @!float hide-ask!))))
         !state (atom (merge callbacks {:pins [] :source-pins [] :finger nil}))
         ;; The editor's own format menu is its Ask (§2.1), so a :quill layer
         ;; shows no Ask button.
         quill? (= :quill (:model callbacks))
         handle {:container container :layer layer :badges badges :finger finger
-                :ask ask :!state !state :!located (atom {})}
+                :ask ask :menu menu :!state !state :!located (atom {})}
+        _ (reset! !float handle)
         !frame (atom nil)
         schedule! (fn []
                     (when-not @!frame
@@ -520,7 +575,7 @@
                              300)))
         on-up (fn [_] (js/setTimeout #(place-ask! handle) 0))
         on-selection (fn [_] (when-not (live-range container)
-                               (set! (.. ask -style -display) "none")))
+                               (hide-ask! handle)))
         ;; A new body (a Learn Next keeps the editor) finds the pins again
         ;; and repaints at once, in the task that put the body in. With the
         ;; 300 ms wait, the previous topic's badges stayed on the next body
@@ -530,14 +585,23 @@
                                            (do (relocate! handle) (repaint! handle))
                                            (do (schedule!)
                                                (when quill? (relocate-soon!))))))]
-    (set! (.-type ask) "button")
-    (set! (.-textContent ask) "Ask")
-    (.setAttribute ask "aria-label" "Ask about the selected passage")
+    (set! (.-type ask-btn) "button")
+    (if cards-menu
+      (let [label (el "span" "fmt-item-label")]
+        (set! (.-innerHTML ask-btn) (icon-paths/svg-markup :circle-help 18))
+        (set! (.-textContent label) "Ask")
+        (.appendChild ask-btn label)
+        (.appendChild ask ask-btn)
+        (.appendChild ask (:section menu)))
+      (set! (.-textContent ask-btn) "Ask"))
+    (.setAttribute ask-btn "aria-label" "Ask about the selected passage")
     (set! (.. ask -style -display) "none")
     ;; The mousedown default would move focus and collapse the selection before
     ;; the click reads it (§6.2.2, .claude/rules/modals-keyboard.md "Modal Focus Management").
+    ;; On the card this covers every control, as `keep-selection!` does in the
+    ;; format menu.
     (.addEventListener ask "mousedown" (fn [e] (.preventDefault e)))
-    (.addEventListener ask "click" (fn [_] (ask-current! handle)))
+    (.addEventListener ask-btn "click" (fn [_] (ask-current! handle)))
     (.appendChild layer badges)
     (.appendChild layer finger)
     (.appendChild layer ask)
@@ -545,7 +609,13 @@
     (when-not quill?
       (.addEventListener container "mouseup" on-up)
       (.addEventListener container "keyup" on-up))
-    (.addEventListener container "scroll" schedule!)
+    ;; Capture on the document: a scroll does not bubble, and the element
+    ;; that scrolls is often an ancestor of `container`. In the source view
+    ;; `container` is the `code` element and its `pre` scrolls, so a listener
+    ;; on `container` never fired and a badge stayed where it was drawn
+    ;; (plans/code-pane-generate-settings.md). The rAF in `schedule!`
+    ;; coalesces the extra events from other scrollers.
+    (.addEventListener js/document "scroll" schedule! true)
     (.addEventListener js/window "resize" schedule!)
     (.addEventListener js/document "selectionchange" on-selection)
     (.observe observer container #js {:childList true :subtree true :characterData true})
@@ -565,11 +635,12 @@
                        (.delete !layers container))
                      (.removeEventListener container "mouseup" on-up)
                      (.removeEventListener container "keyup" on-up)
-                     (.removeEventListener container "scroll" schedule!)
+                     (.removeEventListener js/document "scroll" schedule! true)
                      (.removeEventListener js/window "resize" schedule!)
                      (.removeEventListener js/document "selectionchange" on-selection)
                      (when (exists? js/Highlight)
                        (.delete (.-highlights js/CSS) highlight-name))
+                     (when-let [t (:teardown! menu)] (t))
                      (.remove layer)))]
       (.set !layers container handle)
       handle)))
