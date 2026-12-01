@@ -745,11 +745,17 @@
                              :class :nav :exec :client :palette-hidden true
                              :target :caret :target-if #{:document-editor}
                              :menu [2 1] :views #{}}
+     ;; Ticket 05 of plans/cmd-shift-a-with-selection-should-place-it-in-the.md:
+     ;; :add-cloze already lists it in the palette.
+     :add-cloze-at-caret {:label "Add cloze card from the editor" :menu-label "Add cloze card…"
+                          :class :nav :exec :client :palette-hidden true
+                          :target :caret :target-if #{:document-editor}
+                          :menu [2 2] :views #{}}
      :generate-document-cards {:label "Generate cards from this document…"
                                :menu-label "Generate cards…"
                                :class :mutation :exec :client :palette-hidden true
                                :target :caret :target-if #{:document-editor :no-text-selection}
-                               :menu [2 2] :views #{}}
+                               :menu [2 3] :views #{}}
 
      :copy-pdf-selection {:label "Copy selected PDF text" :menu-label "Copy" :class :query
                           :target :pdf-page :target-if #{:has-selection} :menu [0 1]}
