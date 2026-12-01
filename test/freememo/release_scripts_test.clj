@@ -7,7 +7,13 @@
             [clojure.test :refer [deftest is testing]])
   (:import [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
            [java.net InetSocketAddress]
-           [java.nio.file Files]))
+           [java.nio.file Files]
+           [java.nio.file.attribute FileAttribute]))
+
+;; The scripts' TMPDIR and the test's own files. A directory under the
+;; system temp directory, so the suite runs on any machine and in CI.
+(def ^:private tmp-root
+  (Files/createTempDirectory "release-scripts" (make-array FileAttribute 0)))
 
 (defn- respond [^HttpExchange ex status body]
   (let [bs (.getBytes (if (string? body) ^String body ^String (json/generate-string body)) "UTF-8")]
@@ -75,7 +81,7 @@
         env (.environment pb)]
     (.put env "GH_API" (or (:url fake) "http://127.0.0.1:1"))
     (.put env "GH_REPO" "o/r")
-    (.put env "TMPDIR" "/home/adham/.cache/fm-seam1-tmp")
+    (.put env "TMPDIR" (str tmp-root))
     (.put env "GH_TOKEN" "tok")
     (let [p (.start pb)
           out (future (slurp (.getInputStream p)))
@@ -113,8 +119,8 @@
 (deftest create-draft-makes-a-draft-and-replaces-an-old-one
   (let [state (atom {:releases [(rel "v26.11.5" :id 7 :draft true)
                                 (rel "v26.11.1" :id 3)]})
-        notes (Files/createTempFile (.toPath (io/file "/home/adham/.cache/fm-seam1-tmp")) "notes" ".md"
-                                    (make-array java.nio.file.attribute.FileAttribute 0))]
+        notes (Files/createTempFile tmp-root "notes" ".md"
+                                    (make-array FileAttribute 0))]
     (try
       (spit (.toFile notes) "- First\n- Second\n")
       (with-fake [fake state]
@@ -152,8 +158,8 @@
           (is (= 2 (count (:tags @state)))))))))
 
 (deftest notes-list-the-subjects-since-the-previous-tag
-  (let [dir (Files/createTempDirectory (.toPath (io/file "/home/adham/.cache/fm-seam1-tmp")) "notes-repo"
-                                       (make-array java.nio.file.attribute.FileAttribute 0))
+  (let [dir (Files/createTempDirectory tmp-root "notes-repo"
+                                       (make-array FileAttribute 0))
         d (str dir)
         git (fn [& args]
               (let [p (.start (doto (ProcessBuilder. ^java.util.List (into ["git" "-C" d "-c" "user.name=t" "-c" "user.email=t@t"] args))

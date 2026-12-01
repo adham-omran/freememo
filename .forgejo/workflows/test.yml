@@ -18,7 +18,11 @@ jobs:
   test:
     # This job uses the same runner label as the deploy job. Its job container
     # has git, node and the docker socket. The repo does not say that it has a
-    # JDK. So the suites run in the image of the Dockerfile build stage.
+    # JDK. So the suites run in a Clojure image, the trixie variant of the
+    # Dockerfile build stage. The bookworm image has git 2.39, and
+    # walkthrough_range_test needs `git check-attr --source` (git 2.40). The
+    # release suites run tools/installer/asset-names.mjs and the tools/release
+    # scripts, so the job installs nodejs, jq and curl.
     runs-on: ci
     steps:
       - uses: actions/checkout@v4
@@ -33,5 +37,6 @@ jobs:
             -e DB_PORT=1 \
             -v freememo-ci-m2:/root/.m2 \
             -v freememo-ci-gitlibs:/root/.gitlibs \
-            clojure:temurin-25-tools-deps-1.12.6.1673 \
-            sh -c 'mkdir /w && tar -x -C /w && cd /w && clj -J-Xss4m -J-Xmx3g -M:test -m freememo.ci-runner'
+            clojure:temurin-25-tools-deps-1.12.6.1673-trixie \
+            sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends nodejs jq curl >/dev/null \
+              && mkdir /w && tar -x -C /w && cd /w && clj -J-Xss4m -J-Xmx3g -M:test -m freememo.ci-runner'
