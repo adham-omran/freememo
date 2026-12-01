@@ -77,23 +77,34 @@
        (reset! !loaded-doc-id nil)
        (reset! !viewer-state nil))))
 
+;; The one test for "is this a PDF selection". Cmd+C below and Add new card
+;; (`freememo.selected-passage`) both read it.
+(defn selection-text
+  "The text of the live selection in the PDF text layer, or nil.
+   Pre : none. Client only; nil on the JVM.
+   Post: the selection's text when it is not collapsed, not empty, and both of
+         its ends sit inside the same `.pdfViewer` element. Otherwise nil: a
+         selection that starts in a page and ends outside it does not count."
+  []
+  #?(:clj nil
+     :cljs
+     (when-let [sel (js/window.getSelection)]
+       (when (and (pos? (.-rangeCount sel)) (not (.-isCollapsed sel)))
+         (let [element-of (fn [n] (when n (if (= 1 (.-nodeType n)) n (.-parentElement n))))
+               anchor (some-> (element-of (.-anchorNode sel)) (.closest ".pdfViewer"))
+               focus (some-> (element-of (.-focusNode sel)) (.closest ".pdfViewer"))]
+           (when (and anchor (identical? anchor focus))
+             (not-empty (.toString sel))))))))
+
 ;; Copy-to-clipboard helper — registered once globally
 #?(:cljs
    (defonce _clipboard-listeners
      (let [copy-pdf-selection!
            (fn []
-             (let [sel (js/window.getSelection)
-                   text (.toString sel)
-                   anchor (.-anchorNode sel)
-                   in-pdf? (when anchor
-                             (some? (.closest (if (= 1 (.-nodeType anchor))
-                                                anchor
-                                                (.-parentElement anchor))
-                                      ".pdfViewer")))]
-               (when (and in-pdf? (seq text))
-                 (-> (js/navigator.clipboard.writeText text)
-                   (.catch (fn [err] (tel/log! {:level :warn :id ::clipboard-write :error err} "clipboard write failed"))))
-                 true)))]
+             (when-let [text (selection-text)]
+               (-> (js/navigator.clipboard.writeText text)
+                 (.catch (fn [err] (tel/log! {:level :warn :id ::clipboard-write :error err} "clipboard write failed"))))
+               true))]
        ;; Cmd+C / Ctrl+C
        (.addEventListener js/document "keydown"
          (fn [^js e]
