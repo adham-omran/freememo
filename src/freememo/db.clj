@@ -10010,6 +10010,53 @@
                   t.created_at ASC"
        user-id (name mode) expanded-ids expanded-ids])))
 
+(defn get-library-search-items
+  "Fetch the topics whose title contains `query`, at any depth, with their
+   ancestors.
+
+   The Library filter searches the whole tree, so a match deep under a
+   collapsed root is found. The ancestors give each match its path, so the
+   Library can show the match inside its document.
+
+   Pre : query is a non-blank string.
+   Post: every topic of the user whose title contains query (case-insensitive),
+         and every ancestor of each. Page stubs never match, because the Library
+         flattens them away under a PDF-like root. Rows have the shape that
+         get-library-tree-items returns, with :has_children from the database.
+   Invariant: the ancestor walk is a recursive CTE inside this one statement."
+  [user-id query]
+  (jdbc/execute! ds
+    ["WITH RECURSIVE chain(id, parent_id) AS (
+        SELECT t.id, t.parent_id
+        FROM topics t
+        WHERE t.user_id = ?
+          AND t.staged_delete_id IS NULL
+          AND t.kind <> 'page'
+          AND strpos(lower(coalesce(t.title, '')), lower(?)) > 0
+        UNION
+        SELECT p.id, p.parent_id
+        FROM topics p
+        JOIN chain c ON p.id = c.parent_id
+      )
+      SELECT t.id, t.parent_id, t.title, t.kind, t.status, t.created_at,
+             t.dismissed, t.page_number, t.last_review_at,
+             s.title, s.csl_type, s.container_title,
+             TO_CHAR(t.created_at, 'Mon DD') AS formatted_date,
+             EXISTS (
+               SELECT 1 FROM topics child
+               WHERE child.parent_id = t.id
+                 AND child.staged_delete_id IS NULL
+             ) AS has_children
+      FROM topics t
+      JOIN chain c ON c.id = t.id
+      LEFT JOIN sources s ON s.id = t.source_id
+      WHERE t.user_id = ?
+        AND t.staged_delete_id IS NULL
+      ORDER BY t.parent_id ASC NULLS FIRST,
+               t.page_number ASC NULLS FIRST,
+               t.created_at ASC"
+     user-id query user-id]))
+
 (defn get-extract-source-page
   "For an extract whose immediate parent is a PDF page, return
    {:root <pdf-root-id> :page <page-number>}; nil otherwise (e.g. a web/epub
