@@ -105,6 +105,23 @@
   [text start end]
   (build-cloze-html line-context #(str/replace % #"\r?\n" "<br>") text start end))
 
+(defn text-layer-text
+  "The text of a PDF page's text layer, the block Add cloze card… cuts a PDF
+   passage's Cloze Context from (D2, D23).
+
+   PDF.js 3 lays a page's text out as absolutely placed spans, each often a
+   part of a line, with a `<br>` after the last span of each line. No element
+   groups a line, and a line's spans hold no space where the line ends. So
+   the whole layer is the block: a sentence cut over spans or over lines
+   stays whole, and `cloze-html` makes each line break one space.
+
+   Pre : `parts` is the layer in document order: the text of each text node,
+         and :br for each `<br>`.
+   Post: the strings joined, with a newline for each :br. Its offsets are the
+         ones `freememo.selected-passage` reads from the live range."
+  [parts]
+  (apply str (map #(if (= :br %) \newline %) parts)))
+
 ;; — The document editor (D23): the Cloze text keeps the editor's
 ;;   stored form. The editor reads the HTML of three ranges, so the cuts are
 ;;   made in document indices, and the join below makes one paragraph.
