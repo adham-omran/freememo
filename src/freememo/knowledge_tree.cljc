@@ -34,6 +34,51 @@
        #(vec (db/get-library-tree-items user-id expansion)))
      :cljs (loading/region-success [])))
 
+(defn search-query
+  "The trimmed filter text, or nil when it is blank. A non-nil value puts the
+   Library tree in search mode."
+  [filter-text]
+  (when-not (str/blank? filter-text)
+    (str/trim filter-text)))
+
+(defn toggle-id [ids id]
+  (if (contains? ids id) (disj ids id) (conj ids id)))
+
+(defn search-collapsed-ids
+  "The rows the user collapsed in the search for q. The state records the
+   query it belongs to, so a new search text opens every path again with no
+   reset effect."
+  [{state-q :q ids :ids} q]
+  (if (= state-q q) ids #{}))
+
+(defn open-for-query
+  "The search state for q: unchanged when it already belongs to q, else every
+   path open. The tree calls it on each query change, so a text the user
+   returns to opens every path again too."
+  [state q]
+  (if (= (:q state) q) state {:q q :ids #{}}))
+
+(defn toggle-search-collapsed [state q id]
+  {:q q :ids (toggle-id (search-collapsed-ids state q) id)})
+
+(defn tree-expansion
+  "The expansion that the Library tree request carries. A search opens every
+   path to a match, and its ids are the rows the user collapsed.
+
+   A plain call, not an `if` in the e/defn body: an `if` would unmount the
+   browse expansion during a search, and its remount re-runs the Expand all
+   reset, which drops the rows the user opened before the search."
+  [query search-collapsed browse-expansion]
+  (if query
+    {:mode :all :ids search-collapsed}
+    browse-expansion))
+
+(defn get-search-items-result* [_refresh user-id query]
+  #?(:clj
+     (read-region/measured-result :library-tree
+       #(vec (db/get-library-search-items user-id query)))
+     :cljs (loading/region-success [])))
+
 #?(:clj
    (defn extract-roots [items]
      (filterv #(nil? (:topics/parent_id %)) items)))
@@ -158,6 +203,27 @@
                         :has-children has-children :is-root is-root
                         :expanded? is-expanded}))))))
 
+;; Search mode: the items are the matches at any depth plus their ancestors
+;; (db/get-library-search-items), so every root in them matches or holds a
+;; match. Expansion is {:mode :all :ids <collapsed>}, so each path to a match
+;; is open. An arrow shows only over the rows that the search kept, so a
+;; matching row whose children do not match is a leaf. :subtree? keeps the
+;; real fact for the context menu.
+#?(:clj
+   (defn search-items [items]
+     (mapv #(assoc % :has_children false :subtree? (boolean (:has_children %))) items)))
+
+#?(:clj
+   (defn mark-context-rows
+     "Mark each row whose title does not contain q as :context?. Such a row is
+      an ancestor that the search shows only to place a match."
+     [rows q]
+     (let [q (str/lower-case q)]
+       (mapv (fn [row]
+               (assoc row :context?
+                 (not (str/includes? (str/lower-case (or (get-in row [:topic :topics/title]) "")) q))))
+         rows))))
+
 ;; Server-side tree pipeline — query → stats → filter → sort → flatten.
 ;; The full collection never crosses the wire: the client receives
 ;; row-count and the virtual-scroll window rows only (B1).
@@ -172,16 +238,21 @@
    Invariant: progress filters and sorts use the maintained summary values."
   [all-items stats-map filter-text kind-filter status-filter sort-col sort-dir expansion]
   #?(:clj
-     (let [roots (-> (extract-roots all-items)
+     (let [q (search-query filter-text)
+           all-items (if q (search-items all-items) all-items)
+           ;; In search mode the items already hold only matching paths, so a
+           ;; root that holds a match stays even when its own title does not.
+           roots (-> (extract-roots all-items)
                    (attach-stats stats-map)
-                   (filter-root-topics filter-text)
+                   (cond-> (not q) (filter-root-topics filter-text))
                    (filter-by-kind kind-filter)
                    (filter-by-status status-filter)
                    (sort-root-topics sort-col sort-dir))
            children-map (group-by :topics/parent_id all-items)
            ids (set (:ids expansion))
-           expanded? (if (= :all (:mode expansion)) (complement ids) ids)]
-       (flatten-tree roots children-map expanded?))
+           expanded? (if (= :all (:mode expansion)) (complement ids) ids)
+           rows (flatten-tree roots children-map expanded?)]
+       (if q (mark-context-rows rows q) rows))
      :cljs []))
 
 (defn tree-row-dto
@@ -191,6 +262,8 @@
     (let [topic (:topic row)]
       {:depth (:depth row)
        :has-children (:has-children row)
+       :subtree? (boolean (or (:subtree? topic) (:has-children row)))
+       :context? (boolean (:context? row))
        :is-root (:is-root row)
        :expanded? (:expanded? row)
        :id (:topics/id topic)
@@ -229,13 +302,13 @@
    Delete and NeoReader sync are root-only here, as the ⋯ menu offered them
    before (4.2.3.2): a nested topic is an extract or a page, which its
    document's viewer deletes."
-  [{:keys [id title kind is-root has-children dismissed? status priority]}]
+  [{:keys [id title kind is-root subtree? dismissed? status priority]}]
   (let [root? (boolean is-root)]
     {:topic-id id
      :title (or title "")
      :topic-kind (or kind "basic")
      :root? root?
-     :has-children? (boolean has-children)
+     :has-children? (boolean subtree?)
      :dismissed? (boolean dismissed?)
      :status (or status "active")
      :priority priority
@@ -252,13 +325,13 @@
 ;; ---------------------------------------------------------------------------
 
 (e/defn DocumentRow [user-id navigate! row-dto i row-height
-                     !expansion !drag-src drag-src forbidden !drop-cmd]
+                     toggle-row! !drag-src drag-src forbidden !drop-cmd]
   (e/client
     ;; The caller projects one bounded DTO on the server. Reading it here makes
     ;; one row payload cross instead of one reactive transfer per field.
     (let [{:keys [depth has-children is-root expanded? id title kind
                   source-container status dismissed? total-items done-items
-                  total-cards synced-cards formatted-date fresh?]} row-dto
+                  total-cards synced-cards formatted-date fresh? context?]} row-dto
           title (or title "(empty)")
           kind (or kind "basic")
           is-page (= kind "page")
@@ -270,14 +343,10 @@
           target (menu-surface/topic-row-target (tree-row-subject row-dto) :library)
           toggle-children! (fn [e]
                              (.stopPropagation e)
-                             ;; toggling id flips expansion in either mode: it is an
-                             ;; exception in :all mode, an expansion in :set mode.
                              ;; No scroll anchoring needed — Scroll-window keys its reset
                              ;; on filters/sort, not record-count, so growing the list
                              ;; in place leaves scrollTop untouched.
-                             (swap! !expansion
-                               (fn [{:keys [ids] :as ex}]
-                                 (assoc ex :ids (if (contains? ids id) (disj ids id) (conj ids id))))))]
+                             (toggle-row! id))]
       (dom/tr
         ;; Border and height come from CSS (`.library-document-row` and the C1c
         ;; `--row-height`). Inline values beat the phone card rules, so each
@@ -335,7 +404,11 @@
                           :style {:overflow "hidden" :text-overflow "ellipsis" :white-space "nowrap"
                                   :font-size (if is-root "13px" "12px")
                                   :font-weight (if is-root "500" "400")
-                                  :color "var(--color-text-primary)"}})
+                                  ;; A search shows a non-matching ancestor
+                                  ;; only to place a match, so it is muted.
+                                  :color (if context?
+                                           "var(--color-text-secondary)"
+                                           "var(--color-text-primary)")}})
               (dom/text title))
           ;; Dismissed tag — the row also greys (opacity above); the label keeps
           ;; Dismissed distinguishable from Done, which greys the same way.
@@ -394,7 +467,7 @@
 
 (e/defn LibraryTableBody
   [request-key user-id navigate! row-height grid-cols
-   !expansion !scroll-node !drag-src drag-src forbidden !drop-cmd]
+   toggle-row! !scroll-node !drag-src drag-src forbidden !drop-cmd]
   (e/client
     ;; Row ids of the last window, server-side, for row-motion/arrivals!.
     ;; Outside the region, so a refresh that remounts it keeps them.
@@ -413,15 +486,21 @@
                          (held-counter/HeldCounter _user-id :tree-mutations))
                   result-key [_rev _user-id filter-text kind-filter status-filter
                               sort-col sort-dir expansion]
+                  ;; A search reads matches at any depth and ignores expansion,
+                  ;; so a collapse in search mode does not run the query again.
+                  query (search-query filter-text)
+                  items-key (if query [:search query] [:browse expansion])
                   items-result (e/Offload #(assoc
-                                            (get-tree-items-result* _rev _user-id expansion)
-                                            :source-key [_rev _user-id expansion]))
+                                            (if query
+                                              (get-search-items-result* _rev _user-id query)
+                                              (get-tree-items-result* _rev _user-id expansion))
+                                            :source-key [_rev _user-id items-key]))
                   stats-result (e/Offload #(assoc
                                             (get-root-stats-result* _rev _user-id)
                                             :source-key [_rev _user-id]))]
               (cond
                 (or (not= requested-revision _rev)
-                    (not= [_rev _user-id expansion] (:source-key items-result))
+                    (not= [_rev _user-id items-key] (:source-key items-result))
                     (not= [_rev _user-id] (:source-key stats-result)))
                 {:pending? true}
 
@@ -475,11 +554,16 @@
                                    (e/diff-by :id (tree-window flat-rows offset limit arrived)))]
                       (e/for [row-dto window]
                         (DocumentRow user-id navigate! row-dto (:pos row-dto) row-height
-                          !expansion !drag-src drag-src forbidden !drop-cmd)))))
+                          toggle-row! !drag-src drag-src forbidden !drop-cmd)))))
                 (when (zero? row-count)
                   (dom/div
                     (dom/props {:class "library-document-empty" :role "status"})
-                    (dom/text "No content yet. Import content from the Import tab.")))
+                    (dom/text (let [[filter-text kind-filter status-filter] view-key]
+                                (if (or (search-query filter-text)
+                                      (not= "all" kind-filter)
+                                      (not= "all" status-filter))
+                                  "No documents or extracts match the filters."
+                                  "No content yet. Import content from the Import tab.")))))
                 (loading/RegionNotice phase error)))))
         (e/fn [_phase]
           (dom/div (dom/props {:class "library-document-loading" :role "rowgroup"})
@@ -502,7 +586,24 @@
           expand-cmd (if tree-expanded
                        (reset! !expansion {:mode :all :ids #{}})
                        (reset! !expansion {:mode :set :ids #{}}))
-          expansion (do expand-cmd (e/watch !expansion))
+          browse-expansion (do expand-cmd (e/watch !expansion))
+          ;; Search mode opens every path to a match. Its ids are the rows the
+          ;; user collapsed, and a new search text opens them all again. It
+          ;; keeps the browse expansion apart, so a cleared search restores it.
+          !search-state (atom {:q nil :ids #{}})
+          query (search-query filter-text)
+          ;; A plain call with query as its argument runs again on each query
+          ;; change. search-collapsed-ids also checks the query, so the frame
+          ;; before this write cannot pair old ids with a new query.
+          search-cmd (swap! !search-state open-for-query query)
+          search-collapsed (do search-cmd
+                             (search-collapsed-ids (e/watch !search-state) query))
+          expansion (tree-expansion query search-collapsed browse-expansion)
+          ;; Toggling id flips expansion in every mode: it is an exception in
+          ;; :all mode, an expansion in :set mode.
+          toggle-row! (if query
+                        (fn [id] (swap! !search-state toggle-search-collapsed query id))
+                        (fn [id] (swap! !expansion update :ids toggle-id id)))
           request-key [revision user-id filter-text kind-filter status-filter
                        sort-col sort-dir expansion]
           phone? (e/watch viewport/!phone?)
@@ -607,7 +708,7 @@
                         (dom/text "Actions"))))))
 
               (LibraryTableBody request-key user-id navigate! row-height grid-cols
-                !expansion !scroll-node !drag-src drag-src forbidden !drop-cmd)))))
+                toggle-row! !scroll-node !drag-src drag-src forbidden !drop-cmd)))))
 
 
 ;; Legacy ContentsPage — no longer routed, kept for reference

@@ -73,7 +73,7 @@
               (LibraryViewToggle navigate! false)
 
               (dom/input
-                (dom/props {:type "text" :placeholder "Filter documents..."
+                (dom/props {:type "text" :placeholder "Filter documents and extracts..."
                             :class "input library-document-search"
                             :aria-label "Filter documents"
                             :style {:flex "1" :min-width "140px"}})
