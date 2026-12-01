@@ -67,8 +67,12 @@
    Invariant: on the editor's stored form this gives what `quill-html->items`
          gives, which reads only `<p>` and `<li>` too. Quill writes no `<br>`
          inside a line except the empty line, so the `<br>` split changes nothing
-         there. Change the two together. A nested list is out of step: the regex
-         does not nest, and Quill stores nested items flat, with `ql-indent-N`."
+         there. Change the two together.
+   Out of step only on rendered HTML, never on the editor's form: a `<li>`
+         that holds a `<p>` is one item here (the regex does not nest; Quill
+         stores nested items flat, with `ql-indent-N`), a passage with no `<p>`
+         or `<li>` is one item here and none there, and only `&nbsp;` is read
+         as blank here, where the DOM decodes every entity."
   [html]
   (let [html (or html "")
         blocks (map #(nth % 2) (re-seq #"<(p|li)\b[^>]*>([\s\S]*?)</\1>" html))
