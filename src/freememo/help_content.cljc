@@ -599,6 +599,9 @@
             {:label "Curate"
              :detail "Add a card from a text selection ({add-new}). The passage becomes the answer, and you write the question. On a Cloze card it is the cloze text, and on an Overlapping card each paragraph is a list item. The passage is marked in the editor. Edit any card's question/answer or cloze, or delete the weak ones."
              :commands #{:add-new :add-card :edit-card :delete-card}}
+            {:label "Add a cloze card from a selection"
+             :detail "Select a word and press {add-cloze}, or choose Add cloze card… in the command palette. A Cloze card opens with the sentence that holds the word, and the word is the first deletion. In a file's source view it holds the lines instead. The cursor is at the end, so Cmd+Enter (Ctrl+Enter off macOS) adds the card. With nothing selected, an empty Cloze card opens. Your card kind does not change."
+             :commands #{:add-cloze}}
             {:label "Filter the card table"
              :detail "Type in Filter cards above the card table to show only the cards whose question or answer holds the text. The matches are marked. Pick a kind, or press Unsynced, to narrow the rows further. Esc clears the text. The filters clear when you open another page or document."
              :commands #{:filter-cards}}]}
