@@ -13,21 +13,28 @@
   "The characters that end a sentence when white space follows them."
   #{\. \! \? \؟ \…})
 
+(defn- ws?
+  "True when index `i` of `text` holds white space. A no-break space counts on
+   both peers: the JVM's `str/blank?` misses it and the browser's does not,
+   and Quill writes one wherever two spaces meet."
+  [^String text i]
+  (and (< -1 i (count text))
+    (boolean (re-matches #"[\s\u00A0]" (subs text i (inc i))))))
+
 (defn- boundary?
   "True when a sentence ends just before index `i` of `text`: the character
    before `i` ends one, and white space follows it."
   [text i]
   (and (pos? i) (< i (count text))
     (contains? sentence-end? (.charAt ^String text (dec i)))
-    (str/blank? (subs text i (inc i)))))
+    (ws? text i)))
 
 (defn- trim-bounds
   "Post: [s e] moved inward past the white space at either end of
    `text`'s [s e), with s <= e."
   [text s e]
-  (let [ws? #(str/blank? (subs text % (inc %)))
-        s (loop [s s] (if (and (< s e) (ws? s)) (recur (inc s)) s))
-        e (loop [e e] (if (and (> e s) (ws? (dec e))) (recur (dec e)) e))]
+  (let [s (loop [s s] (if (and (< s e) (ws? text s)) (recur (inc s)) s))
+        e (loop [e e] (if (and (> e s) (ws? text (dec e))) (recur (dec e)) e))]
     [s e]))
 
 (defn cloze-context
@@ -114,9 +121,6 @@
   [inserts]
   (apply str (map #(if (string? %) % embed-char) inserts)))
 
-(defn- ws-at? [^String text i]
-  (and (< -1 i (count text)) (str/blank? (subs text i (inc i)))))
-
 (defn editor-cloze-ranges
   "The three ranges of the document editor that Add cloze card… reads the
    stored form of: before the passage, the passage, after it (D17, D23).
@@ -134,8 +138,8 @@
          (`cloze-context`). A passage across lines keeps its line breaks."
   [passage index line-at]
   (let [n (count passage)
-        lead (count (take-while #(ws-at? passage %) (range n)))
-        trail (count (take-while #(ws-at? passage %) (range (dec n) (dec lead) -1)))]
+        lead (count (take-while #(ws? passage %) (range n)))
+        trail (count (take-while #(ws? passage %) (range (dec n) (dec lead) -1)))]
     (when (< lead (- n trail))
       (let [ps (+ index lead)
             pe (- (+ index n) trail)
@@ -147,7 +151,11 @@
 
 (def ^:private block-tag
   "The block elements a range's stored form wraps its lines in."
-  "(?:p|h[1-6]|blockquote|li|ol|ul)(?=[\\s>/])")
+  "(?:p|h[1-6]|blockquote|li|ol|ul|div)(?=[\\s>/])")
+
+(def ^:private empty-block
+  "A block that holds only a `<br>`: how Quill writes an empty line."
+  (re-pattern (str "(<" block-tag "[^>]*>)<br\\s*/?>(</" block-tag "[^>]*>)")))
 
 (def ^:private block-boundary
   (re-pattern (str "</" block-tag "[^>]*>(?:\\s*</" block-tag "[^>]*>)*"
@@ -159,9 +167,11 @@
 (defn- inline-html
   "Post: `html`, the stored form of a range, with its block wrappers taken
    off. A break between two blocks becomes one `<br>`, so the lines of the
-   range stay apart inside one paragraph."
+   range stay apart inside one paragraph. An empty line stays one empty line,
+   and a code block's lines (`div`s) become lines too."
   [html]
   (-> (or html "")
+    (str/replace empty-block "$1$2")
     (str/replace block-boundary "<br>")
     (str/replace block-open-or-close "")))
 
