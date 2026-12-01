@@ -123,6 +123,31 @@ The part of the Learn Session screen that shows one topic: its body, its
 toolbars, its cards, and the panes around it.
 _Avoid_: Viewer, reader, topic page
 
+## Cards
+
+**Selected Passage**:
+The text a reader has selected when they run a card action such as Add new
+card, Extract or Generate. It comes from the first surface that holds a
+selection: a read-only rendered view, the code pane's source view, then the
+document editor.
+_Avoid_: Selection (alone), highlight, clipping
+
+**Front Field**:
+The first field of a card in the Add Card modal: the Question of a Basic card,
+the Cloze text of a Cloze card, the question of an Overlapping card.
+_Avoid_: Primary (outside code), prompt
+
+**Back Field**:
+The second field of a card in the Add Card modal: the Answer of a Basic card,
+the Back Extra of a Cloze card, the list items of an Overlapping card.
+_Avoid_: Answer (for a Cloze or Overlapping card), extra
+
+**Cloze Context**:
+The text that Add cloze card… puts in the Cloze text around the Selected
+Passage: the sentence or sentences that hold the passage, with the passage as
+deletion `c1`.
+_Avoid_: Parent, element, surrounding text
+
 ## Service Commitments
 
 **Availability**:
