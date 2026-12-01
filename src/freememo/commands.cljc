@@ -605,10 +605,10 @@
      ;; direction — `anki-reconcile/classify` does that per card.
      ;; `:pull-anki` is gone: a pull is an outcome now, not a command.
      :anki-sync      {:label "Sync with Anki…" :class :mutation :exec :ui-button
-                      :bind "meta+shift+x" :when #{:viewer}
+                      :bind "meta+shift+y" :when #{:viewer}
                       :table #{:flashcards} :views #{:sync-mutations}}
      :quick-sync     {:label "Sync with Anki now" :class :mutation :exec :ui-button
-                      :bind "meta+shift+alt+x" :when #{:viewer}
+                      :bind "meta+shift+alt+y" :when #{:viewer}
                       :table #{:flashcards} :views #{:sync-mutations}}}
 
     ;; — Import launchers (freememo.import-page registers the handlers:

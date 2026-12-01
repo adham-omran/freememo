@@ -136,7 +136,7 @@ A registry entry:
 :anki-sync {:label "Push to Anki…"          ; palette text
             :class :mutation                ; :mutation | :query | :nav
             :exec  :ui-button               ; how the effect runs (below)
-            :bind  "meta+shift+x"           ; keyboard shortcut (nil = palette-only)
+            :bind  "meta+shift+y"           ; keyboard shortcut (nil = palette-only)
             :when  #{:viewer}               ; tabs where the command applies
             :data  {...}                    ; payload fields (documentation)
             :table #{:flashcards}           ; DB tables written (audit/docs)
