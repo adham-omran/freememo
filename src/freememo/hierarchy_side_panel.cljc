@@ -81,6 +81,33 @@
   [rows]
   (into #{} (map (comp :topics/id :topic)) rows))
 
+(defn current-index
+  "The display order of the open topic's row, or nil when no row is current
+   (a PDF page row is flattened away)."
+  [rows]
+  (first (keep-indexed (fn [i row] (when (:current? row) i)) rows)))
+
+#?(:cljs
+   (defn reveal-current!
+     "Scroll `node` so that the open topic's row shows, once for each opened
+      topic. `shape` holds :page and :idx from one rows result. A click on a row
+      opens that topic. The row is then in view, so the scroll stays where it
+      is. Only a row out of view moves, to the middle of the panel.
+      `!revealed` holds the last page done, so an expand or collapse, which
+      keeps the page, does not move the scroll."
+     [node !revealed {:keys [page idx]} row-height]
+     (when (and node page idx (not= page @!revealed))
+       (reset! !revealed page)
+       ;; After the frame that sets --count, so the scroll range is current.
+       (js/requestAnimationFrame
+         (fn []
+           (let [top (* idx row-height)
+                 st  (.-scrollTop node)
+                 h   (.-clientHeight node)]
+             (when (or (< top st) (> (+ top row-height) (+ st h)))
+               (set! (.-scrollTop node)
+                 (max 0 (- top (quot (- h row-height) 2)))))))))))
+
 (defn side-panel-badge
   "Returns [text color] or nil to skip rendering. Page rows skip the badge
    because the row already shows 'p.<n>' which is more informative."
@@ -450,7 +477,17 @@
                                        {:rows rows :page-topic-id page-topic-id})))
          rows (e/server (:rows built))]
      (when (e/server (some? rows))
-       (let [row-count (e/server (count rows))
+       (let [;; The count, the root, the page and the row index cross as one
+             ;; value. The page and the index then never pair with the rows of
+             ;; the last page. The reset (sync), the scroll range (--count) and
+             ;; the reveal (next rAF) then apply in one frame, in that order. As
+             ;; separate transfers, the reset came a frame after the reveal and
+             ;; undid it (plans/hierarchy-click-scrolls-up.md).
+             shape (e/server {:count (count rows)
+                              :root (:topics/id (:topic (first rows)))
+                              :page (:page-topic-id built)
+                              :idx (current-index rows)})
+             row-count (:count shape)
              row-height 36
              !scroll-node (atom nil)
               ;; Drag-and-drop nesting (no promote-to-root here — the
@@ -479,11 +516,17 @@
                       :style {:flex "1" :overflow-y "auto" :min-height "0"
                               :scrollbar-gutter "stable"}})
           (reset! !scroll-node dom/node)
-          (let [[offset limit] (Scroll-window row-height row-count dom/node {:overquery-factor 1.5 :reset-key page-topic-id})
+          ;; The reset key is the tree root, not the open topic. A click on a
+          ;; row opens that topic, and a reset on the open topic sent the
+          ;; scroll to the top on each click. reveal-current! keeps the open
+          ;; topic's row in view instead.
+          (let [[offset limit] (Scroll-window row-height row-count dom/node {:overquery-factor 1.5 :reset-key (:root shape)})
                   ;; Row ids of the last window, for row-motion/arrivals!. The
                   ;; open page and the offset are in the scope: a page turn or
                   ;; a scroll shows rows, it does not add them.
-                !seen (e/server (atom {}))]
+                !seen (e/server (atom {}))
+                !revealed (atom nil)
+                scroll-node dom/node]
             (dom/props {:style {:--count row-count
                                 :--grid-cols "1fr"
                                 :--row-height (str row-height "px")}})
@@ -507,7 +550,8 @@
                   (dom/td
                    (dom/props {:style {:padding "16px 12px" :text-align "center"
                                        :color "var(--color-text-secondary)" :font-size "13px"}})
-                   (dom/text "No items.")))))))))))))
+                   (dom/text "No items."))))))
+            (reveal-current! scroll-node !revealed shape row-height))))))))
 
 (e/defn HierarchySidePanel [user-id page-topic-id root-topic-id navigate! !nav-target]
   (e/client
