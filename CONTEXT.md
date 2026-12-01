@@ -142,6 +142,12 @@ The second field of a card in the Add Card modal: the Answer of a Basic card,
 the Back Extra of a Cloze card, the list items of an Overlapping card.
 _Avoid_: Answer (for a Cloze or Overlapping card), extra
 
+**Cloze Context**:
+The text that Add cloze card… puts in the Cloze text around the Selected
+Passage: the sentence or sentences that hold the passage, with the passage as
+deletion `c1`.
+_Avoid_: Parent, element, surrounding text
+
 ## Service Commitments
 
 **Availability**:
