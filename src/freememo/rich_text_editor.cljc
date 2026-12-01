@@ -10,6 +10,7 @@
    [freememo.quill-markdown :as quill-markdown]
    [freememo.editor-actions :as editor-actions]
    [freememo.math :as math]
+   [freememo.cloze-context :as cloze-context]
    [freememo.motion :as motion]
    [freememo.a11y :as a11y]
    #?(:cljs [freememo.command-bus :as bus])
@@ -808,9 +809,33 @@
             :index index
             :length length})))))
 
+(defn- range-html
+  "The stored form of the range [index, index + length) of `ed`.
+   Creates a temporary Quill instance to convert Delta -> HTML. The result
+   is wrapped in blocks: a part of one line comes as one `<p>`."
+  [ed index length]
+  #?(:clj nil
+     :cljs
+     (let [^js delta (.getContents ^js ed index length)
+           ^js temp-div (js/document.createElement "div")
+           ^js temp-quill (new (.-Quill js/window) temp-div)]
+       (.setContents temp-quill delta)
+       (math/editor->stored-html (.-innerHTML (.-root temp-quill))))))
+
+(defn get-range-html!
+  "The range form of `get-selection-html!`: the HTML of the range
+   [index, index + length) of the open editor, in the same STORED form, so a
+   formula keeps its class and data-value.
+   Pre : index and length name a range of the open editor.
+   Post: nil when no editor is open. \"\" when length is 0."
+  [index length]
+  #?(:clj nil
+     :cljs
+     (when-let [{:keys [editor]} @!editor-state]
+       (if (pos? length) (range-html editor index length) ""))))
+
 (defn get-selection-html!
   "Get selected HTML and range from Quill. Returns nil if no selection.
-   Creates a temporary Quill instance to convert Delta -> HTML.
 
    The returned :html is in STORED form. Extract creation persists it
    (content_toolbar_helpers → clean-html), so a formula left as
@@ -820,43 +845,45 @@
      :cljs
      (when-let [{:keys [editor]} @!editor-state]
        (when-let [{:keys [index length]} (effective-range editor)]
-         (let [^js ed editor
-               ^js delta (.getContents ed index length)
-               ^js temp-div (js/document.createElement "div")
-               ^js temp-quill (new (.-Quill js/window) temp-div)
-               _ (.setContents temp-quill delta)
-               html (math/editor->stored-html (.-innerHTML (.-root temp-quill)))]
-           {:html html
+         (let [^js ed editor]
+           {:html (range-html ed index length)
             :text (.getText ed index length)
             :index index
             :length length})))))
 
-(defn selection-line!
-  "The plain text of the line that holds the start of the editor's selection,
-   for Add cloze card… (freememo.cloze-context). Until the editor keeps its
-   formatting in the Cloze text (ticket 05 of
-   plans/cmd-shift-a-with-selection-should-place-it-in-the.md), the editor
-   gives the Cloze Context as plain text.
+(defn- embed-text
+  "The text of [index, index + length) of `ed`, each embed as one
+   `cloze-context/embed-char`, so its offsets are document indices."
+  [ed index length]
+  #?(:clj nil
+     :cljs (cloze-context/embed-text
+             (map #(.-insert ^js %) (.-ops (.getContents ^js ed index length))))))
+
+(defn selection-cloze-html!
+  "The Cloze text that Add cloze card… makes from the editor's selection, in
+   the editor's stored form, so bold, italic, links and formulas survive
+   (plans/cmd-shift-a-with-selection-should-place-it-in-the.md, D23).
 
    Pre : none. Reads the range `get-selection-html!` reads.
-   Post: nil when no editor or no selection. Otherwise {:text :start :end}:
-         the line's text without its newline, and the selection's offsets in
-         that text. A selection that runs past the line ends at the line's
-         end. Offsets count the text `getText` gives, so an embed before the
-         selection (a formula, an image) moves nothing."
+   Post: nil when no editor, no selection, or a selection of white space.
+         Otherwise one `<p>`: the Cloze Context, with the passage as the one
+         deletion `{{c1::…}}` (`cloze-context/editor-cloze-ranges`,
+         `cloze-context/join-cloze-html`). The document is not changed."
   []
   #?(:clj nil
      :cljs
      (when-let [{:keys [editor]} @!editor-state]
        (when-let [{:keys [index length]} (effective-range editor)]
-         (let [^js ed editor]
-           (when-let [^js line (aget (.getLine ed index) 0)]
-             (let [line-start (.getIndex ed line)
-                   line-end (+ line-start (dec (.length line)))
-                   text-to #(.getText ed line-start (- % line-start))]
-               {:text (text-to line-end)
-                :start (count (text-to index))
-                :end (count (text-to (min (+ index length) line-end)))})))))))
+         (let [^js ed editor
+               line-at (fn [i]
+                         (when-let [^js line (aget (.getLine ed i) 0)]
+                           (let [start (.getIndex ed line)]
+                             {:start start
+                              :text (embed-text ed start (dec (.length line)))})))]
+           (when-let [ranges (cloze-context/editor-cloze-ranges
+                               (embed-text ed index length) index line-at)]
+             (apply cloze-context/join-cloze-html
+               (map (fn [[from to]] (get-range-html! from (- to from))) ranges))))))))
 
 (defn flash-range!
   "Flash a range of the Quill editor once, over the text.
