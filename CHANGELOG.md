@@ -9,6 +9,161 @@ Format contract (see freememo.changelog):
   `### Technical` never leaves the repo — put developer-facing notes there.
 -->
 
+## v20261201-d66df2f
+
+### For users
+
+- **The Library filter finds topics at any depth.** Before, it matched only the
+  top-level documents, so an extract three levels down could not be found. Now
+  the tree shows each match under its path, and a parent row that does not
+  match shows in a lighter color. You can close a path in the results. Clear the
+  filter to get back the rows that you had open before.
+- **Learn is faster, most of all on a tablet.** We measured on a low-cost
+  Android tablet with the largest library that FreeMemo holds.
+  - **Next is ready sooner.** On that tablet, the time from a tap on Next to
+    the next topic went from about 1.7 s to about 0.5 s (median). Between two
+    text topics, the editor stays on the page and loads the new text in place.
+  - **Learn and Library stay loaded after your first visit**, so a switch back
+    to them is fast. Help opens about five times faster.
+  - **Next saves your edit before it moves on.** If the save fails, the error
+    shows in the banner strip and you stay on the topic. From the tap until
+    the next topic shows, the editor takes no typing, so a key cannot go into
+    the wrong topic.
+  - **A double tap on Next moves one topic, not two.**
+- **Learn shows where each topic comes from.** A row of the Learn queue shows
+  the title of its Source Document, the topic at the top of its tree, on the
+  first line and the topic title on the second. The Topic View shows
+  "Source Document > topic title" above the text. Tap that line to see all of
+  it.
+- **A selection in the code pane has the full Cards controls**: the card
+  count, the kinds, Include context, Compare models, Generate from selection
+  and Generate with prompt. They are the same controls as in the document
+  editor, and they use the same saved settings.
+- **Chrome can install FreeMemo as an app**, with its own window and icon.
+- **Help and Settings link the availability page**, under Contact support. The
+  page now names Iraq's exam-day internet shutdowns as the cause of 16 short
+  outages in September and October.
+- **A new desktop app, still in testing.** It runs FreeMemo on your computer
+  with a local library, opens it in your browser, and syncs with
+  freememo.net. Installers for macOS, Windows and Linux are on the FreeMemo
+  GitHub releases page.
+  - **It needs a FreeMemo account.** The `Use offline` choice of the previous
+    desktop app is gone. On the first start, you sign in through your browser,
+    and a progress bar shows the first download of your library.
+  - **It updates itself.** When an update is ready, the banner strip says so
+    and offers Restart. Settings has `Check for updates`. When an update needs
+    a new installer, the app first syncs your edits, then shows the link.
+  - **It can start at login**, from the tray menu.
+- **An unpaid payment link now closes after 1 hour.** Open a new checkout to
+  pay. When the payment service does not answer, the checkout says so beside
+  its button.
+- Bug fix: **the server restarted five times between 31 October and
+  4 November**, each time with about a minute of errors, because it ran out of
+  memory. It now has more memory, and large file downloads use much less of it.
+- Bug fix: **a Learn session on a tablet could go blank** after a few reviews.
+- Bug fix: **a tablet in portrait showed no document in Learn**, because both
+  side panels took the width. At 900 px or less, the panels now start closed
+  and open over the document.
+- Bug fix: **a Learn queue row kept its old title after a rename** until you
+  scrolled.
+- Bug fix: **an assistant chat that the desktop app synced showed the newest
+  answer above older turns**, and the model got the turns out of order.
+- Bug fix: **Web search on Gemini models failed after more than a minute** with
+  "The model returned an empty response." It now answers with sources in about
+  20 s.
+- Bug fix: **the bibliography card of some Zotero PDFs disconnected the app.**
+- Bug fix: **a click in the hierarchy side panel scrolled the panel to the
+  top.**
+- Bug fix: **Select All hid the editor's selection menu.**
+- Bug fix: **the phone drawer showed icons with no labels on an iPhone.**
+- Bug fix: **pin badges in the code pane did not move when the file
+  scrolled.**
+
+### Known issues
+
+- **After a failed auto-save, your next typing can save only in part.** This
+  is older than this release, and a fix is not ready. After a save error,
+  check that your last edit is in the topic before you move on.
+- **The first Next of a Learn session is still slow on a tablet**, up to about
+  2.6 s.
+- **The desktop installers are not signed.** macOS asks you to confirm the
+  app with `Open Anyway`, and Windows can show a warning. On the first start,
+  Windows can also ask to allow FreeMemo on the network. A fix for that prompt
+  is in this release, but nobody has checked it on Windows yet.
+- **If you tested the previous desktop app, sync it before you install the
+  new one.** The new app downloads your library from freememo.net and does
+  not read the old library. An edit that did not sync stays in the old app
+  only.
+
+### Technical
+
+- **Memory.** The app container limit is 6g with `MaxRAMPercentage=50`, and
+  `MALLOC_ARENA_MAX=2` caps glibc arenas. Native Memory Tracking is on, and
+  `freememo.memory-sampler` logs heap, RSS and cgroup use every 60 s, and
+  every 5 s near the limit. `prod_logs.py memory` prints the samples with the
+  kills between them.
+- **Stored files stream in 1 MiB chunks.** `freememo.bytea-stream` serves
+  `/api/pdf`, `/api/audio`, `/api/media` and `/api/sync/blob`, and
+  `freememo.chunk-stream` serves videos and EPUBs with `lo_get`. Each chunk
+  takes a pool connection for one query only, and a change check stops a
+  transfer when the row changes. New bytea values are stored `EXTERNAL`.
+- **Learn speed.** The queue read returns ids and kinds, and the visible
+  window loads its fields by primary key. A covering index on
+  `(user_id, priority, sm_rank)` gives an Index Only Scan. Main keeps the
+  Learn and Library pages mounted and hidden after the first visit. Help and
+  the Learn charts render as one HTML string each. `util/reset-on-key!`
+  resets per-topic atoms on a Next. `DocumentPinSpec` reads its `e/Offload`
+  through `e/as-vec`, which stopped the "Concurrent store reader." crash on
+  the tablet. `boot!` reports a stalled Electric process.
+- **`assistant_messages.ord`** holds the position of a message in its chat. A
+  trigger sets it on every write path, and every reader orders by
+  `(ord, id)`. The checkpoint CHECK that compared message ids is gone. An
+  audit found 23 other id orderings on synced tables that treat a larger id as
+  newer. Their fix tickets are open.
+- **The desktop app is a JVM launcher** (ADR 0001). It replaces Electron,
+  runs PostgreSQL 18.6.0 through zonky, and serves the app on 127.0.0.1
+  behind a token, cookie, Host and Origin gate. A bootstrap starts the newest
+  app jar with a valid Ed25519 signature, and falls back to the previous jar
+  after two failed starts. Local accounts, offline id blocks and the
+  `offline-blocks` and `merge-done` routes are removed.
+- **Desktop versions.** A Release is named by its commit time,
+  `YY.MM.<minute of the month>` (ADR 0002). `GET /api/desktop/feed` reads the
+  latest GitHub release. A desktop sends `X-FreeMemo-Sync-Protocol`,
+  `X-FreeMemo-Runtime` and `X-FreeMemo-Version`, and a different Sync
+  Protocol gets one 409. The Runtime is 2. New columns:
+  `desktop_tokens.runtime` and `app_version`. `desktop_licenses.major_from`
+  and `major_to` are nullable now, and a later release drops them.
+- **Release pipeline.** After each deploy, a release job publishes the public
+  history and drafts a GitHub release. Its tag starts a GitHub Actions
+  workflow that builds the app jar, the `.deb`, the `.dmg` and the `.msi`.
+  `resources/freememo/release-assets.json` lists the asset names.
+- **PostgreSQL 18.6** runs in dev and self-host compose, with a new `pgdata18`
+  volume, so a dev database needs a new seed.
+- **CI.** `.forgejo/workflows/test.yml` runs every suite that needs no
+  PostgreSQL, on each push, and does not gate the deploy. Its first green run
+  is on this release.
+- **Web search.** `card-models/web-search-engine` uses `exa` for the Gemini
+  models. A stream that ends with `finish_reason` `error` now fails the run
+  with a message, and its usage is still billed.
+- **Payments.** Each Wayl link sends `linkExpiresIn`, and the sweep
+  invalidates the link of an abandoned order. Every status goes through
+  `credits/status->action`, and the paid total is compared before a credit.
+- **Outage causes.** New cause `government-internet-shutdown`. The table's
+  CHECK is built from the label map at each boot.
+- **`freememo.scroll/scroll-state`** reads the scroll position in its shared
+  rAF, so a scroll in the same frame as a resize is no longer lost. This
+  applies to every `Scroll-window`.
+- **Library search** reads matches and their ancestors with one recursive
+  query, `db/get-library-search-items`.
+- **The hashed client bundle is served `immutable`**, and the page links
+  `manifest.webmanifest`.
+- **Logs.** A desktop sync upload writes one line with the row count per
+  table and the id range. An assistant mode change writes a trail entry.
+  `prod_logs.py trail` prints what one user did in a time window.
+- **`scripts/test-db`** starts a PostgreSQL container for each worktree.
+- **A push that changes only `plans/` deploys nothing.** The deploy workflow
+  ignores that path.
+
 ## v20261104-94686ab
 
 ### For users
