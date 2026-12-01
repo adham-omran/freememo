@@ -140,7 +140,8 @@
    (plans/cmd-shift-a-with-selection-should-place-it-in-the.md, D17, D23).
 
    Pre : `passage` came from `current`, in the same turn, so the selection
-         it read is still the live one. Client only;
+         it read is still the live one. A :pdf passage needs `current` called
+         with {:pdf? true}, as Add cloze card… calls it. Client only;
          nil on the JVM.
    Post: nil when `passage` is nil or its text is blank. Otherwise:
          :rendered    the sentences of the nearest block element around the
@@ -176,7 +177,7 @@
          :pdf
          ;; A span of the text layer is often part of a line, and no element
          ;; groups a line, so the block is the page's whole text layer
-         ;; (`cloze-context/text-layer-text`, ticket 06).
+         ;; (`cloze-context/text-layer-text`, D2, D23).
          (or (live-cloze-html ".pdfViewer"
                (fn [root el]
                  (let [layer (some-> el (.closest ".textLayer"))]
