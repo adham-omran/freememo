@@ -1,8 +1,10 @@
 (ns freememo.add-card-invoker
-  "The owner of :add-new and :add-cloze. :add-new: opens AddCardModal, with the reader's
-   selection placed by card kind when there is one: the answer of a Basic card,
-   the Cloze text of a Cloze card, the list items of an Overlapping card
-   (card-modals/seat-passage, docs/adr/0004). The Question stays empty.
+  "The owner of :add-new and :add-cloze. Each opens AddCardModal.
+   :add-new places the reader's selection by card kind when there is one: the
+   answer of a Basic card, the Cloze text of a Cloze card, the list items of an
+   Overlapping card (card-modals/seat-passage, docs/adr/0004). The Question
+   stays empty. :add-cloze opens a Cloze card whose Cloze text is the Cloze
+   Context, with the passage as c1 (docs/adr/0005).
    It renders no control. The right-click menu, the compact toolbar pair, the
    palette and ⌘⇧A all reach it through the command bus (plans/toolbar-card-actions-fold.md §2)."
   (:require
