@@ -13,14 +13,15 @@
    [freememo.command-bus :as bus]))
 
 (defn- prefill-from-selection!
-  "The modal's prefill map for the reader's current selection.
+  "The modal's prefill map for the reader's current selection. Add new card is
+   the one action that reads a PDF text-layer selection too (D2).
    Post: {:passage html} when a surface holds non-blank text, and that passage
          is marked gold. Otherwise {} and nothing is marked. Gold is Generate's
          mark: \"a card was made from this passage\". The modal decides which
          field the passage fills, by the kind it mounts with."
   []
   #?(:clj {}
-     :cljs (let [passage (selected-passage/current)
+     :cljs (let [passage (selected-passage/current {:pdf? true})
                  taken? (not (str/blank? (:text passage)))]
              (when taken?
                (selected-passage/mark! passage :color "var(--color-highlight-gold)"))
