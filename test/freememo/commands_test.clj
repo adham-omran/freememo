@@ -103,3 +103,20 @@
   (testing "off macOS the pair reads Ctrl+Shift+Y and Ctrl+Shift+Alt+Y"
     (is (= "ctrl+shift+y" (commands/effective-bind :anki-sync "meta+shift+y")))
     (is (= "ctrl+shift+alt+y" (commands/effective-bind :quick-sync "meta+shift+alt+y")))))
+
+;; ── Add cloze card… ─────────────────────────────────────────────────────────
+;; ⌘⇧X makes a cloze from the Selected Passage (ADR-0005).
+
+(deftest add-cloze-takes-cmd-shift-x
+  (testing "Add cloze card… is a viewer command on ⌘⇧X, with no toolbar button"
+    (let [c (commands/command :add-cloze)]
+      (is (= "Add cloze card…" (:label c)))
+      (is (= "meta+shift+x" (:bind c)))
+      (is (= :ui-button (:exec c)))
+      (is (= #{:viewer} (:when c)))
+      (is (= #{} (:views c)))))
+  (testing "off macOS it reads Ctrl+Shift+X"
+    (is (= "ctrl+shift+x" (commands/effective-bind :add-cloze "meta+shift+x"))))
+  (testing "no other command shares the chord"
+    (is (= [:add-cloze] (keep (fn [[id b]] (when (= "meta+shift+x" b) id))
+                              (commands/bindings))))))

@@ -831,6 +831,33 @@
             :index index
             :length length})))))
 
+(defn selection-line!
+  "The plain text of the line that holds the start of the editor's selection,
+   for Add cloze card… (freememo.cloze-context). Until the editor keeps its
+   formatting in the Cloze text (ticket 05 of
+   plans/cmd-shift-a-with-selection-should-place-it-in-the.md), the editor
+   gives the Cloze Context as plain text.
+
+   Pre : none. Reads the range `get-selection-html!` reads.
+   Post: nil when no editor or no selection. Otherwise {:text :start :end}:
+         the line's text without its newline, and the selection's offsets in
+         that text. A selection that runs past the line ends at the line's
+         end. Offsets count the text `getText` gives, so an embed before the
+         selection (a formula, an image) moves nothing."
+  []
+  #?(:clj nil
+     :cljs
+     (when-let [{:keys [editor]} @!editor-state]
+       (when-let [{:keys [index length]} (effective-range editor)]
+         (let [^js ed editor]
+           (when-let [^js line (aget (.getLine ed index) 0)]
+             (let [line-start (.getIndex ed line)
+                   line-end (+ line-start (dec (.length line)))
+                   text-to #(.getText ed line-start (- % line-start))]
+               {:text (text-to line-end)
+                :start (count (text-to index))
+                :end (count (text-to (min (+ index length) line-end)))})))))))
+
 (defn flash-range!
   "Flash a range of the Quill editor once, over the text.
    Pre:  index and length name a range of the open editor.

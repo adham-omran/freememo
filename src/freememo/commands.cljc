@@ -511,6 +511,11 @@
                       :when #{:viewer} :table #{:topic_repetitions} :views #{:queue-mutations}}
      :add-new        {:label "Add new card…" :class :nav :exec :ui-button
                       :bind "meta+shift+a" :when #{:viewer} :views #{}}
+     ;; Opens AddCardModal as a Cloze card, the Cloze Context with the
+     ;; passage as c1 (docs/adr/0005). AddCardInvoker owns it too. No
+     ;; toolbar button: the compact toolbar keeps only the Add new card pair.
+     :add-cloze      {:label "Add cloze card…" :class :nav :exec :ui-button
+                      :bind "meta+shift+x" :when #{:viewer} :views #{}}
      :toggle-assistant-pane {:label "Toggle Assistant pane" :class :query :exec :client
                              :when #{:viewer} :views #{}}
      ;; The assistant chat history (plans/assistant-chat-history.md §5.1).
