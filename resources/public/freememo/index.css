@@ -9570,6 +9570,10 @@ body[data-theme="dark"] .ql-editor [style*="color:"]:not([style*="background-col
     box-shadow: 0 1px 3px light-dark(rgba(0,0,0,0.18), rgba(0,0,0,0.5));
 }
 .question-pin-ask { position: fixed; pointer-events: auto; }
+/* The code pane's selection card: Ask above the document editor's Cards
+   section (freememo.format-menu/selection-cards-menu). `.format-menu` places
+   and styles it, and the layer around it takes no pointer events. */
+.question-pin-menu { pointer-events: auto; }
 /* The virtual finger: an outline, never a fill, so it never hides a pin's
    tint under it. */
 .question-finger {

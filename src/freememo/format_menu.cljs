@@ -458,16 +458,18 @@
    where `sync` repaints every control from freememo.gen-settings (called on
    build and on every external change via install!'s add-watch).
 
-   Pre:  `card` is the menu card element (hidden to dismiss); `get-rng` returns
-         the cached selection {:index :length}; `group` is the card's popup
-         group.
+   Pre:  `group` is the card's popup group.
    Post: each control writes one setting through `gs/assoc-setting!`, then runs
          the :persist-gen-settings invoker (no-op if unmounted). Each action row
          restores the selection, dispatches its command once and hides the
          card; generation itself stays in the mounted Electric owners.
          `keep-selection!` blocks the mousedown blur so the cached range
-         survives the click."
-  [^js q get-rng ^js card group]
+         survives the click.
+
+   `dispatch!` runs one command id against the selection and hides the
+   caller's card. `:parse-questions?` adds Parse questions, which reads the
+   Quill selection, so only the document editor passes it."
+  [dispatch! group {:keys [parse-questions?]}]
   (let [sec       (section)
         row       (el "div" "fmt-cardgen-row")
         cards     (stepper "Cards to generate")
@@ -531,7 +533,7 @@
     (.appendChild popup pages-row)
     (.appendChild popup
       (item-button :git-compare "Compare models…"
-        (fn [] ((:close! group)) (dispatch-hiding! q get-rng card :compare-card-gen))
+        (fn [] ((:close! group)) (dispatch! :compare-card-gen))
         :tooltip "Generate with several models and compare (uses credits per model)"))
     (.appendChild row (:el cards))
     (.appendChild row kinds)
@@ -539,15 +541,38 @@
     (.appendChild sec (heading "Cards"))
     (.appendChild sec row)
     ;; :generate is ⌘G. With a selection, ⌘G and this row do the same thing.
-    (.appendChild sec (item-button :sparkles "Generate from selection" #(dispatch-hiding! q get-rng card :generate)
+    (.appendChild sec (item-button :sparkles "Generate from selection" #(dispatch! :generate)
                         :tooltip (str "Generate cards from the selection (" (commands/display-chord :generate) ")")
                         :end (commands/display-chord :generate)))
     (.appendChild sec (item-button :pen-sparkles "Generate with prompt…"
-                        #(dispatch-hiding! q get-rng card :gen-prompt)
+                        #(dispatch! :gen-prompt)
                         :tooltip "Generate cards from the selection, with your own instructions"))
-    (.appendChild sec (item-button :circle-help "Parse questions" #(dispatch-hiding! q get-rng card :parse-questions)
-                        :tooltip "Create basic cards from selected question-and-answer lines"))
+    (when parse-questions?
+      (.appendChild sec (item-button :circle-help "Parse questions" #(dispatch! :parse-questions)
+                          :tooltip "Create basic cards from selected question-and-answer lines")))
     {:section sec :sync sync!}))
+
+(defn selection-cards-menu
+  "The Cards section alone, for a selection surface that is not a Quill
+   editor: the code pane's source and rendered views
+   (plans/code-pane-generate-settings.md). It gives that surface the same
+   count, kind, context and Compare models controls as the document editor.
+
+   Pre : `dispatch!` runs a command id against the live DOM selection and hides
+         the caller's card. The command's owner reads the selection through
+         `selected-passage/current`, so the controls keep it (`keep-selection!`).
+   Post: {:section :close! :teardown!}. The section paints from
+         freememo.gen-settings now and on each change, until `teardown!`.
+         `close!` closes the `...` popup."
+  [dispatch!]
+  (let [group (popup-group)
+        {:keys [section sync]} (card-gen-section dispatch! group {:parse-questions? false})
+        watch-key (gensym "selection-cards-menu")]
+    (sync)
+    (add-watch gs/!gen-settings watch-key (fn [_ _ _ _] (sync)))
+    {:section section
+     :close! (:close! group)
+     :teardown! #(remove-watch gs/!gen-settings watch-key)}))
 
 (defn- cloze-section
   "The cloze card's Cloze section: New cloze and Same cloze, each with its
@@ -608,7 +633,8 @@
         format-sec (section)
         insert-sec (section)
         media?     (or (:image? opts) (:audio? opts))
-        cardgen    (when (:card-gen? opts) (card-gen-section q get-rng card group))
+        cardgen    (when (:card-gen? opts) (card-gen-section #(dispatch-hiding! q get-rng card %) group
+                                                       {:parse-questions? true}))
         pin-sec    (pin-section q get-rng card)
         page-break-btn (item-button :page-boundary "Restore page boundary"
                          (after #(editor-actions/insert-page-break! q (:index (get-rng)))))
