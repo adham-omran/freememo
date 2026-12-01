@@ -251,9 +251,10 @@
 ;;
 ;; Pre : the target is the document editor's caret (:document-editor).
 ;; Post: Add new card opens AddCardModal, with the selection the right-click
-;;       kept as the passage (the answer of a Basic card), or empty with none: the range is restored
-;;       or cleared first, because the owner reads the editor's selection. Generate cards opens the
-;;       whole-document form, or does nothing when no owner is mounted.
+;;       kept as the passage (the answer of a Basic card), or empty with none:
+;;       the range is restored or cleared first, because the owner reads the
+;;       editor's selection. Generate cards opens the whole-document form,
+;;       or does nothing when no owner is mounted.
 (bus/register-handler! :add-new-card-at-caret
   (fn [_ctx target]
     (let [^js ed (-> target :surface :quill)
