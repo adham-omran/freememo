@@ -15,9 +15,11 @@
    calls `editor/release-selection!`."
   (:require
    [clojure.string :as str]
+   [freememo.cloze-context :as cloze-context]
    [freememo.code-pane :as code-pane]
    [freememo.pdf-viewer :as pdf-viewer]
-   [freememo.rich-text-editor :as editor]))
+   [freememo.rich-text-editor :as editor]
+   [freememo.util :as util]))
 
 (defn pdf-passage-html
   "Post: `text`, a selection from the PDF text layer, as escaped plain text in
@@ -57,6 +59,82 @@
             (when-let [{:keys [html text index length]} (editor/get-selection-html!)]
               (when (seq html)
                 {:html html :text text :surface :editor :index index :length length}))))))))
+
+(def ^:private block-selector
+  "The elements a rendered surface's Cloze Context is cut from: the nearest of
+   them around the selection's start is its block."
+  "p, li, h1, h2, h3, h4, h5, h6, td, th, dt, dd, blockquote, pre, figcaption, caption")
+
+(defn- range-offsets
+  "Post: [start end], the offsets of the live range `rng` in the text of
+   `block`. A range that ends outside `block` ends at the end of its text."
+  [block rng]
+  #?(:clj nil
+     :cljs
+     (let [offset-to (fn [node offset]
+                       (let [r (.createRange js/document)]
+                         (.setStart r block 0)
+                         (.setEnd r node offset)
+                         (count (.toString r))))
+           start (offset-to (.-startContainer rng) (.-startOffset rng))]
+       [start (if (.contains block (.-endContainer rng))
+                (offset-to (.-endContainer rng) (.-endOffset rng))
+                (count (.-textContent block)))])))
+
+(defn- live-cloze-html
+  "The Cloze text from the live selection under the element `selector`
+   names. `block-of` gives the block for the root and the range's start
+   element. `build` is a `freememo.cloze-context` builder."
+  [selector block-of build]
+  #?(:clj nil
+     :cljs
+     (when-let [[sel root] (util/selection-root selector)]
+       (let [rng (.getRangeAt sel 0)
+             start (.-startContainer rng)
+             start-el (if (= 1 (.-nodeType start)) start (.-parentElement start))
+             block (block-of root start-el)
+             [s e] (range-offsets block rng)]
+         (build (.-textContent block) s e)))))
+
+(defn cloze-html
+  "The Cloze text that Add cloze card… makes from `passage`: the Cloze Context
+   with the passage as `{{c1::…}}`, as escaped plain text in one `<p>`
+   (plans/cmd-shift-a-with-selection-should-place-it-in-the.md, D17, D23).
+
+   Pre : `passage` came from `current`, called with no options, in the same
+         turn, so the selection it read is still the live one. Client only;
+         nil on the JVM.
+   Post: nil when `passage` is nil or its text is blank. Otherwise:
+         :rendered    the sentences of the nearest block element around the
+                      selection's start (`block-selector`), or of the surface
+                      itself when no such element holds it. A selection that
+                      leaves the block is cut at the block's end.
+         :code-source the lines that hold the selection, line breaks kept.
+         :editor      the sentences of the line that holds the selection's
+                      start, as plain text. Ticket 05 makes it keep the
+                      editor's formatting.
+         The PDF text layer is ticket 06."
+  [passage]
+  #?(:clj nil
+     :cljs
+     (when-not (str/blank? (:text passage))
+       (case (:surface passage)
+         :rendered
+         (live-cloze-html (str "." code-pane/passage-surface-class)
+           (fn [root el]
+             (let [block (some-> el (.closest block-selector))]
+               (if (and block (.contains root block)) block root)))
+           cloze-context/cloze-html)
+         :code-source
+         ;; Every text node under the `code` element is the source
+         ;; (code-pane/SourceView); a pin layer may add nodes beside it.
+         (live-cloze-html ".code-pane-source"
+           (fn [root _] (or (.querySelector root "code") root))
+           cloze-context/cloze-lines-html)
+         :editor
+         (when-let [{:keys [text start end]} (editor/selection-line!)]
+           (cloze-context/cloze-html text start end))
+         nil))))
 
 (defn mark!
   "Highlight `passage` where it was taken from.

@@ -957,6 +957,9 @@
           prefill (seat-passage @!card-kind (or @!prefill {}))
           copy? (some? copy-source)
           initial-text (or (:primary prefill) "")
+          ;; Add cloze card… asks for the cursor after its Cloze text, so
+          ;; Mod-Enter adds the card (docs/adr/0005). Read once, at mount.
+          cloze-focus (if (= :end (:caret prefill)) :end true)
           prefill? (not (str/blank? initial-text))
           ;; Pinned images inline into the editors (model B): front pin → primary
           ;; (Question/Cloze), back pin → answer (Answer/Back-Extra). The Save
@@ -1125,7 +1128,7 @@
                 (dom/props {:style {:margin-bottom "var(--sp-3)" :font-size modal-font}})
                 (QuillField primary
                   (fn [html] (reset! !primary html))
-                  "Cloze text with {{c1::deletion}}..." [:add-c draft-revision] !primary-editor true true))
+                  "Cloze text with {{c1::deletion}}..." [:add-c draft-revision] !primary-editor true cloze-focus))
               (dom/label (dom/text "Back Extra:"))
               (dom/div
                 (dom/props {:style {:font-size modal-font}})
