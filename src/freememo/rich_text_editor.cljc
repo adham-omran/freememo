@@ -851,7 +851,7 @@
             :index index
             :length length})))))
 
-(defn- embed-text
+(defn- range-embed-text
   "The text of [index, index + length) of `ed`, each embed as one
    `cloze-context/embed-char`, so its offsets are document indices."
   [ed index length]
@@ -879,9 +879,9 @@
                          (when-let [^js line (aget (.getLine ed i) 0)]
                            (let [start (.getIndex ed line)]
                              {:start start
-                              :text (embed-text ed start (dec (.length line)))})))]
+                              :text (range-embed-text ed start (dec (.length line)))})))]
            (when-let [ranges (cloze-context/editor-cloze-ranges
-                               (embed-text ed index length) index line-at)]
+                               (range-embed-text ed index length) index line-at)]
              (apply cloze-context/join-cloze-html
                (map (fn [[from to]] (get-range-html! from (- to from))) ranges))))))))
 

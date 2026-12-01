@@ -253,10 +253,9 @@
 ;; Post: Add new card opens AddCardModal, with the selection the right-click
 ;;       kept as the passage (the answer of a Basic card), or empty with none.
 ;;       Add cloze card… opens it as a Cloze card with the kept selection's
-;;       Cloze Context, or empty with none. For both
-;;       the range is restored or cleared first, because the owner reads the
-;;       editor's selection. Generate cards opens the whole-document form,
-;;       or does nothing when no owner is mounted.
+;;       Cloze Context, or empty with none (`open-from-caret!`). Generate
+;;       cards opens the whole-document form, or does nothing when no owner
+;;       is mounted.
 (defn- open-from-caret!
   "Restore the selection the right-click kept, or release the editor's cached
    range when it kept none, then dispatch `command`, whose owner reads the
