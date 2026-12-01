@@ -21,6 +21,7 @@
    [hyperfiddle.electric-forms5 :as forms]
    [freememo.command-bus :as bus]
    [freememo.question-pin-state :as pin-state]
+   #?(:cljs [freememo.format-menu :as format-menu])
    #?(:cljs [freememo.question-pin-dom :as pin-dom])
    #?(:clj [freememo.document-ref :as docref])
    #?(:clj [freememo.question-map :as qm])
@@ -32,11 +33,19 @@
 (defn- install-layer!
   "Attach the pin layer to `node`, whose text model is `model` (:blocks,
    :source or :quill). The layer gets its scope from `retarget-layer!`, so a
-   new scope never installs a second layer.
+   new scope never installs a second layer. With `cards?`, the Ask button
+   sits in a card with the Cards section, whose rows run the command bus
+   against the pane selection (plans/code-pane-generate-settings.md).
    Post: the layer handle."
-  [node model !popover]
+  [node model cards? !popover]
   #?(:cljs (pin-dom/install! node
              {:model model :scope nil
+              :cards-menu (when cards?
+                            (fn [hide!]
+                              (format-menu/selection-cards-menu
+                                (fn [command-id]
+                                  (bus/dispatch! command-id)
+                                  (hide!)))))
               :on-ask (fn [{:keys [quote anchor offset rect]}]
                         (reset! !popover {:id (random-uuid) :mode :new :quote quote
                                           :anchor anchor :offset offset :rect rect}))
@@ -486,9 +495,12 @@
   "Pins, the popover, the pin list and the finger for pane `node` showing the
    file `spec` names. `model` is the pane's text model, :blocks for rendered
    Markdown, :source for code and :quill for the document editor, whose
-   `scope` is {:merged? :topic-id} (nil for the others). Mounted BESIDE the
-   pane's element, never inside it: the layer adds no node to the pane."
-  [user-id spec node model scope list-open? !list-open?]
+   `scope` is {:merged? :topic-id} (nil for the others). `cards?` adds the
+   Cards section beside Ask: only a pane whose selection `selected-passage`
+   reads and whose topic mounts the generate invokers passes it. Mounted
+   BESIDE the pane's element, never inside it: the layer adds no node to the
+   pane."
+  [user-id spec node model cards? scope list-open? !list-open?]
   (e/client
     ;; Keyed by the pane's node and model only. A pane stays mounted when the
     ;; route, the walkthrough step (§6.3.6 of plans/commit-range-walkthrough.md)
@@ -510,7 +522,7 @@
             !popover (atom nil)
             !spec (atom nil)
             popover (e/watch !popover)
-            handle (install-layer! node model !popover)
+            handle (install-layer! node model cards? !popover)
             located (e/watch (located-atom handle))
             rev (e/server (e/watch (us/get-atom user-id :question-mutations)))
             ;; SERVER-FORM binding: the view stays on the server, and only the

@@ -79,9 +79,9 @@
     (let [layer (form-body (slurp "src/freememo/question_pin_pane.cljc") "(e/defn PinLayer")]
       (is (str/includes? layer "(e/for-by identity [k (layer-key node spec model)]"))
       (is (str/includes? layer "(let [[node model] k"))
-      (is (str/includes? layer "(install-layer! node model !popover)"))
+      (is (str/includes? layer "(install-layer! node model cards? !popover)"))
       (is (str/includes? layer "(retarget-layer! handle !popover !spec spec scope)"))))
   (testing "EditorPinLayer passes PinLayer the node, and has no key of its own"
     (let [layer (form-body (slurp "src/freememo/editor_pin_layer.cljc") "(e/defn EditorPinLayer")]
-      (is (str/includes? layer "(pin-pane/PinLayer user-id spec node :quill scope"))
+      (is (str/includes? layer "(pin-pane/PinLayer user-id spec node :quill false scope"))
       (is (not (str/includes? layer "e/for-by"))))))

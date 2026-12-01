@@ -146,7 +146,7 @@
       (dom/div
         (dom/props {:class "editor-pin-layer"})
         (e/on-unmount #(reset! pin-state/!document-pin-list-open? false))
-        (pin-pane/PinLayer user-id spec node :quill scope list-open?
+        (pin-pane/PinLayer user-id spec node :quill false scope list-open?
           pin-state/!document-pin-list-open?)
         (close-list-on-change! !last-spec pin-state/!document-pin-list-open? spec)))))
 

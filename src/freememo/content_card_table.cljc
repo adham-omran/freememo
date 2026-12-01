@@ -440,7 +440,7 @@
                                           :color "var(--color-text-hint)" :font-size "13px"}})
                       (dom/text (if filtering?
                                   "No cards match the filters."
-                                  "No cards yet. Use the Generate button above to create flashcards from this content.")))))))))
+                                  "No cards yet. Select a passage, then choose Generate from selection.")))))))))
         (dom/div
           (dom/props {:style {:color "var(--color-danger-text)" :font-size "13px" :padding "8px 12px"}})
           (dom/text "Error loading cards: " (e/server (:error cards-result)))))
