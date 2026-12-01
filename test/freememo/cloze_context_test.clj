@@ -111,6 +111,10 @@
       (let [d (str "Area is " cc/embed-char " here. Done.")]
         (is (= ["Area is " (str cc/embed-char) " here."]
               (ranges d (str/index-of d (str cc/embed-char)) 1)))))
+    (testing "a no-break space at the selection's ends stays outside the passage, on both peers"
+      (let [d (str "The capital is\u00A0Freetown\u00A0now.")]
+        (is (= ["The capital is\u00A0" "Freetown" "\u00A0now."]
+              (ranges d (dec (str/index-of d "Freetown")) 10)))))
     (testing "a blank selection gives nil"
       (is (nil? (ranges doc (at " It") 1))))))
 
@@ -149,5 +153,15 @@
     (is (= "<p>{{c1::one<br>two}}</p>"
           (cc/join-cloze-html ""
             "<ol><li data-list=\"bullet\">one</li><li data-list=\"bullet\">two</li></ol>" ""))))
+  (testing "an empty line between two lines is one empty line"
+    (is (= "<p>{{c1::a<br><br>b}}</p>"
+          (cc/join-cloze-html "" "<p>a</p><p><br></p><p>b</p>" ""))))
+  (testing "a code block's lines lose their divs"
+    (is (= "<p>{{c1::x = 1<br>y = 2}}</p>"
+          (cc/join-cloze-html ""
+            (str "<div class=\"ql-code-block-container\" spellcheck=\"false\">"
+                 "<div class=\"ql-code-block\" data-language=\"plain\">x = 1</div>"
+                 "<div class=\"ql-code-block\" data-language=\"plain\">y = 2</div></div>")
+            ""))))
   (testing "a <pre> is not taken for a <p>"
     (is (= "<p>{{c1::<pre>x</pre>}}</p>" (cc/join-cloze-html "" "<pre>x</pre>" "")))))
