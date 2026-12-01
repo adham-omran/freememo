@@ -91,3 +91,21 @@
       (testing (str id)
         (is (not (str/includes? (commands/display-chord id) "PG-"))
           "display-chord fell through to its upper-case fallback")))))
+
+;; ── Anki sync chords ────────────────────────────────────────────────────────
+;; ⌘⇧X went to Add cloze card… (ADR-0005), so the sync pair moved to Y. The
+;; pair keeps its shape: adding ⌥ runs the sync at once.
+
+(deftest anki-sync-chords-take-y
+  (testing "Sync with Anki… opens on ⌘⇧Y, and Sync with Anki now on ⌘⇧⌥Y"
+    (is (= "meta+shift+y" (:bind (commands/command :anki-sync))))
+    (is (= "meta+shift+alt+y" (:bind (commands/command :quick-sync)))))
+  (testing "off macOS the pair reads Ctrl+Shift+Y and Ctrl+Shift+Alt+Y"
+    (is (= "ctrl+shift+y" (commands/effective-bind :anki-sync "meta+shift+y")))
+    (is (= "ctrl+shift+alt+y" (commands/effective-bind :quick-sync "meta+shift+alt+y"))))
+  (testing "no command keeps the old sync chords"
+    (doseq [[id bind] (commands/bindings)]
+      (testing (str id)
+        (is (not= "meta+shift+alt+x" bind))
+        (is (not (and (= "meta+shift+x" bind)
+                      (contains? #{:anki-sync :quick-sync} id))))))))
