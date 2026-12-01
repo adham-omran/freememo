@@ -59,28 +59,32 @@
                                           (.-scrollWidth scrollable)
                                           (.-clientWidth scrollable)])
                     in-raf? (atom false)
-                    emit (fn [!] (! (into [] (array-seq !state))))
-                    schedule (fn [callback]
+                    ;; One rAF serves both the resize and the scroll handler, so
+                    ;; it reads the scroll position itself. When it ran a callback
+                    ;; that only one handler gave, a scroll that came while a
+                    ;; resize rAF was pending was dropped: the hierarchy panel
+                    ;; scrolled to its open topic at mount and kept the rows of
+                    ;; the top. See plans/hierarchy-click-scrolls-up.md.
+                    emit (fn [!]
+                           (doto !state
+                             (aset 0 (.-scrollTop scrollable))
+                             (aset 3 (.-scrollLeft scrollable)))
+                           (! (into [] (array-seq !state))))
+                    schedule (fn []
                                (when (compare-and-set! in-raf? false true)
                                  (.requestAnimationFrame js/window
                                    (fn [_]
                                      (reset! in-raf? false)
-                                     (callback)))))
+                                     (emit !)))))
                     sizes (js/ResizeObserver. ; fires after layout flush
                             (fn [entries _]
                               (let [r (.-contentRect (aget entries 0))]
                                 (doto !state
                                   (aset 5 (.-width r))
                                   (aset 2 (.-height r))))
-                              (schedule #(emit !))))
-                    on-scroll (fn [^js event] ; do not read scrollTop synchronously — layout pass risk
-                                (let [t (.-target event)]
-                                  (schedule
-                                    (fn []
-                                      (doto !state
-                                        (aset 0 (.-scrollTop t))
-                                        (aset 3 (.-scrollLeft t)))
-                                      (emit !)))))]
+                              (schedule)))
+                    ;; Do not read scrollTop synchronously — layout pass risk.
+                    on-scroll (fn [_] (schedule))]
                 (.observe sizes scrollable)
                 (.addEventListener scrollable "scroll" on-scroll #js{:passive true})
                 (emit !)
