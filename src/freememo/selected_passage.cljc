@@ -98,7 +98,8 @@
 
 (defn cloze-html
   "The Cloze text that Add cloze card… makes from `passage`: the Cloze Context
-   with the passage as `{{c1::…}}`, as escaped plain text in one `<p>`
+   with the passage as `{{c1::…}}`, in one `<p>`. It is escaped plain text,
+   except from the editor, which keeps its stored form
    (plans/cmd-shift-a-with-selection-should-place-it-in-the.md, D17, D23).
 
    Pre : `passage` came from `current`, called with no options, in the same
@@ -110,9 +111,9 @@
                       itself when no such element holds it. A selection that
                       leaves the block is cut at the block's end.
          :code-source the lines that hold the selection, line breaks kept.
-         :editor      the sentences of the line that holds the selection's
-                      start, as plain text. Ticket 05 makes it keep the
-                      editor's formatting.
+         :editor      the sentences that hold the selection, in the
+                      editor's stored form, so bold, italic, links and
+                      formulas survive (`editor/selection-cloze-html!`).
          The PDF text layer is ticket 06."
   [passage]
   #?(:clj nil
@@ -132,8 +133,7 @@
            (fn [root _] (or (.querySelector root "code") root))
            cloze-context/cloze-lines-html)
          :editor
-         (when-let [{:keys [text start end]} (editor/selection-line!)]
-           (cloze-context/cloze-html text start end))
+         (editor/selection-cloze-html!)
          nil))))
 
 (defn mark!

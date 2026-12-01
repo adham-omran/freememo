@@ -723,8 +723,8 @@
              :detail "Select text in a document or a card field and right-click it to cut or copy it. To paste, press Ctrl+V or Cmd+V, or Shift+right-click for the browser's menu."
              :commands #{:cut-editor-selection :copy-editor-selection}}
             {:label "Add or generate cards"
-             :detail "Right-click in a document to add a new card. Text you selected goes into its front. With nothing selected, Generate cards… opens a small form to generate from the whole document with its own count, kind and context."
-             :commands #{:add-new-card-at-caret :generate-document-cards}}
+             :detail "Right-click in a document to add a new card. Text you selected goes into its front. Add cloze card… makes a Cloze card from the sentence that holds your selection, with its formatting kept. With nothing selected, Generate cards… opens a small form to generate from the whole document with its own count, kind and context."
+             :commands #{:add-new-card-at-caret :add-cloze-at-caret :generate-document-cards}}
             {:label "Insert in the editor"
              :detail "Right-click in a document or a card field to insert a formula, a table, an image, a code block or a divider at the cursor."
              :commands #{:insert-formula :insert-table :insert-image :insert-code-block :insert-divider}}

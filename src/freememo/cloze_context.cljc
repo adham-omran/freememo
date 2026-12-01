@@ -97,3 +97,83 @@
          inside the lines is kept."
   [text start end]
   (build-cloze-html line-context #(str/replace % #"\r?\n" "<br>") text start end))
+
+;; — The document editor (D23): the Cloze text keeps the editor's
+;;   stored form. The editor reads the HTML of three ranges, so the cuts are
+;;   made in document indices, and the join below makes one paragraph.
+
+(def embed-char
+  "The character an embed (a formula, an image) stands as in a line's text,
+   so that an offset in the text is an offset in the document."
+  (char 0xFFFC))
+
+(defn embed-text
+  "Post: the text of a Quill delta's inserts, `inserts` in order, where each
+   string stays as it is and any other insert (an embed) is one `embed-char`.
+   Its length is the inserts' length in the document."
+  [inserts]
+  (apply str (map #(if (string? %) % embed-char) inserts)))
+
+(defn- ws-at? [^String text i]
+  (and (< -1 i (count text)) (str/blank? (subs text i (inc i)))))
+
+(defn editor-cloze-ranges
+  "The three ranges of the document editor that Add cloze card… reads the
+   stored form of: before the passage, the passage, after it (D17, D23).
+
+   Pre : `passage` is the text of the selection [index, index + (count
+         passage)), embeds as `embed-char` (`embed-text`). `line-at` takes a
+         document index and gives {:start :text} of the line that holds it:
+         its first index and its text, without the newline, embeds as
+         `embed-char`.
+   Post: nil when `passage` holds only white space. Otherwise
+         [[s ps] [ps pe] [pe e]], each a [from to) in document indices.
+         [ps pe) is the selection without the white space at its ends. s is
+         the start of the first sentence that holds ps, in ps's line, and e
+         the end of the last sentence that holds pe, in the line of pe - 1
+         (`cloze-context`). A passage across lines keeps its line breaks."
+  [passage index line-at]
+  (let [n (count passage)
+        lead (count (take-while #(ws-at? passage %) (range n)))
+        trail (count (take-while #(ws-at? passage %) (range (dec n) (dec lead) -1)))]
+    (when (< lead (- n trail))
+      (let [ps (+ index lead)
+            pe (- (+ index n) trail)
+            {fs :start ft :text} (line-at ps)
+            {ls :start lt :text} (line-at (dec pe))
+            [s _] (cloze-context ft (- ps fs) (count ft))
+            [_ e] (cloze-context lt 0 (min (count lt) (- pe ls)))]
+        [[(+ fs s) ps] [ps pe] [pe (max pe (+ ls e))]]))))
+
+(def ^:private block-tag
+  "The block elements a range's stored form wraps its lines in."
+  "(?:p|h[1-6]|blockquote|li|ol|ul)(?=[\\s>/])")
+
+(def ^:private block-boundary
+  (re-pattern (str "</" block-tag "[^>]*>(?:\\s*</" block-tag "[^>]*>)*"
+                   "(?:\\s*<" block-tag "[^>]*>)+")))
+
+(def ^:private block-open-or-close
+  (re-pattern (str "</?" block-tag "[^>]*>")))
+
+(defn- inline-html
+  "Post: `html`, the stored form of a range, with its block wrappers taken
+   off. A break between two blocks becomes one `<br>`, so the lines of the
+   range stay apart inside one paragraph."
+  [html]
+  (-> (or html "")
+    (str/replace block-boundary "<br>")
+    (str/replace block-open-or-close "")))
+
+(defn join-cloze-html
+  "The Cloze text that Add cloze card… makes from the document editor.
+
+   Pre : `before`, `passage` and `after` are the stored form of the three
+         ranges `editor-cloze-ranges` gives. A part may arrive wrapped in
+         `<p>` or another block, or bare.
+   Post: one `<p>`: before, then `{{c1::` passage `}}`, then after. Inline
+         formatting (bold, links, formulas) is kept as it came, so a passage
+         inside a bold run keeps its bold inside the deletion. A line break
+         inside a part becomes `<br>`."
+  [before passage after]
+  (str "<p>" (inline-html before) "{{c1::" (inline-html passage) "}}" (inline-html after) "</p>"))
