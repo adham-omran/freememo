@@ -10836,12 +10836,6 @@
         SELECT id FROM subtree" root-id]
       {:builder-fn rs/as-unqualified-maps})))
 
-(defn get-subtree-ids
-  "Public: vector of topic-id and all its descendant ids. Used by the drag-and-
-   drop nesting UI to grey out invalid (cycle-forming) drop targets."
-  [topic-id]
-  (subtree-topic-ids ds topic-id))
-
 (defn get-flashcards-for-subtree
   "Flashcards for a topic and all its descendants (via parent_id). Same row
    shape as get-all-flashcards (coalesced page_number + card-group-selects) so
@@ -10849,7 +10843,7 @@
    The card table reads it for every non-root topic, so a PDF page lists the
    cards of the extracts made from it.
    The subtree is a recursive CTE inside this one statement, never an id list:
-   an IN over get-subtree-ids binds one parameter per topic, and a large folder
+   an IN over a subtree id list binds one parameter per topic, and a large folder
    topic would cross the 65,535-parameter bound.
    Pre:  topic-id is a topic id, or nil.
    Post: every card whose topic is topic-id or a descendant of it, newest
