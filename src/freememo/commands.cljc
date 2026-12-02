@@ -511,6 +511,11 @@
                       :when #{:viewer} :table #{:topic_repetitions} :views #{:queue-mutations}}
      :add-new        {:label "Add new card…" :class :nav :exec :ui-button
                       :bind "meta+shift+a" :when #{:viewer} :views #{}}
+     ;; Opens AddCardModal as a Cloze card, the Cloze Context with the
+     ;; passage as c1 (docs/adr/0005). AddCardInvoker owns it too. No
+     ;; toolbar button: the compact toolbar keeps only the Add new card pair.
+     :add-cloze      {:label "Add cloze card…" :class :nav :exec :ui-button
+                      :bind "meta+shift+x" :when #{:viewer} :views #{}}
      :toggle-assistant-pane {:label "Toggle Assistant pane" :class :query :exec :client
                              :when #{:viewer} :views #{}}
      ;; The assistant chat history (plans/assistant-chat-history.md §5.1).
@@ -605,10 +610,10 @@
      ;; direction — `anki-reconcile/classify` does that per card.
      ;; `:pull-anki` is gone: a pull is an outcome now, not a command.
      :anki-sync      {:label "Sync with Anki…" :class :mutation :exec :ui-button
-                      :bind "meta+shift+x" :when #{:viewer}
+                      :bind "meta+shift+y" :when #{:viewer}
                       :table #{:flashcards} :views #{:sync-mutations}}
      :quick-sync     {:label "Sync with Anki now" :class :mutation :exec :ui-button
-                      :bind "meta+shift+alt+x" :when #{:viewer}
+                      :bind "meta+shift+alt+y" :when #{:viewer}
                       :table #{:flashcards} :views #{:sync-mutations}}}
 
     ;; — Import launchers (freememo.import-page registers the handlers:
@@ -740,11 +745,17 @@
                              :class :nav :exec :client :palette-hidden true
                              :target :caret :target-if #{:document-editor}
                              :menu [2 1] :views #{}}
+     ;; Ticket 05 of plans/cmd-shift-a-with-selection-should-place-it-in-the.md:
+     ;; :add-cloze already lists it in the palette.
+     :add-cloze-at-caret {:label "Add cloze card from the editor" :menu-label "Add cloze card…"
+                          :class :nav :exec :client :palette-hidden true
+                          :target :caret :target-if #{:document-editor}
+                          :menu [2 2] :views #{}}
      :generate-document-cards {:label "Generate cards from this document…"
                                :menu-label "Generate cards…"
                                :class :mutation :exec :client :palette-hidden true
                                :target :caret :target-if #{:document-editor :no-text-selection}
-                               :menu [2 2] :views #{}}
+                               :menu [2 3] :views #{}}
 
      :copy-pdf-selection {:label "Copy selected PDF text" :menu-label "Copy" :class :query
                           :target :pdf-page :target-if #{:has-selection} :menu [0 1]}

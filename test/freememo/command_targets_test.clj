@@ -48,6 +48,7 @@
                :secure-context     [{:clipboard-ok? true} {:clipboard-ok? false}]
                :clipboard-api      [{:menu-copy-ok? true} {:menu-copy-ok? false}]
                :card-gen-available [{:card-gen-available? true} {:card-gen-available? false}]
+               :add-cloze-available [{:add-cloze-available? true} {:add-cloze-available? false}]
                :has-text           [{:has-text? true} {:has-text? false}]}]
     (is (= (set (keys targets/subject-tests)) (set (keys cases)))
       "every subject test has a case here")
@@ -93,7 +94,8 @@
           (targets/disabled-reason entry (topic-target {:pin-count 2}))))))
 
 (deftest an-enable-test-reads-an-absent-fact-as-enabled
-  (doseq [k [:pin-room :secure-context :clipboard-api :card-gen-available :has-text]]
+  (doseq [k [:pin-room :secure-context :clipboard-api :card-gen-available :add-cloze-available
+             :has-text]]
     (is (passes? k {}) (str k " leaves a row enabled when the fact is absent"))))
 
 (deftest a-copy-row-is-disabled-with-the-reason-when-the-browser-cannot-copy
@@ -115,6 +117,28 @@
         item (first (targets/menu-items registry
                       {:kind :caret :subjects [{:card-gen-available? false}]}))]
     (is (= "Card generation is not available here." (:disabled-reason item)))))
+
+(deftest add-cloze-at-caret-follows-add-new-card-and-is-disabled-without-an-owner
+  ;; Ticket 05 of plans/cmd-shift-a-with-selection-should-place-it-in-the.md.
+  (let [cloze (commands/command :add-cloze-at-caret)
+        document {:index 0 :selection-index 0 :selection-length 5 :document-editor? true}
+        caret (fn [subject] {:kind :caret :subjects [subject]})
+        ids (fn [subject] (mapv :id (targets/menu-items commands/registry (caret subject))))]
+    (is (= "Add cloze card…" (:menu-label cloze)))
+    (is (:palette-hidden cloze) "the palette lists :add-cloze instead")
+    (testing "the row comes right after Add new card…, before Generate cards…"
+      (let [v (ids (assoc document :selection-length 0))
+            at #(.indexOf v %)]
+        (is (= (inc (at :add-new-card-at-caret)) (at :add-cloze-at-caret)))
+        (is (< (at :add-cloze-at-caret) (at :generate-document-cards)))))
+    (testing "a card field does not offer it"
+      (is (not (some #{:add-cloze-at-caret} (ids (assoc document :document-editor? false))))))
+    (testing "disabled with a reason while no owner is mounted"
+      (let [row (fn [subject] (some #(when (= :add-cloze-at-caret (:id %)) %)
+                                (targets/menu-items commands/registry (caret subject))))]
+        (is (nil? (:disabled-reason (row (assoc document :add-cloze-available? true)))))
+        (is (= "Adding a cloze card is not available here."
+              (:disabled-reason (row (assoc document :add-cloze-available? false)))))))))
 
 (deftest menu-items-are-ordered-by-group-then-rank
   (let [registry {:b {:label "B" :target :topic :menu [2 1]}
