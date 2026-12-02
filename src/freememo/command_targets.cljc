@@ -69,6 +69,7 @@
    :secure-context     (fn [s] (not (false? (:clipboard-ok? s))))
    :clipboard-api      (fn [s] (not (false? (:menu-copy-ok? s))))
    :card-gen-available (fn [s] (not (false? (:card-gen-available? s))))
+   :add-cloze-available (fn [s] (not (false? (:add-cloze-available? s))))
    :has-text           (fn [s] (not (false? (:has-text? s))))
    :looping            (fn [s] (true? (:looping? s)))
    :not-looping        (fn [s] (false? (:looping? s)))
@@ -86,6 +87,7 @@
    :secure-context "Copying needs a secure connection. Open the app over https or on localhost."
    :clipboard-api "This browser cannot copy from a menu. Use Ctrl+C or Cmd+C."
    :card-gen-available "Card generation is not available here."
+   :add-cloze-available "Adding a cloze card is not available here."
    :has-text "Extract the text first."})
 
 (def implicit-enable-if
@@ -100,6 +102,7 @@
    :cut-editor-selection     [:secure-context :clipboard-api]
    :copy-pdf-selection       [:secure-context :clipboard-api]
    :generate-document-cards  [:card-gen-available]
+   :add-cloze-at-caret       [:add-cloze-available]
    :generate-cards-for-topic [:has-text]})
 
 (defn effective-enable-if

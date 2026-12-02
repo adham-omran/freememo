@@ -32,6 +32,7 @@
    [freememo.question-pin-pane :as pin-pane]
    [freememo.reading-position-view :refer [ReadingPosition]]
    [freememo.rich-text-editor :as editor]
+   [freememo.util :as util]
    [freememo.video-format :refer [format-bytes]]
    #?(:cljs [goog.object :as gobj])
    #?(:cljs [freememo.editor-links :as editor-links])
@@ -80,28 +81,13 @@
                    :commit-sha (:commit_sha origin)}))))
      :cljs nil))
 
-(defn- selection-root
-  "The element matching `selector` that holds both ends of the live selection.
-   Post: [selection element], or nil when nothing is selected or the two ends
-         sit in different elements, or outside any."
-  [selector]
-  #?(:cljs
-     (when-let [sel (.getSelection js/window)]
-       (when (and (pos? (.-rangeCount sel)) (not (.-isCollapsed sel)))
-         (let [element-of (fn [n] (when n (if (= 1 (.-nodeType n)) n (.-parentElement n))))
-               anchor (some-> (element-of (.-anchorNode sel)) (.closest selector))
-               focus (some-> (element-of (.-focusNode sel)) (.closest selector))]
-           (when (and anchor (identical? anchor focus))
-             [sel anchor]))))
-     :clj nil))
-
 (defn pane-selection-text
   "The text the user selected inside a code pane, or nil.
    Post: nil unless the live selection is not collapsed and both of its ends
          sit inside the same `.code-pane-source` element."
   []
   #?(:cljs
-     (when-let [[sel] (selection-root ".code-pane-source")]
+     (when-let [[sel] (util/selection-root ".code-pane-source")]
        (not-empty (str (.toString sel))))
      :clj nil))
 
@@ -119,7 +105,7 @@
          included, because a range inside a `pre` clones its text only."
   []
   #?(:cljs
-     (when-let [[sel root] (selection-root (str "." passage-surface-class))]
+     (when-let [[sel root] (util/selection-root (str "." passage-surface-class))]
        (let [rng (.getRangeAt sel 0)
              holder (.createElement js/document "div")
              common (.-commonAncestorContainer rng)

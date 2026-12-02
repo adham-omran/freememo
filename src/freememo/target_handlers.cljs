@@ -251,19 +251,34 @@
 ;;
 ;; Pre : the target is the document editor's caret (:document-editor).
 ;; Post: Add new card opens AddCardModal, with the selection the right-click
-;;       kept in the front field, or empty with none: the range is restored
-;;       or cleared first, because the owner reads the editor's selection. Generate cards opens the
-;;       whole-document form, or does nothing when no owner is mounted.
+;;       kept as the passage (the answer of a Basic card), or empty with none.
+;;       Add cloze card… opens it as a Cloze card with the kept selection's
+;;       Cloze Context, or empty with none (`open-from-caret!`). Generate
+;;       cards opens the whole-document form, or does nothing when no owner
+;;       is mounted.
+(defn- open-from-caret!
+  "Restore the selection the right-click kept, or release the editor's cached
+   range when it kept none, then dispatch `command`, whose owner reads the
+   editor's selection.
+   Pre : the target's :surface holds :quill."
+  [target command]
+  (let [^js ed (-> target :surface :quill)
+        {:keys [selection-index selection-length]} (subject target)]
+    ;; The editor caches its last range for card actions, so with nothing
+    ;; selected the cache must go too, or an old passage fills the card.
+    (if (pos? selection-length)
+      (.setSelection ed selection-index selection-length "silent")
+      (rich-text-editor/release-selection!))
+    (bus/dispatch! command)))
+
 (bus/register-handler! :add-new-card-at-caret
-  (fn [_ctx target]
-    (let [^js ed (-> target :surface :quill)
-          {:keys [selection-index selection-length]} (subject target)]
-      ;; The editor caches its last range for card actions, so with nothing
-      ;; selected the cache must go too, or an old passage fills the card.
-      (if (pos? selection-length)
-        (.setSelection ed selection-index selection-length "silent")
-        (rich-text-editor/release-selection!))
-      (bus/dispatch! :add-new))))
+  (fn [_ctx target] (open-from-caret! target :add-new)))
+
+;; Add cloze card… opens a Cloze card whose Cloze text is the Cloze Context of
+;; the kept selection, or an empty one with none. The row is disabled with a
+;; reason while no owner is mounted (:add-cloze-available?).
+(bus/register-handler! :add-cloze-at-caret
+  (fn [_ctx target] (open-from-caret! target :add-cloze)))
 
 ;; The menu row is disabled with a reason while no owner is mounted
 ;; (:card-gen-available?), so a miss here only means the owner left between the

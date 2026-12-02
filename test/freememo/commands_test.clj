@@ -91,3 +91,32 @@
       (testing (str id)
         (is (not (str/includes? (commands/display-chord id) "PG-"))
           "display-chord fell through to its upper-case fallback")))))
+
+;; ── Anki sync chords ────────────────────────────────────────────────────────
+;; ⌘⇧X went to Add cloze card… (ADR-0005), so the sync pair moved to Y. The
+;; pair keeps its shape: adding ⌥ runs the sync at once.
+
+(deftest anki-sync-chords-take-y
+  (testing "Sync with Anki… opens on ⌘⇧Y, and Sync with Anki now on ⌘⇧⌥Y"
+    (is (= "meta+shift+y" (:bind (commands/command :anki-sync))))
+    (is (= "meta+shift+alt+y" (:bind (commands/command :quick-sync)))))
+  (testing "off macOS the pair reads Ctrl+Shift+Y and Ctrl+Shift+Alt+Y"
+    (is (= "ctrl+shift+y" (commands/effective-bind :anki-sync "meta+shift+y")))
+    (is (= "ctrl+shift+alt+y" (commands/effective-bind :quick-sync "meta+shift+alt+y")))))
+
+;; ── Add cloze card… ─────────────────────────────────────────────────────────
+;; ⌘⇧X makes a cloze from the Selected Passage (ADR-0005).
+
+(deftest add-cloze-takes-cmd-shift-x
+  (testing "Add cloze card… is a viewer command on ⌘⇧X, with no toolbar button"
+    (let [c (commands/command :add-cloze)]
+      (is (= "Add cloze card…" (:label c)))
+      (is (= "meta+shift+x" (:bind c)))
+      (is (= :ui-button (:exec c)))
+      (is (= #{:viewer} (:when c)))
+      (is (= #{} (:views c)))))
+  (testing "off macOS it reads Ctrl+Shift+X"
+    (is (= "ctrl+shift+x" (commands/effective-bind :add-cloze "meta+shift+x"))))
+  (testing "no other command shares the chord"
+    (is (= [:add-cloze] (keep (fn [[id b]] (when (= "meta+shift+x" b) id))
+                              (commands/bindings))))))
