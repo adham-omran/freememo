@@ -190,7 +190,7 @@ retracted on unmount.
    handler (`:client`).
 3. Invoke it via `(bus/dispatch! :my-command)` (payload optional — a
    registered preparer can build it from context).
-4. Run `freememo.commands-test` (`clj -M:test -e "(require 'freememo.commands-test) (clojure.test/run-tests 'freememo.commands-test)"`).
+4. Run `freememo.commands-test` (`clj -M:test -m freememo.test-run freememo.commands-test`).
 
 ### Tooltips
 
