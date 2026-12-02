@@ -148,7 +148,7 @@
               {:reasoning_effort "low" :verbosity "high"})))))
   (testing "a text-only request gets no structured fields"
     (let [fields (openrouter/chat-completion-fields
-                   (card-models/resolve-model "gpt-6.1-sol")
+                   (card-models/resolve-model "gpt-6.2-sol")
                    {:reasoning_effort "low"})]
       (is (not (contains? fields :response_format)))
       (is (not (get-in fields [:provider :require_parameters]))))))
@@ -175,12 +175,12 @@
 
 (deftest structured-chat-fields-require-json-compatible-routes
   (testing "an unpinned model gets JSON mode and parameter-compatible routing"
-    (is (= {:model "openai/gpt-6.1-sol"
+    (is (= {:model "openai/gpt-6.2-sol"
             :reasoning_effort "low"
             :response_format {:type "json_object"}
             :provider {:require_parameters true}}
           (openrouter/structured-chat-completion-fields
-            (card-models/resolve-model "gpt-6.1-sol")
+            (card-models/resolve-model "gpt-6.2-sol")
             {:reasoning_effort "low" :verbosity "high"}))))
   (testing "the GLM provider routing is merged, not replaced"
     (is (= {:model "z-ai/glm-5.3-flash"
@@ -206,7 +206,9 @@
     ;; with HTTP 400 `Reasoning is mandatory for this endpoint and cannot be
     ;; disabled`. The Settings dropdown offers None, so before this every card
     ;; generation, KG step and assistant turn by such a user failed.
-    (doseq [id ["gemini-3.8-flash" "gemini-3.5-flash-lite" "glm-5.3-flash"]]
+    ;; GPT-6.2 Sol, and GPT-6.1 Sol before it, measured 2026-12-02: the same 400.
+    (doseq [id ["gemini-3.8-flash" "gemini-3.5-flash-lite" "glm-5.3-flash"
+                "gpt-6.2-sol" "gpt-6.1-sol"]]
       (let [fields (openrouter/chat-completion-fields
                      (card-models/resolve-model id) {:reasoning_effort "none"})]
         (is (not (contains? fields :reasoning_effort)) id))))
@@ -216,14 +218,14 @@
                      (card-models/resolve-model "gemini-3.8-flash")
                      {:reasoning_effort "low"})))))
   (testing "an entry that permits none keeps it"
-    (doseq [id ["gpt-6.1-sol" "gpt-6-luna" "claude-sonnet-5"]]
+    (doseq [id ["gpt-6-luna" "claude-sonnet-5"]]
       (is (= "none" (:reasoning_effort
                       (openrouter/chat-completion-fields
                         (card-models/resolve-model id)
                         {:reasoning_effort "none"})))
         id)))
   (testing "the flagged set is the one measured against OpenRouter"
-    (is (= #{"gemini-3.8-flash" "gemini-3.5-flash-lite" "glm-5.3-flash"}
+    (is (= #{"gemini-3.8-flash" "gemini-3.5-flash-lite" "glm-5.3-flash" "gpt-6.2-sol"}
           (into #{} (comp (filter :reasoning-mandatory?) (map :id))
             card-models/registry))))
   (testing "the OCR registry carries no reasoning flag, because its lane sends
@@ -231,23 +233,39 @@
             alone. A flag there would be metadata no code reads."
     (is (empty? (filter :reasoning-mandatory? ocr-models/registry)))))
 
+(deftest the-model-retired-on-2026-12-02-leaves-the-picker-and-redirects
+  (is (not (some #{"gpt-6.1-sol"} (map :id card-models/registry))))
+  (is (= "openai/gpt-6.2-sol"
+         (:openrouter-model (card-models/resolve-model "gpt-6.1-sol"))))
+  (testing "the default and every Best-level Sol run the new Sol"
+    (is (= "gpt-6.2-sol" card-models/default-id))
+    (is (= "gpt-6.2-sol" (get-in ai-tiers/presets [:cards "best" "model"])))
+    (is (= "gpt-6.2-sol" (get-in ai-tiers/presets [:assistant "best" "assistant_model"])))
+    (is (= "gpt-6.2-sol" (get-in ai-tiers/presets [:quiz "best" "kg_grade_model"])))
+    (is (= "gpt-6.2-sol" (get-in ai-tiers/presets [:kg "best" "kg_extract_model"])))
+    (is (= "gpt-6.2-sol" (get-in ai-tiers/presets [:kg "best" "kg_synthesis_question_model"]))))
+  (testing "no level names a retired card model"
+    (let [current (set (map :id card-models/registry))]
+      (doseq [task [:cards :assistant :quiz :kg]
+              [level settings] (get ai-tiers/presets task)
+              [k v] settings
+              :when (re-find #"model" k)]
+        (is (current v) [task level k v])))))
+
 (deftest the-models-retired-on-2026-10-26-leave-the-picker-and-redirect
-  (doseq [[old new slug] [["gpt-6-sol" "gpt-6.1-sol" "openai/gpt-6.1-sol"]
+  (doseq [[old new slug] [["gpt-6-sol" "gpt-6.2-sol" "openai/gpt-6.2-sol"]
                           ["deepseek-v4-flash" "deepseek-v4.1-flash"
                            "deepseek/deepseek-v4.1-flash-1017"]]]
     (is (not (some #{old} (map :id card-models/registry))) old)
     (is (= new (:id (card-models/resolve-model old))) old)
     (is (= slug (:openrouter-model (card-models/resolve-model old))) old))
-  (testing "the default and the Best level run the new Sol"
-    (is (= "gpt-6.1-sol" card-models/default-id))
-    (is (= "gpt-6.1-sol" (get-in ai-tiers/presets [:cards "best" "model"]))))
   (testing "the scanning picker keeps GPT-6 Sol"
     (is (= "openai/gpt-6-sol"
           (:openrouter-model (ocr-models/resolve-model "openai-gpt-6-sol"))))))
 
 (deftest the-models-retired-on-2026-09-23-leave-the-picker-and-redirect
-  (let [moves {"gpt-5.1" "gpt-6.1-sol" "gpt-5.6-luna" "gpt-6-luna"
-               "gpt-5.6-terra" "gpt-6.1-sol" "gpt-5.6-sol" "gpt-6.1-sol"
+  (let [moves {"gpt-5.1" "gpt-6.2-sol" "gpt-5.6-luna" "gpt-6-luna"
+               "gpt-5.6-terra" "gpt-6.2-sol" "gpt-5.6-sol" "gpt-6.2-sol"
                "gemini-3-flash" "gemini-3.8-flash" "gemini-3.6-flash" "gemini-3.8-flash"
                "claude-haiku-4.5" "claude-sonnet-5"}]
     (doseq [[old new] moves]
@@ -350,7 +368,7 @@
     (is (= {} (openrouter/usage-tokens nil)))))
 
 (deftest native-web-search-support-and-sources-are-explicit
-  (is (card-models/native-web-search-supported? "gpt-6.1-sol"))
+  (is (card-models/native-web-search-supported? "gpt-6.2-sol"))
   (is (not (card-models/native-web-search-supported? "glm-5.3-flash")))
   (is (every? (comp card-models/web-search-supported? :id)
         card-models/registry))
@@ -365,7 +383,7 @@
     (is (= "exa" (card-models/web-search-engine "gemini-3-flash"))
       "a retired Gemini id resolves to its successor's engine"))
   (testing "other models keep OpenRouter's automatic choice"
-    (is (= "auto" (card-models/web-search-engine "gpt-6.1-sol")))
+    (is (= "auto" (card-models/web-search-engine "gpt-6.2-sol")))
     (is (= "auto" (card-models/web-search-engine "claude-sonnet-5"))))
   (is (nil? (card-models/web-search-engine "no-such-model"))
     "an unknown model gets no search")

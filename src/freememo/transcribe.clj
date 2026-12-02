@@ -1,5 +1,5 @@
 (ns freememo.transcribe
-  "Audio transcription via OpenRouter (OpenAI Whisper). Reads an audio topic's
+  "Audio transcription via OpenRouter (OpenAI GPT Transcribe). Reads an audio topic's
    stored bytes, transcribes them, and writes the result into the topic's Quill
    content body.
 
@@ -27,7 +27,16 @@
    [java.util Base64]
    [java.util.concurrent Executors]))
 
-(def ^:private model "openai/whisper-1")
+(def ^:private model
+  "OpenAI names gpt-transcribe as a successor of whisper-1, which it shuts down
+   on 2027-02-26 (developers.openai.com/api/docs/deprecations). It replaced
+   whisper-1 here on 2026-12-02. That day a live 7 s English clip, with and
+   without `language`, returned the correct text from both, at $0.000525
+   against $0.0007: OpenRouter bills $0.000075 a second against $0.0001.
+   This lane reads only `text`, so gpt-transcribe's json-only reply fits. The
+   video lane needs `verbose_json` segments and still uses whisper-1
+   (`freememo.video/model`). Arabic accuracy is not measured."
+  "openai/gpt-transcribe")
 
 (def ^:private timeout-ms 120000)
 
@@ -50,7 +59,7 @@
     (str/replace ">" "&gt;")))
 
 (defn- text->html
-  "Wrap Whisper plain text as HTML paragraphs, splitting on blank lines and
+  "Wrap transcript plain text as HTML paragraphs, splitting on blank lines and
    HTML-escaping each segment. Returns \"\" for blank input."
   [text]
   (->> (str/split (or text "") #"\n{2,}")
@@ -85,11 +94,12 @@
       :else
       (let [^bytes audio-bytes (:topic_files/file_data file-row)
             fmt (mime->format (:topic_files/mime_type file-row))
-            ;; Auto-detect (nil) is Whisper's default and is usually right, but
-            ;; on short or quiet audio it mis-identifies the language and then
-            ;; hallucinates fluent text in the one it guessed — measured: a 10 s
-            ;; English clip returned as repeated Arabic. The setting is the
-            ;; escape hatch; same behaviour as the video pipeline.
+            ;; Auto-detect (nil) is the default and is usually right, but
+            ;; on short or quiet audio Whisper mis-identified the language and
+            ;; then hallucinated fluent text in the one it guessed — measured: a
+            ;; 10 s English clip returned as repeated Arabic. Not measured on
+            ;; gpt-transcribe. The setting is the escape hatch; same behaviour
+            ;; as the video pipeline.
             language (settings/get-transcribe-language user-id)
             t-start (System/nanoTime)
             body (openrouter/transcription! api-key
@@ -106,7 +116,7 @@
                           :language (or language :auto)
                           :cost-usd cost-usd
                           :chars (count text)}}
-          "Whisper transcription")
+          "Audio transcription")
         ;; Charge the completed call even when it returned no usable text — the
         ;; provider billed us either way. Total: a billing failure logs
         ;; ::credit-charge-failed and returns nil, never discarding the result.
