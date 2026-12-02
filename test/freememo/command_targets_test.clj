@@ -1,7 +1,8 @@
 (ns freememo.command-targets-test
   (:require [clojure.test :refer [deftest is testing]]
             [freememo.command-targets :as targets]
-            [freememo.commands :as commands]))
+            [freememo.commands :as commands]
+            [freememo.search-result-row :as search-result-row]))
 
 (def topic-entry {:target :topic :menu [1 1]})
 (def many-entry {:target :card :arity :many :menu [9 1]})
@@ -193,3 +194,29 @@
       (is (not (applies? :undismiss root)))
       (is (applies? :open-document-options root))
       (is (not (applies? :open-document-options child))))))
+
+(deftest dismiss-acts-on-a-topic-of-any-depth
+  (testing "D1, D5: any Library or Hierarchy Panel row offers the item its own flag picks"
+    (let [nested {:topic-id 2 :root? false :has-children? true :dismissed? false}
+          leaf {:topic-id 3 :root? false :has-children? false :dismissed? false}
+          applies? (fn [id s] (targets/applicable? (commands/command id) (topic-target s)))]
+      (is (applies? :dismiss nested))
+      (is (not (applies? :undismiss nested)))
+      (is (applies? :undismiss (assoc nested :dismissed? true)))
+      (is (not (applies? :dismiss (assoc nested :dismissed? true))))
+      (is (applies? :dismiss leaf))))
+  (testing "D4: Search and the Learn queue state no :dismissed?, so neither item shows"
+    (let [search (search-result-row/target {:id 5 :title "T" :kind "basic" :parent-id 1})
+          search-root (search-result-row/target {:id 6 :title "T" :kind "basic" :parent-id nil})
+          learn {:topic-id 7 :title "T" :topic-kind "basic" :root? false :status "active"
+                 :deletable? true}]
+      (doseq [id [:dismiss :undismiss]]
+        (is (not (targets/applicable? (commands/command id) search)))
+        (is (not (targets/applicable? (commands/command id) search-root)))
+        (is (not (targets/applicable? (commands/command id) (topic-target learn))))))))
+
+(deftest dismiss-palette-labels-name-the-branch
+  (is (= "Dismiss topic and its extracts" (:label (commands/command :dismiss))))
+  (is (= "Undismiss topic and its extracts" (:label (commands/command :undismiss))))
+  (is (= "Dismiss" (:menu-label (commands/command :dismiss))))
+  (is (= "Undismiss" (:menu-label (commands/command :undismiss)))))
