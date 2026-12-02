@@ -4,8 +4,11 @@
    One tab, two bodies, chosen by the peer:
    - On the desktop: sync state, Sync now, the full-sync choice (2.8), the
      cached license (13.6), and the conflict report with Restore (5.2).
-   - On freememo.net: the license and how to buy it (13.1), and the desktop
-     installs signed in to the account, each revocable (3.2).
+   - On freememo.net: the license and how to buy it (13.1), and the
+     account's Computer Sign-ins (3.2). The signed-in ones fill the
+     \"Signed-in computers\" table, each with Sign out. The signed-out ones sit
+     in a `Signed out (N)` drawer under it, newest sign-out first
+     (plans/signed-out-should-appear-under-a-drawer-or-a-separ.md).
 
    Command palette decision (8.2, 13.8.2): no entries. Sync runs by itself
    (2.11), and buying is a one-time action. Both live here only. Check for
@@ -14,7 +17,9 @@
    Activity monitor decision (8.3): no entry. A sync reports its state on
    this tab and in no other place.
    Tab title decision (8.4): the conflict report is a Settings group, not a
-   route, so `Main` titles it as Settings."
+   route, so `Main` titles it as Settings.
+   Context menu decision: none. The Computer Sign-in rows carry one button
+   and no other action."
   (:require
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
@@ -122,10 +127,38 @@
               (some-> (link/origin) local-license/purchase-url)))
      :cljs nil))
 
-(defn devices* [_refresh user-id]
-  #?(:clj (mapv #(-> % (update :created_at str) (update :last_used_at str) (update :revoked_at str))
-            (desktop-auth/list-tokens user-id))
-     :cljs []))
+(defn signed-out?
+  "Whether a Computer Sign-in has a sign-out time. nil and \"\" both mean no."
+  [sign-in]
+  (not= "" (str (:revoked_at sign-in))))
+
+(defn- newest-first [k rows]
+  (vec (sort-by k #(compare %2 %1) rows)))
+
+(defn split-sign-ins
+  "The account's Computer Sign-ins, as `desktop-auth/list-tokens` returns them,
+   split for the license body: `:signed-in`, newest sign-in first, for the
+   table, and `:signed-out`, newest sign-out first, for the `Signed out (N)`
+   drawer. Each list is sorted on its time, never on the id: ids of a synced
+   table are not time order (.claude/rules/synced-ids.md). The times must be
+   comparable values of one type, so split before they become strings."
+  [sign-ins]
+  (let [{out true in false} (group-by signed-out? sign-ins)]
+    {:signed-in (newest-first :created_at in)
+     :signed-out (newest-first :revoked_at out)}))
+
+(defn sign-ins*
+  "The account's Computer Sign-ins as `split-sign-ins` splits them, with each
+   time as a string."
+  [_refresh user-id]
+  #?(:clj (let [stringify (fn [rows]
+                            (mapv #(-> % (update :created_at str) (update :last_used_at str)
+                                     (update :revoked_at str))
+                              rows))]
+            (-> (split-sign-ins (desktop-auth/list-tokens user-id))
+                (update :signed-in stringify)
+                (update :signed-out stringify)))
+     :cljs {:signed-in [] :signed-out []}))
 
 (defn revoke-device!* [user-id token-id]
   #?(:clj (let [r (desktop-auth/revoke-token! user-id token-id)]
@@ -148,6 +181,16 @@
   "A timestamp string cut to the minute, or \"never\"."
   [t]
   (let [t (str t)] (if (= "" t) "never" (subs t 0 (min 16 (count t))))))
+
+(defn signed-out-label
+  "The summary of the drawer that holds the signed-out Computer Sign-ins (D4)."
+  [n]
+  (str "Signed out (" n ")"))
+
+(defn signed-out-text
+  "The cell of a signed-out Computer Sign-in: its sign-out time to the minute."
+  [revoked-at]
+  (str "Signed out " (short-time revoked-at)))
 
 (defn license-text
   "13.7 — one line per license state."
@@ -343,7 +386,9 @@
                     (e/server (e/watch (us/get-atom user-id :credits-refresh))))
           summary (e/server (e/Offload #(license-summary* refresh user-id)))
           price (e/server (price-label* refresh client-country))
-          devices (e/server (e/Offload #(devices* refresh user-id)))
+          ;; nil until the first answer. Latched, so a refresh after Sign out
+          ;; keeps the rows mounted while it re-reads.
+          sign-ins (peek (e/as-vec (e/server (e/Offload #(sign-ins* refresh user-id)))))
           !error (atom nil)
           error (e/watch !error)]
       (dom/section
@@ -374,22 +419,39 @@
       (dom/section
         (dom/props {:class "settings-group"})
         (group/GroupHeading "Signed-in computers")
+        (dom/p
+          (dom/props {:class "hint" :hidden (not= [] (:signed-in sign-ins))})
+          (dom/text "No computer is signed in."))
         (dom/table
           (dom/props {:style {:width "100%" :font-size "13px"}})
           (dom/tbody
-            (e/for [d (e/diff-by :id devices)]
+            (e/for [d (e/diff-by :id (:signed-in sign-ins))]
               (dom/tr
                 (dom/td (dom/text (or (:device_name d) "Desktop")))
                 (dom/td (dom/text (str "Last used " (short-time (:last_used_at d)))))
                 (dom/td
-                  (if (not= "" (str (:revoked_at d)))
-                    (dom/text "Signed out")
-                    (dom/button
-                      (dom/props {:type "button" :class "btn btn-danger"})
-                      (dom/text "Sign out")
-                      (let [[t _] (e/Token (dom/On "click" identity nil))]
-                        (when t
-                          (case (e/server (e/Offload #(revoke-device!* user-id (:id d)))) (t)))))))))))))))
+                  (dom/button
+                    (dom/props {:type "button" :class "btn btn-danger"})
+                    (dom/text "Sign out")
+                    (let [[t _] (e/Token (dom/On "click" identity nil))]
+                      (when t
+                        (case (e/server (e/Offload #(revoke-device!* user-id (:id d)))) (t))))))))))
+        ;; D2, D5, D10: always mounted, hidden when empty. The server never sets
+        ;; `open`, so a refresh keeps the drawer as the student left it.
+        (dom/details
+          (dom/props {:class "settings-accordion" :hidden (empty? (:signed-out sign-ins))})
+          (dom/summary
+            (dom/props {:class "settings-accordion__summary"})
+            (dom/text (signed-out-label (count (:signed-out sign-ins)))))
+          (dom/div
+            (dom/props {:class "settings-accordion__body"})
+            (dom/table
+              (dom/props {:style {:width "100%" :font-size "13px"}})
+              (dom/tbody
+                (e/for [d (e/diff-by :id (:signed-out sign-ins))]
+                  (dom/tr
+                    (dom/td (dom/text (or (:device_name d) "Desktop")))
+                    (dom/td (dom/text (signed-out-text (:revoked_at d))))))))))))))
 
 (e/defn DesktopAppSection [user-id base-url client-country]
   (e/client
