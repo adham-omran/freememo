@@ -85,30 +85,6 @@
   [rows]
   (first (keep-indexed (fn [i row] (when (:current? row) i)) rows)))
 
-(def ^:private no-drag-range [0 0])
-
-(defn drag-range
-  "The display orders [k, k+n) that a drag of `drag-src` makes invalid drop
-   targets: its own row at k, and the n rows right after it that are deeper.
-   In a depth-first flatten the shown descendants are one run of rows, and a
-   descendant that is not shown is never a drop target, so the pair replaces
-   the id set of the whole subtree.
-   Post: [0 0], an empty range, when `drag-src` is nil or is not a row."
-  [rows drag-src]
-  (let [k (when (some? drag-src)
-            (first (keep-indexed (fn [i row] (when (= drag-src (:topics/id (:topic row))) i))
-                     rows)))]
-    (if (nil? k)
-      no-drag-range
-      (let [depth (:depth (nth rows k))
-            n (count (take-while #(> (:depth %) depth) (subvec (vec rows) (inc k))))]
-        [k (+ k 1 n)]))))
-
-(defn in-range?
-  "True when display order `i` is in the half-open range [lo, hi)."
-  [[lo hi] i]
-  (and (<= lo i) (< i hi)))
-
 #?(:cljs
    (defn reveal-current!
      "Scroll `node` so that the open topic's row shows, once for each opened
@@ -396,8 +372,8 @@
     (let [{:keys [depth topic has-children current? expanded-display? fresh?]} row
           id (:topics/id topic)
           ;; `i` is this row's display order, so the drag's [k, k+n) pair is
-          ;; all a row needs: no id set crosses (drag-range).
-          forbidden? (in-range? forbidden-range i)
+          ;; all a row needs: no id set crosses (tree-dnd/drag-range).
+          forbidden? (tree-dnd/in-range? forbidden-range i)
           title (or (:topics/title topic) "(empty)")
           kind (or (:topics/kind topic) "basic")
           is-page (= kind "page")
@@ -523,7 +499,7 @@
              !drag-src (atom nil)
              drag-src (e/watch !drag-src)
               ;; The rows of the dragged topic and its shown descendants, as one
-              ;; [k, k+n) pair of display orders (drag-range). It is found in the
+              ;; [k, k+n) pair of display orders (tree-dnd/drag-range). It is found in the
               ;; row vector the server holds, so no subtree read runs and no id
               ;; set crosses: a drag of the root once sent about 59,000 ids.
               ;; The nil test lives INSIDE the thunk on purpose. e/Offload latches
@@ -532,7 +508,7 @@
               ;; and blanking every row for the length of the run. A stale range
               ;; only costs a drop the user cannot make: topic-move/move-topic!
               ;; rejects a cycle on the server.
-             forbidden-range (e/server (e/Offload #(drag-range rows drag-src)))
+             forbidden-range (e/server (e/Offload #(tree-dnd/drag-range rows drag-src)))
              !drop-cmd (atom nil)
              drop-cmd (e/watch !drop-cmd)]
 
