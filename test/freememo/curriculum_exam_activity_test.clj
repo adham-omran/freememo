@@ -32,7 +32,9 @@
     (testing "the server owns the long-running generation task"
       (is start-var "start-form-generation! must start a detached server task")
       (when start-var
-        (with-redefs [exam/generate-form!
+        ;; A made-up user: no nudge may reach the real Activity reporter.
+        (with-redefs [us/work-started! (constantly nil)
+                      exam/generate-form!
                       (fn [_user-id _subject _form-kind _threshold _minutes]
                         @release
                         {:success true :form-id 99})]
@@ -59,7 +61,9 @@
         subject {:material-id 43}
         work-key "material/43"
         release (promise)]
-    (with-redefs [exam/generate-form!
+    ;; A made-up user: no nudge may reach the real Activity reporter.
+    (with-redefs [us/work-started! (constantly nil)
+                  exam/generate-form!
                   (fn [_user-id _subject _form-kind _threshold _minutes]
                     @release
                     {:success true :form-id 100})]

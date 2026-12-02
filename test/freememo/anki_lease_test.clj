@@ -23,7 +23,13 @@
   (reset! (us/get-atom uid :anki-run-errors) {})
   (reset! (us/get-atom uid :anki-run-results) {}))
 
-(use-fixtures :each (fn [f] (clear!) (try (f) (finally (clear!)))))
+;; A made-up user: no nudge may reach the real Activity reporter, which would
+;; open (or, with no database, fail to open) a row for a user that does not exist.
+(use-fixtures :each
+  (fn [f]
+    (clear!)
+    (try (with-redefs [us/work-started! (constantly nil)] (f))
+         (finally (clear!)))))
 
 (def ^:private collection
   "The work key, and so the lease key, of a whole-collection run."
