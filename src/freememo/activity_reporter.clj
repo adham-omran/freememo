@@ -53,6 +53,33 @@ an activity reporter bug."}
   locally-observed-activity-ids
   (atom #{}))
 
+(defonce ^{:private true
+           :doc "The [user-id type] pairs whose last attempt to open rows failed.
+Invariant: a pair enters on a failure and leaves on the next success, so the set
+holds at most users times types entries. Only the caller whose own atomic update
+adds or removes a pair logs that change."}
+  failing-pairs
+  (atom #{}))
+
+(defn- latch-failed!
+  "Adds `pair` to `failing-pairs`. True only if this update added it."
+  [pair]
+  (let [[before _] (swap-vals! failing-pairs conj pair)]
+    (not (contains? before pair))))
+
+(defn- latch-recovered!
+  "Removes `pair` from `failing-pairs`. True only if this update removed it."
+  [pair]
+  (let [[before _] (swap-vals! failing-pairs disj pair)]
+    (contains? before pair)))
+
+(defonce ^{:private true
+           :doc "True while the timer's passes fail, from the first failed pass to
+the next pass that completes. One latch for the whole process, beside
+`failing-pairs`. Only the pass whose own atomic update flips it logs that change."}
+  tick-pass-failing?
+  (atom false))
+
 (def tick-ms
   "How often each in-flight server-owned row is refreshed. See the interval
    ordering in this namespace's docstring — this value is meaningful only
@@ -78,6 +105,28 @@ an activity reporter bug."}
             (activity/report! user-id id state)
             :refreshed))))))
 
+(defn- open-type-rows!
+  "Open rows for the in-flight work of one type for `user-id`. Returns the count
+   opened. Throws whatever discovery or `activity/start!` throws."
+  [user-id type]
+  (count
+    (for [{:keys [work-key subject-id]} (registry/live-work type user-id)
+          :let [state (and work-key (registry/read-state type user-id work-key))]
+          ;; An owner key can outlive its work — card generation leaves
+          ;; its entry behind with nothing pending. The reader is the
+          ;; authority on "in flight"; the atom's keys are only where to
+          ;; look. A `:stale?` reading is work whose driver stopped
+          ;; proving it is alive — opening a row for it would revive a
+          ;; dead run as a live one.
+          :when (and (some? state) (not (:stale? state)))]
+      (if-let [runs (registry/retained-run-atom type user-id)]
+        (report-retained-run! user-id type work-key subject-id runs)
+        (let [activity-id
+              (activity/start! user-id type work-key
+                (merge {:phase "starting" :subject-id subject-id} state))]
+          (swap! locally-observed-activity-ids conj activity-id)
+          activity-id)))))
+
 (defn open-rows!
   "Open a row for every piece of server-owned work in flight for `user-id` that
    does not have one yet.
@@ -96,34 +145,34 @@ an activity reporter bug."}
    Invariant: one type's failure costs only that type. Isolation is PER TYPE, not
          per user: an owner publishing a key the schema rejects — a subject that
          is not a topic — would otherwise abort discovery for every other type
-         that user has running."
+         that user has running.
+   Invariant: a failing pair logs once until it succeeds. The first failure of a
+         (user, type) pair logs `::open-type-failed` with its trace, and later
+         failures log nothing. Any completion of the pair, even one that finds no
+         live work, clears it and logs `::open-type-recovered`. A database outage
+         then leaves one record per pair, not one per nudge and pass. The latch
+         holds at most users times types entries, and it changes only the log,
+         never the count or the isolation."
   [user-id]
   (reduce
     (fn [opened type]
-      (+ opened
-        (try
-          (count
-            (for [{:keys [work-key subject-id]} (registry/live-work type user-id)
-                  :let [state (and work-key (registry/read-state type user-id work-key))]
-                  ;; An owner key can outlive its work — card generation leaves
-                  ;; its entry behind with nothing pending. The reader is the
-                  ;; authority on "in flight"; the atom's keys are only where to
-                  ;; look. A `:stale?` reading is work whose driver stopped
-                  ;; proving it is alive — opening a row for it would revive a
-                  ;; dead run as a live one.
-                  :when (and (some? state) (not (:stale? state)))]
-              (if-let [runs (registry/retained-run-atom type user-id)]
-                (report-retained-run! user-id type work-key subject-id runs)
-                (let [activity-id
-                      (activity/start! user-id type work-key
-                        (merge {:phase "starting" :subject-id subject-id} state))]
-                  (swap! locally-observed-activity-ids conj activity-id)
-                  activity-id))))
-          (catch Throwable t
-            (tel/error! {:id ::open-type-failed
-                         :data {:user-id user-id :type type}}
-              t)
-            0))))
+      (let [type-opened (try (open-type-rows! user-id type)
+                          (catch Throwable t
+                            (when (latch-failed! [user-id type])
+                              (tel/error! {:id ::open-type-failed
+                                           :data {:user-id user-id :type type}}
+                                t))
+                            nil))]
+        (if (nil? type-opened)
+          opened
+          ;; Any completion is a success, including a pass that finds no live
+          ;; work, so the latch clears when the work ends. Outside the try, so
+          ;; the recovery log can never turn a success into a failure.
+          (do (when (latch-recovered! [user-id type])
+                (tel/log! {:level :info :id ::open-type-recovered
+                           :data {:user-id user-id :type type}}
+                  "Activity rows open again for this user and type"))
+              (+ opened type-opened)))))
     0 (registry/server-tier-types)))
 
 (defn tick-once!
@@ -207,24 +256,51 @@ an activity reporter bug."}
 
 (defonce ^:private scheduler (atom nil))
 
+(defn- run-pass!
+  "One scheduled pass: `tick-once!` behind a catch, so a failing pass never
+   throws. Only a Telemere call that itself threw could escape, and Telemere
+   catches its handlers' errors.
+
+   Pre : none. The scheduler and tests call it.
+   Post: returns the `tick-once!` result, or nil when the pass threw.
+   Invariant: a failing pass logs once until a pass completes. The first failed
+         pass logs `::tick-pass-failed` with its trace, and later ones log
+         nothing. The next pass that completes logs `::tick-pass-recovered` at
+         `:info`. A database outage, which makes `activity/live-rows-for-tick`
+         throw outside the per-row try, then leaves one record, not one every
+         `tick-ms`."
+  []
+  (let [result (try (tick-once!)
+                 (catch Throwable t
+                   (when-not (first (reset-vals! tick-pass-failing? true))
+                     (tel/error! {:id ::tick-pass-failed} t))
+                   ::failed))]
+    (if (= ::failed result)
+      nil
+      ;; Outside the try, so the recovery log can never turn a good pass into
+      ;; a failed one.
+      (do (when (first (reset-vals! tick-pass-failing? false))
+            (tel/log! {:level :info :id ::tick-pass-recovered}
+              "Activity reporter passes work again"))
+          result))))
+
 (defn start!
   "Start the reporter. Idempotent — once per process.
 
    Pre : the `activities` table exists (callers run after `db/setup-schema`).
-   Post: `tick-once!` runs every `tick-ms` until `stop!`. Returns :started, or
+   Post: `run-pass!` runs every `tick-ms` until `stop!`. Returns :started, or
          :already-running when a scheduler is already installed.
    Invariant: a throwing pass never kills the schedule.
          `scheduleAtFixedRate` cancels all future runs if its task throws, which
          would stop reporting for the life of the process and mark every activity
-         interrupted 60s later — so the catch here is not defensive noise, it is
-         what keeps the timer alive."
+         interrupted 60s later — so the catch in `run-pass!` is not defensive
+         noise, it is what keeps the timer alive."
   []
   (if @scheduler
     :already-running
     (let [exec (Executors/newSingleThreadScheduledExecutor)]
       (.scheduleAtFixedRate ^ScheduledExecutorService exec
-        (fn [] (try (tick-once!)
-                 (catch Throwable t (tel/error! {:id ::tick-pass-failed} t))))
+        (fn [] (run-pass!))
         tick-ms tick-ms TimeUnit/MILLISECONDS)
       (reset! scheduler exec)
       (tel/log! {:level :info :id ::reporter-started :data {:tick-ms tick-ms}}

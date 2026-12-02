@@ -17,7 +17,13 @@
   (reset! (us/get-atom user-id :run-errors) {})
   (reset! @#'repo-import/!import-runs {}))
 
-(use-fixtures :each (fn [t] (reset-state!) (t) (reset-state!)))
+;; A made-up user: no nudge may reach the real Activity reporter, which would
+;; open (or, with no database, fail to open) a row for a user that does not exist.
+(use-fixtures :each
+  (fn [t]
+    (reset-state!)
+    (with-redefs [us/work-started! (constantly nil)] (t))
+    (reset-state!)))
 
 (def ^:private run-as-activity @#'repo-import/run-as-activity)
 
