@@ -60,3 +60,23 @@
         (is (= :skipped (r/classify "" thrown))))
       (finally (alter-var-root #'db/ds (constantly before))))
     (is (identical? before db/ds) "later suites see the data source they saw before")))
+
+(deftest slowest-suites-are-the-largest-by-seconds-descending
+  (let [results (mapv (fn [i] {:ns (symbol (str "s" i)) :secs (double (mod (* 7 i) 13))}) (range 13))
+        top (r/slowest results)]
+    (is (= 10 (count top)))
+    (is (= (take 10 (sort > (map :secs results))) (map :secs top)))
+    (is (= 's11 (:ns (first top))) "7 * 11 mod 13 = 12, the largest")
+    (testing "fewer than 10 suites are all returned"
+      (is (= ['b 'a] (map :ns (r/slowest [{:ns 'a :secs 1.0} {:ns 'b :secs 2.0}])))))))
+
+(deftest summary-line-holds-the-counts-and-the-seconds
+  (let [results (concat (repeat 3 {:class :pass}) (repeat 2 {:class :skipped}) [{:class :fail}])]
+    (is (= "ci-runner: 6 suites, 3 passed, 2 cannot run here, 1 failed in 107 s"
+           (r/summary-line results 107.4)))))
+
+(deftest run-suite-records-its-seconds
+  (let [{:keys [secs class]} (r/run-suite 'freememo.ci-runner-test-fixture-absent)]
+    (is (= :fail class) "a missing namespace is red")
+    (is (number? secs))
+    (is (<= 0 secs 60))))
