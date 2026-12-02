@@ -605,12 +605,39 @@ pre > code {
    FreeMemo Basic / FreeMemo Cloze note types — app-owned. This file
    is pushed as each model's Styling on every push (ensure-and-enforce);
    edits made in Anki are overwritten.
-   fm-basic-cloze-css v2
+   fm-basic-cloze-css v3
    ================================================================ */
 
 .fm-front,
 .fm-back {
     margin: 0.4em auto;
+}
+
+/* Line length on a wide card. Anki Desktop makes the card as wide as the
+   window, so a paragraph ran almost 1900px wide on a 1920px screen. Each text
+   block directly in a field stops at 40em of its own font, about 80
+   characters, and is centred; that is the width of .fm-extra below it. The
+   field itself stays card-wide, so a code frame, a `pre` or a table in it
+   keeps the full card width and scrolls only past it. Below 40em nothing
+   changes. Only the inline margins are set, so the vertical margins stay;
+   border-box keeps a plain list's start padding inside the 40em.
+   The Quill list rules in fm-rich-lists set no inline margin on `ol`. See
+   plans/fix-wide-text-in-anki-desktop.md. */
+.fm-front > :is(p, h1, h2, h3, h4, h5, h6, ol, ul),
+.fm-back > :is(p, h1, h2, h3, h4, h5, h6, ol, ul) {
+    box-sizing: border-box;
+    max-width: 40em;
+    margin-left: auto;
+    margin-right: auto;
+}
+
+/* A blockquote keeps its 40px browser indent on each side on a narrow card,
+   so its margins grow from 40px instead of from 0, and the box still centres
+   at 40em on a wide one. */
+.fm-front > blockquote,
+.fm-back > blockquote {
+    margin-left: max(40px, (100% - 40em) / 2);
+    margin-right: max(40px, (100% - 40em) / 2);
 }
 
 /* Source / Bibliography / Remarks under the answer — same font treatment
