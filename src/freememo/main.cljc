@@ -187,13 +187,6 @@
                           :clj (:query nav-map)))
        (list (symbol (name tab)))))))
 
-(e/defn NotFoundView []
-  (e/client
-    (dom/div
-      (dom/props {:style {:display "flex" :align-items "center" :justify-content "center"
-                          :height "100%" :color "var(--color-text-secondary)" :font-size "15px"}})
-      (dom/text "Not found"))))
-
 (e/defn NotFoundPage
   "The Not Found Page (CONTEXT.md): an address that names no page. It reads no
    server value, so it mounts at once, and it writes no title, because the
@@ -246,16 +239,23 @@
             (r/pop
               ;; /viewer/topic/<id>[/<page>] — page is the URL anchor for PDF
               ;; restore (nil for a bare URL → last-page fallback downstream).
-              (let [[topic-id page-seg walkthrough-seg] r/route
+              (let [[topic-seg page-seg walkthrough-seg] r/route
+                    ;; router5 gives a word as a symbol, which HoneySQL would
+                    ;; render as a column name. Only an integer reaches the
+                    ;; database (plans/do-not-resolve-what-does-not-exist.md D3).
+                    topic-id (nav/route-id topic-seg)
                     ;; /viewer/topic/<repo-id>/walkthrough/<id>: the repository
                     ;; node with its walkthrough open (§6.6.7 of
                     ;; plans/commit-range-walkthrough.md).
                     walkthrough-id (when (= "walkthrough" (str page-seg))
                                      (some-> walkthrough-seg str parse-long))
                     url-page (when-not walkthrough-id (some-> page-seg str parse-long))
-                    authorized? (e/server (some? (db/get-topic-for-user user-id topic-id)))]
+                    ;; Missing, staged and another account's id all read nil, so
+                    ;; the page leaks nothing about which (D2).
+                    authorized? (when topic-id
+                                  (e/server (some? (db/get-topic-for-user user-id topic-id))))]
                 (if (not authorized?)
-                  (NotFoundView)
+                  (NotFoundPage navigate!)
                   (dom/div
                     (dom/props {:style {:height "100%" :display "flex" :flex-direction "column" :overflow "hidden"}})
                     (TopicPage user-id enc-key topic-id navigate! llm-enabled? nil url-page)))
@@ -279,10 +279,12 @@
 
             subset-review
             (r/pop
-              (let [[root-id] r/route
-                    authorized? (e/server (some? (db/get-topic-for-user user-id root-id)))]
+              (let [[root-seg] r/route
+                    root-id (nav/route-id root-seg)
+                    authorized? (when root-id
+                                  (e/server (some? (db/get-topic-for-user user-id root-id))))]
                 (if (not authorized?)
-                  (NotFoundView)
+                  (NotFoundPage navigate!)
                   (let [root-name (e/server (:topics/title (db/get-topic-for-user user-id root-id)))]
                     (SubsetReviewSession user-id enc-key root-id root-name
                       (fn [] (navigate! :library))
