@@ -109,7 +109,7 @@
 (defn in-range?
   "True when display order `i` is in the half-open range [lo, hi)."
   [[lo hi] i]
-  (and (some? i) (<= lo i) (< i hi)))
+  (and (<= lo i) (< i hi)))
 
 #?(:cljs
    (defn reveal-current!
@@ -373,14 +373,14 @@
   "One topic row in the hierarchy tree. Extracted so the row's deep DOM subtree
    macroexpands in its own stack budget."
   [i row navigate! !nav-target
-   !drag-src drag-src drag-rng !drop-cmd
+   !drag-src drag-src forbidden-range !drop-cmd
    !expanded-set !scroll-node]
   (e/client
     (let [{:keys [depth topic has-children current? expanded-display? fresh?]} row
           id (:topics/id topic)
           ;; `i` is this row's display order, so the drag's [k, k+n) pair is
           ;; all a row needs: no id set crosses (drag-range).
-          forbidden? (in-range? drag-rng i)
+          forbidden? (in-range? forbidden-range i)
           title (or (:topics/title topic) "(empty)")
           kind (or (:topics/kind topic) "basic")
           is-page (= kind "page")
@@ -526,12 +526,12 @@
               ;; row vector the server holds, so no subtree read runs and no id
               ;; set crosses: a drag of the root once sent about 59,000 ids.
               ;; The nil test lives INSIDE the thunk on purpose. e/Offload latches
-              ;; the previous value while it recomputes, so `drag-rng` holds the
+              ;; the previous value while it recomputes, so `forbidden-range` holds the
               ;; old range ([0 0] before the first drag) instead of going empty
               ;; and blanking every row for the length of the run. A stale range
               ;; only costs a drop the user cannot make: topic-move/move-topic!
               ;; rejects a cycle on the server.
-             drag-rng (e/server (e/Offload #(drag-range rows drag-src)))
+             forbidden-range (e/server (e/Offload #(drag-range rows drag-src)))
              !drop-cmd (atom nil)
              drop-cmd (e/watch !drop-cmd)]
 
@@ -573,7 +573,7 @@
                                         (panel-window rows offset limit arrived)))]
                  (e/for [row window]
                    (HierarchyRow (:pos row) row navigate! !nav-target
-                                 !drag-src drag-src drag-rng !drop-cmd
+                                 !drag-src drag-src forbidden-range !drop-cmd
                                  !expanded-set !scroll-node)))
                (when (zero? row-count)
                  (dom/tr
