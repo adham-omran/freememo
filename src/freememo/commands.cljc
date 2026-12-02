@@ -496,14 +496,18 @@
      :restore        {:label "Restore (un-done)" :class :mutation :exec :ui-button
                       :when #{:viewer} :table #{:topics}
                       :views #{:refresh :meta-refresh :schedule-mutations}}
-     ;; Dismiss/Undismiss — recursive queue-visibility toggle. A topic target
-     ;; runs it through the queue (freememo.target-commands); DocumentOptionsModal
-     ;; writes it itself and bump!s the same :views.
-     :dismiss        {:label "Dismiss document" :menu-label "Dismiss" :class :mutation
-                      :target :topic :target-if #{:root :not-dismissed} :menu [3 5]
+     ;; Dismiss/Undismiss — flip the dismissed flag of a topic and its whole
+     ;; Branch. A topic target of any depth runs it through the queue
+     ;; (freememo.target-commands); each topic keeps its own flag, and nothing
+     ;; inherits it (docs/adr/0006-dismiss-marks-each-topic-in-the-branch.md).
+     ;; Only a subject that states :dismissed? (Library and Hierarchy Panel
+     ;; rows) shows either item. DocumentOptionsModal writes it itself and
+     ;; bump!s the same :views.
+     :dismiss        {:label "Dismiss topic and its extracts" :menu-label "Dismiss" :class :mutation
+                      :target :topic :target-if #{:not-dismissed} :menu [3 5]
                       :table #{:topics} :views #{:refresh :meta-refresh :tree-mutations}}
-     :undismiss      {:label "Undismiss document" :menu-label "Undismiss" :class :mutation
-                      :target :topic :target-if #{:root :dismissed} :menu [3 5]
+     :undismiss      {:label "Undismiss topic and its extracts" :menu-label "Undismiss" :class :mutation
+                      :target :topic :target-if #{:dismissed} :menu [3 5]
                       :table #{:topics} :views #{:refresh :meta-refresh :tree-mutations}}
      :advance-topic  {:label "Next topic" :class :mutation :exec :ui-button
                       :when #{:viewer} :table #{:topic_repetitions} :views #{:queue-mutations}}
