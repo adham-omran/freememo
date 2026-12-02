@@ -439,8 +439,7 @@
         ;; D2, D5, D10: always mounted, hidden when empty. The server never sets
         ;; `open`, so a refresh keeps the drawer as the student left it.
         (dom/details
-          (dom/props {:class "settings-accordion" :style {:margin-top "12px"}
-                      :hidden (empty? (:signed-out sign-ins))})
+          (dom/props {:class "settings-accordion" :hidden (empty? (:signed-out sign-ins))})
           (dom/summary
             (dom/props {:class "settings-accordion__summary"})
             (dom/text (signed-out-label (count (:signed-out sign-ins)))))
