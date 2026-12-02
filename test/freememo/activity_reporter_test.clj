@@ -1,6 +1,7 @@
 (ns freememo.activity-reporter-test
   (:require
-   [clojure.test :refer [deftest is use-fixtures]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
+   [taoensso.telemere :as tel]
    [freememo.activity :as activity]
    [freememo.activity-registry :as registry]
    [freememo.activity-reporter :as reporter]
@@ -18,12 +19,20 @@
               'locally-observed-activity-ids))
     #{}))
 
+(defn- reset-failing-pairs! []
+  (reset! (var-get
+            (ns-resolve 'freememo.activity-reporter 'failing-pairs))
+    #{}))
+
 (use-fixtures :each
   (fn [test-fn]
     (reset-local-activity-ownership!)
+    (reset-failing-pairs!)
     (try
       (test-fn)
-      (finally (reset-local-activity-ownership!)))))
+      (finally
+        (reset-local-activity-ownership!)
+        (reset-failing-pairs!)))))
 
 (deftest reporter-does-not-close-work-owned-by-another-process
   (let [terminations (atom [])]
@@ -116,3 +125,114 @@
       (is (empty? @starts) "discovery must not reopen a dead run")
       (is (empty? @reports) "a stale row must not be refreshed")
       (is (empty? @terminations) "a stale row must not be closed as a success"))))
+
+;; ---------------------------------------------------------------------------
+;; A failing (user, type) pair logs once until it succeeds
+;; (plans/quieter-ci-logs-rate-limit-the-activity-reporter-e.md)
+
+(defn- signals-with [id signals]
+  (filterv #(= id (:id %)) signals))
+
+(defn- open-rows-signals
+  "Runs `f` with `failing` (an atom holding a set of [user-id type]) deciding
+   which pairs throw from `registry/live-work`. Every other pair has one piece
+   of live work. Returns `{:value :signals}` from `tel/with-signals`, with the
+   signals trapped."
+  [types failing f]
+  (with-redefs [registry/server-tier-types (constantly types)
+                registry/live-work
+                (fn [type user-id]
+                  (if (contains? @failing [user-id type])
+                    (throw (ex-info "connection refused" {:type type}))
+                    [{:work-key "k" :subject-id nil}]))
+                registry/read-state (fn [& _args] {:phase "running"})
+                registry/retained-run-atom (fn [& _args] nil)
+                activity/start! (fn [& _args] 900)]
+    ;; Trapped, so these deliberate failures print no trace into the CI log.
+    (tel/with-signals false true (f))))
+
+(deftest a-failing-pair-logs-once-with-its-trace
+  (let [failing (atom #{[8 "video-process"]})
+        {:keys [value signals]}
+        (open-rows-signals #{"video-process"} failing
+          #(vector (reporter/open-rows! 8) (reporter/open-rows! 8)))
+        failed (signals-with ::reporter/open-type-failed signals)]
+    (is (= [0 0] value))
+    (is (= 1 (count failed)))
+    (is (= :error (:level (first failed))))
+    (is (= {:user-id 8 :type "video-process"} (:data (first failed))))
+    (is (= "connection refused" (ex-message (:error (first failed)))))))
+
+(deftest a-recovery-logs-once-and-only-after-a-failure
+  (let [failing (atom #{[8 "video-process"]})
+        {:keys [value signals]}
+        (open-rows-signals #{"video-process"} failing
+          #(vector (reporter/open-rows! 8)
+             (do (reset! failing #{}) (reporter/open-rows! 8))
+             (reporter/open-rows! 8)))
+        recovered (signals-with ::reporter/open-type-recovered signals)]
+    (is (= [0 1 1] value))
+    (is (= 1 (count recovered)))
+    (is (= :info (:level (first recovered))))
+    (is (= {:user-id 8 :type "video-process"} (:data (first recovered)))))
+  (testing "a success with no earlier failure logs nothing"
+    (let [{:keys [signals]}
+          (open-rows-signals #{"video-process"} (atom #{})
+            #(reporter/open-rows! 9))]
+      (is (empty? (signals-with ::reporter/open-type-recovered signals))))))
+
+(deftest a-second-pair-logs-while-the-first-is-latched
+  (let [failing (atom #{[8 "video-process"]})
+        {:keys [signals]}
+        (open-rows-signals #{"video-process"} failing
+          #(do (reporter/open-rows! 8)
+               (swap! failing conj [9 "video-process"])
+               (reporter/open-rows! 8)
+               (reporter/open-rows! 9)))]
+    (is (= [{:user-id 8 :type "video-process"} {:user-id 9 :type "video-process"}]
+          (mapv :data (signals-with ::reporter/open-type-failed signals))))))
+
+(deftest a-failure-after-a-recovery-logs-again
+  (let [failing (atom #{[8 "video-process"]})
+        {:keys [signals]}
+        (open-rows-signals #{"video-process"} failing
+          #(do (reporter/open-rows! 8)
+               (reset! failing #{})
+               (reporter/open-rows! 8)
+               (reset! failing #{[8 "video-process"]})
+               (reporter/open-rows! 8)))]
+    (is (= [::reporter/open-type-failed ::reporter/open-type-recovered
+            ::reporter/open-type-failed]
+          (mapv :id (filter #(#{::reporter/open-type-failed
+                                ::reporter/open-type-recovered} (:id %))
+                      signals))))))
+
+(deftest a-failing-type-costs-only-that-type
+  (let [starts (atom [])
+        failing (atom #{[8 "video-process"]})
+        {:keys [value]}
+        (open-rows-signals #{"video-process" "repo-import"} failing
+          #(with-redefs [activity/start!
+                         (fn [_user-id type & _args] (swap! starts conj type) 901)]
+             (reporter/open-rows! 8)))]
+    (is (= 1 value) "the count counts only the type that opened its row")
+    (is (= ["repo-import"] @starts))))
+
+(deftest concurrent-failures-of-one-pair-log-exactly-once
+  (let [n 8
+        barrier (java.util.concurrent.CyclicBarrier. n)
+        ;; Each future captures its own signals: `with-signals` collects into a
+        ;; volatile, which would lose signals that two threads emit at once.
+        results
+        (with-redefs [registry/server-tier-types (constantly #{"video-process"})
+                      registry/live-work
+                      (fn [_type _user-id]
+                        ;; Every caller fails at the same moment, so their
+                        ;; latch updates race.
+                        (.await barrier 10 java.util.concurrent.TimeUnit/SECONDS)
+                        (throw (ex-info "connection refused" {})))]
+          (mapv deref
+            (doall (repeatedly n #(future (tel/with-signals false true (reporter/open-rows! 8)))))))]
+    (is (= (repeat n 0) (map :value results)))
+    (is (= 1 (count (signals-with ::reporter/open-type-failed
+                      (mapcat :signals results)))))))
