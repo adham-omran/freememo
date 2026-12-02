@@ -8,10 +8,20 @@
   with no edit here.
 
   Seam 1 suites (`local-install*`, `local-postgres*`) start child JVMs and have
-  their own command in test/CLAUDE.md. `excluded-ns?` leaves them out."
+  their own command in test/CLAUDE.md. `excluded-ns?` leaves them out.
+
+  Before the first suite loads, `-main` swaps `freememo.db/ds` for a data
+  source with no pool, because HikariCP sleeps 1 s on each refused query and a
+  plain next.jdbc source fails at once with the same PgJDBC text.
+
+  The run ends with its 10 slowest suites and a summary line that holds the
+  whole run's seconds. The forge does not serve the CI log anonymously, so
+  these lines are the record of how long a run took."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.test :as t]))
+            [clojure.test :as t]
+            [freememo.db :as db]
+            [next.jdbc :as jdbc]))
 
 (def unavailable-re
   "Text that a refused or unreachable database leaves in a report. The job has
@@ -40,7 +50,19 @@
        (remove excluded-ns?)
        sort))
 
-(defn- ex-text [^Throwable e]
+(defn install-unpooled-ds!
+  "Set the root of `freememo.db/ds` to an unpooled next.jdbc data source built
+  from `freememo.db/db-config`. next.jdbc reads the user from `:user`, and the
+  pool keys mean nothing without a pool. Returns the new data source."
+  []
+  (let [cfg (-> db/db-config
+                (assoc :user (:username db/db-config))
+                (dissoc :username :maximumPoolSize))]
+    (alter-var-root #'db/ds (constantly (jdbc/get-datasource cfg)))))
+
+(defn ex-text
+  "One line per throwable in the cause chain of `e`: its class and message."
+  [^Throwable e]
   (str/join "\n" (map #(str (class %) " " (ex-message %)) (take-while some? (iterate ex-cause e)))))
 
 (defn- failure-blocks
@@ -59,27 +81,47 @@
           (every? #(or (re-find unavailable-re %) (re-find no-build-re %)) texts) :skipped
           :else :fail)))
 
+(defn- secs-since [t0] (/ (- (System/nanoTime) t0) 1e9))
+
 (defn run-suite
-  "Run one suite. Return {:ns :class :out :thrown}."
+  "Run one suite. Return {:ns :class :out :thrown :secs}, where `:secs` is the
+  time to load and run it."
   [ns-sym]
   (let [out (java.io.StringWriter.)
-        thrown (atom nil)]
+        thrown (atom nil)
+        t0 (System/nanoTime)]
     (binding [*out* out
               t/*test-out* out]
       (try (require ns-sym) (t/run-tests ns-sym)
            (catch Throwable e (reset! thrown e))))
     {:ns ns-sym :class (classify (str out) @thrown) :out (str out)
-     :thrown @thrown}))
+     :thrown @thrown :secs (secs-since t0)}))
+
+(defn slowest
+  "The 10 results with the most `:secs`, slowest first."
+  [results]
+  (take 10 (sort-by :secs > results)))
+
+(defn summary-line
+  "The last line of a run: the four counts and the whole run's seconds."
+  [results secs]
+  (let [by (group-by :class results)]
+    (format "ci-runner: %d suites, %d passed, %d cannot run here, %d failed in %d s"
+            (count results) (count (:pass by)) (count (:skipped by)) (count (:fail by))
+            (Math/round (double secs)))))
 
 (defn -main [& _]
-  (let [results (mapv run-suite (test-namespaces "test"))
+  (install-unpooled-ds!)
+  (let [t0 (System/nanoTime)
+        results (mapv run-suite (test-namespaces "test"))
         by (group-by :class results)]
     (doseq [{:keys [ns out thrown]} (:fail by)]
       (println "FAILED" ns)
       (println out)
       (when thrown (println (ex-text thrown))))
     (doseq [{:keys [ns]} (:skipped by)] (println "skipped (needs database or client build)" ns))
-    (println (format "ci-runner: %d suites, %d passed, %d cannot run here, %d failed"
-                     (count results) (count (:pass by)) (count (:skipped by)) (count (:fail by))))
+    (println "slowest suites:")
+    (doseq [{:keys [ns secs]} (slowest results)] (println (format "  %6.1f s  %s" secs ns)))
+    (println (summary-line results (secs-since t0)))
     (shutdown-agents)
     (System/exit (if (seq (:fail by)) 1 0))))
