@@ -12,7 +12,11 @@
 
   Before the first suite loads, `-main` swaps `freememo.db/ds` for a data
   source with no pool, because HikariCP sleeps 1 s on each refused query and a
-  plain next.jdbc source fails at once with the same PgJDBC text."
+  plain next.jdbc source fails at once with the same PgJDBC text.
+
+  The run ends with its 10 slowest suites and a summary line that holds the
+  whole run's seconds. The forge does not serve the CI log anonymously, so
+  these lines are the record of how long a run took."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :as t]
@@ -75,28 +79,47 @@
           (every? #(or (re-find unavailable-re %) (re-find no-build-re %)) texts) :skipped
           :else :fail)))
 
+(defn- secs-since [t0] (/ (- (System/nanoTime) t0) 1e9))
+
 (defn run-suite
-  "Run one suite. Return {:ns :class :out :thrown}."
+  "Run one suite. Return {:ns :class :out :thrown :secs}, where `:secs` is the
+  time to load and run it."
   [ns-sym]
   (let [out (java.io.StringWriter.)
-        thrown (atom nil)]
+        thrown (atom nil)
+        t0 (System/nanoTime)]
     (binding [*out* out
               t/*test-out* out]
       (try (require ns-sym) (t/run-tests ns-sym)
            (catch Throwable e (reset! thrown e))))
     {:ns ns-sym :class (classify (str out) @thrown) :out (str out)
-     :thrown @thrown}))
+     :thrown @thrown :secs (secs-since t0)}))
+
+(defn slowest
+  "The `n` results with the most `:secs` (10 by default), slowest first."
+  ([results] (slowest results 10))
+  ([results n] (take n (sort-by :secs > results))))
+
+(defn summary-line
+  "The last line of a run: the four counts and the whole run's seconds."
+  [results secs]
+  (let [by (group-by :class results)]
+    (format "ci-runner: %d suites, %d passed, %d cannot run here, %d failed in %d s"
+            (count results) (count (:pass by)) (count (:skipped by)) (count (:fail by))
+            (Math/round (double secs)))))
 
 (defn -main [& _]
-  (install-unpooled-ds!)
-  (let [results (mapv run-suite (test-namespaces "test"))
+  (let [t0 (System/nanoTime)
+        _ (install-unpooled-ds!)
+        results (mapv run-suite (test-namespaces "test"))
         by (group-by :class results)]
     (doseq [{:keys [ns out thrown]} (:fail by)]
       (println "FAILED" ns)
       (println out)
       (when thrown (println (ex-text thrown))))
     (doseq [{:keys [ns]} (:skipped by)] (println "skipped (needs database or client build)" ns))
-    (println (format "ci-runner: %d suites, %d passed, %d cannot run here, %d failed"
-                     (count results) (count (:pass by)) (count (:skipped by)) (count (:fail by))))
+    (println "slowest suites:")
+    (doseq [{:keys [ns secs]} (slowest results)] (println (format "  %6.1f s  %s" secs ns)))
+    (println (summary-line results (secs-since t0)))
     (shutdown-agents)
     (System/exit (if (seq (:fail by)) 1 0))))
