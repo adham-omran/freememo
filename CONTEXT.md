@@ -106,6 +106,15 @@ The topic directly above a topic in its tree. For a topic one level down, the
 Parent Topic is also the Source Document.
 _Avoid_: Source Document, container
 
+**Hierarchy Panel**:
+The left panel beside a topic's body that lists the topic's Source Document as
+a tree. It shows the Source Document's own children, the children of every
+topic on the path down to the open topic, and the children of each topic the
+reader expanded. Nothing else in the tree is shown. The page topics of a PDF,
+EPUB or web Source Document never show: their extracts appear directly under
+the Source Document.
+_Avoid_: Sidebar, outline, tree view, side panel (alone)
+
 ## Learn
 
 **Learn Session**:
