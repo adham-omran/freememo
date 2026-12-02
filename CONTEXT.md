@@ -183,6 +183,14 @@ looks in Anki, and a push copies it into each FreeMemo Note Type that the push
 writes a card of.
 _Avoid_: Anki CSS, theme, template
 
+## Navigation
+
+**Not Found Page**:
+The page a signed-in reader sees at an address that names no page, or that
+names an item the reader cannot open. It looks the same whether the item never
+existed, was deleted, or belongs to another account, and it offers a way back.
+_Avoid_: 404 (in the product), error page, empty page, missing page
+
 ## Service Commitments
 
 **Availability**:
