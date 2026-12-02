@@ -44,16 +44,24 @@
    tokens, read from /api/v1/models on 2026-11-03. It feeds only the cost
    estimate shown before an exam is generated (assessment/estimated-cost). The
    ledger charges usage.cost, which a provider route can make lower or higher."
-  [;; GPT-6.1 Sol replaced GPT-6 Sol on 2026-10-26. On OpenRouter that day both
-   ;; cost $2 / $10 per million tokens, and 6.1 cached input at $0.10 against
-   ;; $0.20. minimaxir.com/2026/10/cheap-llms calls GPT-6 Sol "a dud" and 6.1
-   ;; comparable to GPT-6 Astra, at a fifth of Astra's price. Nobody measured
-   ;; 6.1 on card generation before the switch.
-   {:id "gpt-6.1-sol"
-    :label "GPT-6.1 Sol (OpenAI)"
-    :openrouter-model "openai/gpt-6.1-sol"
+  [;; GPT-6.2 Sol replaced GPT-6.1 Sol on 2026-12-02. On OpenRouter that day both
+   ;; cost $2 / $10 per million tokens, with the same $0.10 cached input and the
+   ;; same price over 272K prompt tokens. OpenRouter calls 6.2 "an upgrade to
+   ;; GPT-6.1 Sol", and its Artificial Analysis index is 57.3 against 54.7.
+   ;; OpenAI states no replacement. Card quality on 6.2 is not measured.
+   ;;
+   ;; Reasoning is mandatory on 6.2, and on 6.1 too: reasoning_effort "none"
+   ;; returned HTTP 400 "Reasoning is mandatory for this endpoint" from both on
+   ;; 2026-12-02. The 6.1 entry had no flag, so its "None" setting failed every
+   ;; call. On 6.2 the same day, a strict json_schema reply at effort "low" and
+   ;; a native web search (engine "auto") both returned 200.
+   ;; See plans/model-supersession-review-2026-12-02.md.
+   {:id "gpt-6.2-sol"
+    :label "GPT-6.2 Sol (OpenAI)"
+    :openrouter-model "openai/gpt-6.2-sol"
     :usd-per-mtok {:input 2.0 :output 10.0}
-    :supported-parameters schema-json-and-reasoning-parameters}
+    :supported-parameters schema-json-and-reasoning-parameters
+    :reasoning-mandatory? true}
    ;; GPT-6 Luna, added 2026-09-23 at $0.10 / $0.50, half of GPT-5.6 Luna. The
    ;; GPT-5.x entries in `retired` redirect to the GPT-6 line by product
    ;; decision (2026-09-23), not because the vendor names GPT-6 their
@@ -175,19 +183,19 @@
     :superseded-by "gemini-3.8-flash"}
    ;; Removed from the picker on 2026-09-23 by product decision. Each points
    ;; at the nearest current model of its vendor and tier. The Sol-tier ones
-   ;; pointed at gpt-6-sol until it retired; effective-id takes one hop.
+   ;; point at the newest Sol, because effective-id takes one hop.
    {:id "gpt-5.1"
     :label "GPT-5.1 (OpenAI)"
-    :superseded-by "gpt-6.1-sol"}
+    :superseded-by "gpt-6.2-sol"}
    {:id "gpt-5.6-luna"
     :label "GPT-5.6 Luna (OpenAI)"
     :superseded-by "gpt-6-luna"}
    {:id "gpt-5.6-terra"
     :label "GPT-5.6 Terra (OpenAI)"
-    :superseded-by "gpt-6.1-sol"}
+    :superseded-by "gpt-6.2-sol"}
    {:id "gpt-5.6-sol"
     :label "GPT-5.6 Sol (OpenAI)"
-    :superseded-by "gpt-6.1-sol"}
+    :superseded-by "gpt-6.2-sol"}
    {:id "gemini-3-flash"
     :label "Gemini 3 Flash (Google)"
     :superseded-by "gemini-3.8-flash"}
@@ -201,10 +209,15 @@
    ;; vendor that scores higher. See the registry entries.
    {:id "gpt-6-sol"
     :label "GPT-6 Sol (OpenAI)"
-    :superseded-by "gpt-6.1-sol"}
+    :superseded-by "gpt-6.2-sol"}
    {:id "deepseek-v4-flash"
     :label "V4 Flash (DeepSeek)"
     :superseded-by "deepseek-v4.1-flash"}
+   ;; Removed from the picker on 2026-12-02. GPT-6.2 Sol has the same price,
+   ;; and OpenRouter calls it an upgrade. See the registry entry.
+   {:id "gpt-6.1-sol"
+    :label "GPT-6.1 Sol (OpenAI)"
+    :superseded-by "gpt-6.2-sol"}
    ;; Removed from the picker on 2026-11-03. Its structured lanes had a 131K
    ;; context and no provider with structured outputs, and every other entry
    ;; has about 1M tokens and a strict schema. GLM 5.3 Flash is the nearest
@@ -227,7 +240,7 @@
 (def default-id
   "System-wide default card model when a user has no saved selection and no prod
    pin applies. Matches the current !prod-model value, and the Best level."
-  "gpt-6.1-sol")
+  "gpt-6.2-sol")
 
 (def ^:private by-id
   (into {} (map (juxt :id identity)) registry))
@@ -247,8 +260,10 @@
    This is an allow-list because OpenRouter rejects the tool for models that do
    not support it. Keep it with the user-selectable model catalog.
    gpt-6.1-sol took gpt-6-sol's place here on 2026-10-26 without a measurement:
-   its OpenRouter parameter metadata matches gpt-6-sol's."
-  #{"gpt-6.1-sol"
+   its OpenRouter parameter metadata matches gpt-6-sol's. gpt-6.2-sol took
+   gpt-6.1-sol's place on 2026-12-02. An \"auto\" search on it returned a
+   source tagged utm_source=openai, so the native search ran."
+  #{"gpt-6.2-sol"
     "gpt-6-luna"
     "gemini-3.8-flash"
     "gemini-3.5-flash-lite"

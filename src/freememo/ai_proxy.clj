@@ -33,8 +33,13 @@
 (def ^:private upstream "https://openrouter.ai/api/v1")
 
 (def ^:private fixed-models
-  "Models the app calls by slug rather than through a registry."
-  #{"openai/whisper-1" "google/gemini-3-flash-preview"})
+  "Models the app calls by slug rather than through a registry.
+   whisper-1 and gemini-3-flash-preview stay after 2026-12-02 for a desktop
+   that runs an older build: that build still sends them. The video lane also
+   still sends whisper-1. Remove whisper-1 before OpenAI shuts it down on
+   2027-02-26."
+  #{"openai/gpt-transcribe" "google/gemini-3.5-flash-lite"
+    "openai/whisper-1" "google/gemini-3-flash-preview"})
 
 (defn allowed-models
   "OpenRouter slugs this deployment lets a desktop call: the allowed card and
