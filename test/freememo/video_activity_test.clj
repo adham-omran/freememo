@@ -24,7 +24,9 @@
         (when (and (contains? old topic-id) (not (contains? new topic-id)))
           (deliver seen (registry/work-error "video-process" user-id (str topic-id))))))
     (try
-      (with-redefs [video/process-video! stub]
+      ;; A made-up user: no nudge may reach the real Activity reporter.
+      (with-redefs [video/process-video! stub
+                    us/work-started! (constantly nil)]
         (video/start-processing! user-id topic-id true)
         (deref seen 5000 ::timeout))
       (finally
