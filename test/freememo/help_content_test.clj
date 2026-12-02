@@ -4,6 +4,7 @@
    falling behind the app (6.1-6.4)."
   (:require
    [clojure.set :as set]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [freememo.commands :as commands]
    [freememo.help-content :as help]
@@ -110,3 +111,10 @@
   (is (= "studying-a-pdf" (help/slug-for-viewer :topic nil)))
   (is (= "studying-a-pdf" (help/slug-for-viewer :topic "nonsense")))
   (is (= "studying-a-pdf" (help/slug-for-tab :viewer)) "1.3: the tab fallback is unchanged"))
+
+(deftest act-on-a-topic-explains-dismiss
+  (let [step (some #(when (= "Act on a topic" (:label %)) %) (mapcat :steps help/sections))]
+    (is (some? step))
+    (is (str/includes?
+          (:detail step)
+          "Dismiss takes the topic and its extracts out of Learn, and Undismiss brings them back."))))

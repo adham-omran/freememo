@@ -112,7 +112,7 @@
   [route]
   (let [[page sub id] route]
     (when (and (= "viewer" (some-> page str)) (= "topic" (some-> sub str)))
-      (some-> id str parse-long))))
+      (nav/route-id id))))
 
 (defn rail-state
   "The rail's data-state: \"kept\", \"open\" or \"closed\".
