@@ -54,9 +54,7 @@
   (let [zero {:ns ns-sym :test 0 :pass 0 :fail 0 :error 0}]
     (if-let [e (try (require ns-sym) nil (catch Throwable e e))]
       (do (println "\nLOAD ERROR in suite" ns-sym)
-          (println (str e))
-          (loop [c (ex-cause e)]
-            (when c (println "  caused by:" (str c)) (recur (ex-cause c))))
+          (println (ci/ex-text e))
           (assoc zero :load-error? true))
       (merge zero (select-keys (run-loaded-suite ns-sym) [:test :pass :fail :error])
              {:load-error? false}))))
@@ -65,11 +63,9 @@
   "Sum the results: tests, assertions that passed, failures, errors, and suites
   that did not load."
   [results]
-  {:test (reduce + (map :test results))
-   :pass (reduce + (map :pass results))
-   :fail (reduce + (map :fail results))
-   :error (reduce + (map :error results))
-   :load-errors (count (filter :load-error? results))})
+  (assoc (apply merge-with + {:test 0 :pass 0 :fail 0 :error 0}
+                (map #(select-keys % [:test :pass :fail :error]) results))
+         :load-errors (count (filter :load-error? results))))
 
 (defn exit-code
   "0 when failures, errors and load errors are all 0, else 1."
@@ -77,7 +73,10 @@
   (let [{:keys [fail error load-errors]} (totals results)]
     (if (= 0 fail error load-errors) 0 1)))
 
-(defn total-line [results]
+(defn total-line
+  "The last line of a run: suites, tests, assertions, failures, errors, and
+  suites that did not load."
+  [results]
   (let [{:keys [test pass fail error load-errors]} (totals results)]
     (format "test-run: %d suites, %d tests, %d assertions, %d failures, %d errors, %d suites did not load"
             (count results) test (+ pass fail error) fail error load-errors)))
