@@ -18,7 +18,8 @@
      (local/spawn engine#
        (local/local-ngn {} engine#
          (tap# [(e/watch ~marker) (observation/SyncObservation ~uid)])))
-     (try ~@body
+     ;; A made-up user: no nudge may reach the real Activity reporter.
+     (try (with-redefs [us/work-started! (constantly nil)] ~@body)
           (finally
             (local/cancel engine#)
             (reset! (us/get-atom ~uid :anki-run) {})
