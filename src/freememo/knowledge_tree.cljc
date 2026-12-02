@@ -384,7 +384,9 @@
           ;; display:contents → no box → not draggable). Page stubs are flattened
           ;; away under a root PDF, but a NESTED PDF's pages do render here — gate
           ;; them non-draggable so they can't be moved off their document.
-          (tree-dnd/DragDropRow! id (not is-page) !drag-src drag-src forbidden !drop-cmd)
+          ;; The id set stays here (D9); ticket 05 moves it to a row range.
+          (tree-dnd/DragDropRow! id (not is-page) !drag-src drag-src
+            (contains? forbidden id) !drop-cmd)
           (if has-children
             (dom/span
               (dom/props {:style {:width "28px" :padding "4px 6px" :margin "-4px -6px"
