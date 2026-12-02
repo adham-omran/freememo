@@ -1,7 +1,10 @@
 (ns freememo.ci-runner-test
   "The CI selection rule: behavior with the database refused."
-  (:require [clojure.test :refer [deftest is testing]]
-            [freememo.ci-runner :as r]))
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [freememo.ci-runner :as r]
+            [freememo.db :as db]
+            [next.jdbc :as jdbc]))
 
 (def refused-block
   "ERROR in (a-test) (PSQLException.java:1)\nexpected: x\n  actual: org.postgresql.util.PSQLException: Connection to localhost:1 refused.\n")
@@ -37,3 +40,23 @@
 
 (deftest finds-this-suite
   (is (some #{'freememo.ci-runner-test} (r/test-namespaces "test"))))
+
+(defn- causes-text [^Throwable e]
+  (str/join "\n" (map #(str (class %) " " (ex-message %)) (take-while some? (iterate ex-cause e)))))
+
+(deftest a-refused-query-fails-at-once-under-the-unpooled-data-source
+  (let [before db/ds]
+    (try
+      (r/install-unpooled-ds!)
+      (let [t0 (System/nanoTime)
+            thrown (try (jdbc/execute! db/ds ["SELECT 1"]) nil
+                        (catch Throwable e e))
+            ms (/ (- (System/nanoTime) t0) 1e6)
+            text (some-> thrown causes-text)]
+        (is (some? thrown) "DB_PORT=1 refuses the query")
+        (is (< ms 500) (str "the refused query took " ms " ms"))
+        (is (re-find r/unavailable-re (str text)) text)
+        (is (= :skipped (r/classify (str "ERROR in (q) (q.clj:1)\n  actual: " text "\n") nil)))
+        (is (= :skipped (r/classify "" thrown))))
+      (finally (alter-var-root #'db/ds (constantly before))))
+    (is (identical? before db/ds) "later suites see the data source they saw before")))
