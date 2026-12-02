@@ -529,13 +529,19 @@
                 ;; runs and no id set crosses: a drag of a SuperMemo root once
                 ;; sent tens of thousands of ids. Each mode (browse, Expand all,
                 ;; search) shows a depth-first flatten, so the run holds.
-                ;; The nil test lives INSIDE the thunk: e/Offload latches the
-                ;; previous value while it recomputes, so the old range holds
-                ;; instead of every row blanking for the run. A stale range
-                ;; only costs a drop the user cannot make:
+                ;; Every row reads it, so it is read through a CLIENT
+                ;; `(peek (e/as-vec …))`. A bare Offload is EMPTY until its
+                ;; first result and again while a new thunk runs, and the thunk
+                ;; captures flat-rows, which change on each refresh. Bare, it
+                ;; would unmount and remount every row (docs/electric-patterns.md,
+                ;; "An Empty `e/Offload` Empties Everything Downstream").
+                ;; Until a range arrives nothing greys out. A missing or stale
+                ;; range only costs a drop the user cannot make:
                 ;; topic-move/move-topic! rejects a cycle on the server.
-                forbidden-range (e/server
-                                  (e/Offload #(tree-dnd/drag-range flat-rows drag-src)))]
+                forbidden-range (or (peek (e/as-vec
+                                            (e/server
+                                              (e/Offload #(tree-dnd/drag-range flat-rows drag-src)))))
+                                  tree-dnd/no-drag-range)]
             (case (e/snapshot (route-timing/mark-first-useful! :library :documents))
               (dom/div
                 (dom/props {:role "rowgroup"

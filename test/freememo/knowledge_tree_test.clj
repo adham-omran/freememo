@@ -127,6 +127,9 @@
    {:topics/id 5 :topics/parent_id 1 :topics/title "Second child"
     :topics/kind "basic" :topics/created_at 5 :has_children false}])
 
+;; The PDF root of search-hits, its page stub and the extract under it.
+(def ^:private search-hits-pdf (filterv #(#{10 11 12} (:topics/id %)) search-hits))
+
 (defn- forbidden-rows
   "The topic ids of the rows inside the drag range of drag-src."
   [rows drag-src]
@@ -165,6 +168,12 @@
       (testing "a match under a flattened page stub belongs to its PDF root"
         (is (= [10 12] (forbidden-rows rows 10))))
       (is (= [4 5] (tree-dnd/drag-range rows 12)))))
+  (testing "a PDF root's range holds the extracts its page stubs flatten to"
+    (let [rows (tree/build-tree-rows (into nested-roots search-hits-pdf) progress
+                 "" "all" "all" :document :asc {:mode :set :ids #{10}})]
+      (is (= [1 2 10 12] (ids rows)))
+      (is (= [10 12] (forbidden-rows rows 10)))
+      (is (= [12] (forbidden-rows rows 12)))))
   (testing "no drag and a dragged id that is not a row grey out nothing"
     (let [rows (tree/build-tree-rows nested-roots progress
                  "" "all" "all" :document :asc {:mode :set :ids #{}})]

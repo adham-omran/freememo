@@ -38,7 +38,9 @@
    [hyperfiddle.electric-dom3 :as dom]
    [freememo.tooltip :as tooltip]))
 
-(def ^:private no-drag-range [0 0])
+(def no-drag-range
+  "The empty range: no row is forbidden."
+  [0 0])
 
 (defn drag-range
   "The display orders [k, k+n) that a drag of `drag-src` makes invalid drop
@@ -64,7 +66,6 @@
   "True when display order `i` is in the half-open range [lo, hi)."
   [[lo hi] i]
   (and (<= lo i) (< i hi)))
-
 
 (e/defn DragDropRow! [my-id draggable? !drag-src drag-src forbidden? !drop-cmd]
   (e/client
