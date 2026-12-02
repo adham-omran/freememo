@@ -631,6 +631,19 @@ pre > code {
     margin-right: auto;
 }
 
+/* A field with no wide block stops at 40em itself, and its auto margins above
+   centre it. This catches Cloze text that Anki renders with no paragraph
+   around it, such as `{{c1::a}} b`: wrap-p wraps only Basic fields, and adding
+   a paragraph at push time would move every change-detection digest. A field
+   whose direct children include a Quill code frame, a `pre` or a table stays
+   card-wide, so that block keeps the full width; bare text beside it is then
+   not limited. A 40em block inside a 40em field is the same width, so the two
+   limits do not stack. */
+.fm-front:not(:has(> :is(.ql-code-block-container, pre, table))),
+.fm-back:not(:has(> :is(.ql-code-block-container, pre, table))) {
+    max-width: 40em;
+}
+
 /* A blockquote keeps its 40px browser indent on each side on a narrow card,
    so its margins grow from 40px instead of from 0, and the box still centres
    at 40em on a wide one. */
