@@ -13,7 +13,8 @@
             [clojure.test :refer [deftest is testing]]
             [next.jdbc :as jdbc]
             [freememo.db :as db]
-            [freememo.hierarchy-side-panel :as hsp]))
+            [freememo.hierarchy-side-panel :as hsp]
+            [freememo.tree-dnd :as tree-dnd]))
 
 (defn- db-up? []
   (try (jdbc/execute-one! db/ds ["SELECT 1"]) true (catch Exception _ false)))
@@ -73,20 +74,20 @@
                [[10 0] [11 1] [12 2] [13 3] [14 2] [15 1] [16 2]])
         empty-range? (fn [[lo hi]] (= lo hi))]
     (testing "a leaf is a range of one row"
-      (is (= [4 5] (hsp/drag-range rows 14))))
+      (is (= [4 5] (tree-dnd/drag-range rows 14))))
     (testing "a topic's run ends at the next row of equal or smaller depth"
-      (is (= [1 5] (hsp/drag-range rows 11)))
-      (is (= [2 4] (hsp/drag-range rows 12))))
+      (is (= [1 5] (tree-dnd/drag-range rows 11)))
+      (is (= [2 4] (tree-dnd/drag-range rows 12))))
     (testing "the root holds every row"
-      (is (= [0 7] (hsp/drag-range rows 10))))
+      (is (= [0 7] (tree-dnd/drag-range rows 10))))
     (testing "the last row"
-      (is (= [6 7] (hsp/drag-range rows 16)))
-      (is (= [5 7] (hsp/drag-range rows 15))))
+      (is (= [6 7] (tree-dnd/drag-range rows 16)))
+      (is (= [5 7] (tree-dnd/drag-range rows 15))))
     (testing "a dragged id that is not a row gives an empty range"
-      (is (empty-range? (hsp/drag-range rows 99))))
+      (is (empty-range? (tree-dnd/drag-range rows 99))))
     (testing "no drag gives an empty range"
-      (is (empty-range? (hsp/drag-range rows nil)))
-      (is (empty-range? (hsp/drag-range nil nil))))
+      (is (empty-range? (tree-dnd/drag-range rows nil)))
+      (is (empty-range? (tree-dnd/drag-range nil nil))))
     (testing "a row is forbidden only inside the range"
       (is (= [false true true true true false false]
-             (mapv #(hsp/in-range? (hsp/drag-range rows 11) %) (range 7)))))))
+             (mapv #(tree-dnd/in-range? (tree-dnd/drag-range rows 11) %) (range 7)))))))

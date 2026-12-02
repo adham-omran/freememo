@@ -325,7 +325,7 @@
 ;; ---------------------------------------------------------------------------
 
 (e/defn DocumentRow [user-id navigate! row-dto i row-height
-                     toggle-row! !drag-src drag-src forbidden !drop-cmd]
+                     toggle-row! !drag-src drag-src forbidden-range !drop-cmd]
   (e/client
     ;; The caller projects one bounded DTO on the server. Reading it here makes
     ;; one row payload cross instead of one reactive transfer per field.
@@ -384,10 +384,10 @@
           ;; display:contents → no box → not draggable). Page stubs are flattened
           ;; away under a root PDF, but a NESTED PDF's pages do render here — gate
           ;; them non-draggable so they can't be moved off their document.
-          ;; This tree still tests an id set; the Hierarchy Panel tests a row
-          ;; range (plans/hierarchy-needs-to-be-virtual-scroll-and-only-what.md).
+          ;; `i` is this row's display order, so the drag's [k, k+n) pair is
+          ;; all the row needs: no id set crosses (tree-dnd/drag-range).
           (tree-dnd/DragDropRow! id (not is-page) !drag-src drag-src
-            (contains? forbidden id) !drop-cmd)
+            (tree-dnd/in-range? forbidden-range i) !drop-cmd)
           (if has-children
             (dom/span
               (dom/props {:style {:width "28px" :padding "4px 6px" :margin "-4px -6px"
@@ -470,7 +470,7 @@
 
 (e/defn LibraryTableBody
   [request-key user-id navigate! row-height grid-cols
-   toggle-row! !scroll-node !drag-src drag-src forbidden !drop-cmd]
+   toggle-row! !scroll-node !drag-src drag-src !drop-cmd]
   (e/client
     ;; Row ids of the last window, server-side, for row-motion/arrivals!.
     ;; Outside the region, so a refresh that remounts it keeps them.
@@ -522,7 +522,20 @@
                   (or (:error items-result) (:error stats-result) "Unknown error"))))))
         (e/fn [tree phase error]
           (let [flat-rows (e/server (:rows tree))
-                row-count (e/server (count flat-rows))]
+                row-count (e/server (count flat-rows))
+                ;; The rows of the dragged topic and its shown descendants, as
+                ;; one [k, k+n) pair of display orders (tree-dnd/drag-range),
+                ;; found in the rows the server already holds. No subtree read
+                ;; runs and no id set crosses: a drag of a SuperMemo root once
+                ;; sent tens of thousands of ids. Each mode (browse, Expand all,
+                ;; search) shows a depth-first flatten, so the run holds.
+                ;; The nil test lives INSIDE the thunk: e/Offload latches the
+                ;; previous value while it recomputes, so the old range holds
+                ;; instead of every row blanking for the run. A stale range
+                ;; only costs a drop the user cannot make:
+                ;; topic-move/move-topic! rejects a cycle on the server.
+                forbidden-range (e/server
+                                  (e/Offload #(tree-dnd/drag-range flat-rows drag-src)))]
             (case (e/snapshot (route-timing/mark-first-useful! :library :documents))
               (dom/div
                 (dom/props {:role "rowgroup"
@@ -557,7 +570,7 @@
                                    (e/diff-by :id (tree-window flat-rows offset limit arrived)))]
                       (e/for [row-dto window]
                         (DocumentRow user-id navigate! row-dto (:pos row-dto) row-height
-                          toggle-row! !drag-src drag-src forbidden !drop-cmd)))))
+                          toggle-row! !drag-src drag-src forbidden-range !drop-cmd)))))
                 (when (zero? row-count)
                   (dom/div
                     (dom/props {:class "library-document-empty" :role "status"})
@@ -613,12 +626,10 @@
           row-height (if phone? 88 36)
           grid-cols (if phone? "1fr" "1fr 70px 80px 80px 110px")
           !scroll-node (atom nil)
-          ;; Drag-and-drop nesting state. forbidden = the dragged node's subtree
-          ;; ids, fetched once per drag start; rows in it are invalid targets.
+          ;; Drag-and-drop nesting state. LibraryTableBody finds the dragged
+          ;; row's range in its rows; rows in it are invalid targets.
           !drag-src (atom nil)
           drag-src (e/watch !drag-src)
-          !forbidden (atom #{})
-          forbidden (e/watch !forbidden)
           !drop-cmd (atom nil)
           drop-cmd (e/watch !drop-cmd)]
             ;; These server values update client atoms as sibling statements.
@@ -628,13 +639,6 @@
                              (held-counter/HeldCounter user-id :tree-mutations)))]
               (when (not= server-revision revision)
                 (case server-revision (reset! !revision server-revision))))
-            (let [next-forbidden
-                  (e/server
-                    (if drag-src
-                      (e/Offload #(set (db/get-subtree-ids drag-src)))
-                      #{}))]
-              (when (not= next-forbidden forbidden)
-                (case next-forbidden (reset! !forbidden next-forbidden))))
 
             ;; Commit a drop / promote-to-root via the standard mutation idiom.
             (let [[t _] (e/Token drop-cmd)]
@@ -711,7 +715,7 @@
                         (dom/text "Actions"))))))
 
               (LibraryTableBody request-key user-id navigate! row-height grid-cols
-                toggle-row! !scroll-node !drag-src drag-src forbidden !drop-cmd)))))
+                toggle-row! !scroll-node !drag-src drag-src !drop-cmd)))))
 
 
 ;; Legacy ContentsPage — no longer routed, kept for reference

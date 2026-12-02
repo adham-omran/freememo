@@ -20,10 +20,10 @@
                 writes it, dragend clears it
      drag-src   (e/watch !drag-src)
      forbidden? boolean: true when this row is an invalid target, because it is
-                the dragged node or one of its descendants. The caller computes
-                it from !drag-src on drag start. The Hierarchy Panel tests the
-                row's display order against a [k, k+n) range from the server;
-                the Library tree tests an id set (see
+                the dragged node or one of its descendants. Each tree's server
+                finds the dragged row's [k, k+n) range in its own flattened rows
+                (drag-range), and each row tests its display order against it
+                (in-range?). Only the pair crosses, never an id set (see
                 plans/hierarchy-needs-to-be-virtual-scroll-and-only-what.md)
      !drop-cmd  client atom the drop writes {:src :dst} into; the parent's
                 e/Token fires the server move and clears it
@@ -37,6 +37,34 @@
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
    [freememo.tooltip :as tooltip]))
+
+(def ^:private no-drag-range [0 0])
+
+(defn drag-range
+  "The display orders [k, k+n) that a drag of `drag-src` makes invalid drop
+   targets: its own row at k, and the n rows right after it that are deeper.
+   Both trees call it: the Hierarchy Panel and the Library tree. Each row is a
+   map with :depth and :topic, whose :topics/id is the topic id, in
+   depth-first display order.
+   In a depth-first flatten the shown descendants are one run of rows, and a
+   descendant that is not shown is never a drop target, so the pair replaces
+   the id set of the whole subtree.
+   Post: [0 0], an empty range, when `drag-src` is nil or is not a row."
+  [rows drag-src]
+  (let [k (when (some? drag-src)
+            (first (keep-indexed (fn [i row] (when (= drag-src (:topics/id (:topic row))) i))
+                     rows)))]
+    (if (nil? k)
+      no-drag-range
+      (let [depth (:depth (nth rows k))
+            n (count (take-while #(> (:depth %) depth) (subvec (vec rows) (inc k))))]
+        [k (+ k 1 n)]))))
+
+(defn in-range?
+  "True when display order `i` is in the half-open range [lo, hi)."
+  [[lo hi] i]
+  (and (<= lo i) (< i hi)))
+
 
 (e/defn DragDropRow! [my-id draggable? !drag-src drag-src forbidden? !drop-cmd]
   (e/client

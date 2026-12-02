@@ -1,7 +1,8 @@
 (ns freememo.knowledge-tree-test
   (:require
    [clojure.test :refer [deftest is testing]]
-   [freememo.knowledge-tree :as tree]))
+   [freememo.knowledge-tree :as tree]
+   [freememo.tree-dnd :as tree-dnd]))
 
 (def ^:private roots-and-child
   [{:topics/id 1 :topics/parent_id nil :topics/title "Alpha"
@@ -110,3 +111,62 @@
                  (tree/open-for-query "case")
                  (tree/open-for-query "cases")
                  (tree/search-collapsed-ids "cases"))))))
+
+;; A drag greys out the dragged row and its shown descendants. The server sends
+;; their [k, k+n) range of display orders, not the id set of the whole subtree
+;; (plans/hierarchy-needs-to-be-virtual-scroll-and-only-what.md, D3).
+(def ^:private nested-roots
+  [{:topics/id 1 :topics/parent_id nil :topics/title "Alpha"
+    :topics/kind "basic" :topics/created_at 1 :has_children true}
+   {:topics/id 2 :topics/parent_id nil :topics/title "Beta"
+    :topics/kind "basic" :topics/created_at 2 :has_children false}
+   {:topics/id 3 :topics/parent_id 1 :topics/title "Child"
+    :topics/kind "basic" :topics/created_at 3 :has_children true}
+   {:topics/id 4 :topics/parent_id 3 :topics/title "Grandchild"
+    :topics/kind "basic" :topics/created_at 4 :has_children false}
+   {:topics/id 5 :topics/parent_id 1 :topics/title "Second child"
+    :topics/kind "basic" :topics/created_at 5 :has_children false}])
+
+(defn- forbidden-rows
+  "The topic ids of the rows inside the drag range of drag-src."
+  [rows drag-src]
+  (let [r (tree-dnd/drag-range rows drag-src)]
+    (into [] (keep-indexed (fn [i row] (when (tree-dnd/in-range? r i)
+                                         (get-in row [:topic :topics/id]))))
+      rows)))
+
+(deftest a-library-drag-range-holds-the-row-and-its-shown-descendants
+  (let [browse (tree/build-tree-rows nested-roots progress
+                 "" "all" "all" :document :asc {:mode :set :ids #{1 3}})]
+    (is (= [1 3 4 5 2] (ids browse)))
+    (testing "a leaf is a range of one row"
+      (is (= [2 3] (tree-dnd/drag-range browse 4)))
+      (is (= [4] (forbidden-rows browse 4))))
+    (testing "a root with expanded children holds its shown subtree, not the next root"
+      (is (= [0 4] (tree-dnd/drag-range browse 1)))
+      (is (= [1 3 4 5] (forbidden-rows browse 1))))
+    (testing "the last row"
+      (is (= [4 5] (tree-dnd/drag-range browse 2))))
+    (testing "a collapsed topic is its own row only"
+      (let [collapsed (tree/build-tree-rows nested-roots progress
+                        "" "all" "all" :document :asc {:mode :set :ids #{1}})]
+        (is (= [1 3 5 2] (ids collapsed)))
+        (is (= [3] (forbidden-rows collapsed 3))))))
+  (testing "Expand all shows a depth-first flatten too"
+    (let [all (tree/build-tree-rows nested-roots progress
+                "" "all" "all" :document :asc {:mode :all :ids #{}})]
+      (is (= [1 3 4 5 2] (ids all)))
+      (is (= [3 4] (forbidden-rows all 3)))))
+  (testing "a row in search mode"
+    (let [rows (tree/build-tree-rows search-hits progress
+                 "cases" "all" "all" :document :asc {:mode :all :ids #{}})]
+      (is (= [1 3 4 10 12] (ids rows)))
+      (is (= [3 4] (forbidden-rows rows 3)))
+      (testing "a match under a flattened page stub belongs to its PDF root"
+        (is (= [10 12] (forbidden-rows rows 10))))
+      (is (= [4 5] (tree-dnd/drag-range rows 12)))))
+  (testing "no drag and a dragged id that is not a row grey out nothing"
+    (let [rows (tree/build-tree-rows nested-roots progress
+                 "" "all" "all" :document :asc {:mode :set :ids #{}})]
+      (is (= [] (forbidden-rows rows nil)))
+      (is (= [] (forbidden-rows rows 99))))))
