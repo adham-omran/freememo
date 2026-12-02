@@ -19,14 +19,18 @@
      !drag-src  client atom holding the dragged id (nil when idle); dragstart
                 writes it, dragend clears it
      drag-src   (e/watch !drag-src)
-     forbidden  set of ids that are invalid targets — the dragged node's subtree;
-                computed server-side from !drag-src on drag start (one round-trip)
+     forbidden? boolean: true when this row is an invalid target, because it is
+                the dragged node or one of its descendants. The caller computes
+                it from !drag-src on drag start. The Hierarchy Panel tests the
+                row's display order against a [k, k+n) range from the server;
+                the Library tree tests an id set (plans/hierarchy-needs-to-be-
+                virtual-scroll-and-only-what.md, D3 and D9)
      !drop-cmd  client atom the drop writes {:src :dst} into; the parent's
                 e/Token fires the server move and clears it
 
    Visual block: invalid targets never preventDefault on dragover, so the browser
    shows its native no-drop cursor; valid targets get [data-drop=valid] for a CSS
-   highlight. Until `forbidden` arrives (brief gap after dragstart) a descendant
+   highlight. Until `forbidden?` arrives (brief gap after dragstart) a descendant
    may look valid — move-topic! re-checks the cycle server-side and rejects, so
    the gap is a cosmetic best-effort, never a correctness hole."
   (:require
@@ -34,11 +38,11 @@
    [hyperfiddle.electric-dom3 :as dom]
    [freememo.tooltip :as tooltip]))
 
-(e/defn DragDropRow! [my-id draggable? !drag-src drag-src forbidden !drop-cmd]
+(e/defn DragDropRow! [my-id draggable? !drag-src drag-src forbidden? !drop-cmd]
   (e/client
     (let [active? (some? drag-src)
           source? (= drag-src my-id)
-          valid?  (and active? (not source?) (not (contains? forbidden my-id)))]
+          valid?  (and active? (not source?) (not forbidden?))]
       ;; Drop-TARGET side — stays on the cell (dom/node = the td). The cell text
       ;; is NOT draggable, so a click-drag over the title selects text as usual.
       (dom/props {:data-drop (when active? (if valid? "valid" "invalid"))})
@@ -62,7 +66,7 @@
       ;; The grip is a BUTTON with a click-move mode (WCAG 2.1.1 / 2.5.7 —
       ;; drag must have a keyboard and single-pointer alternative):
       ;;   idle          click arms the move (writes !drag-src, same signal
-      ;;                 drag uses, so `forbidden` and the [data-drop] target
+      ;;                 drag uses, so `forbidden?` and the [data-drop] target
       ;;                 affordances light up exactly as during a drag)
       ;;   armed, source click again (or Escape) cancels
       ;;   armed, valid  click completes the move via !drop-cmd
@@ -88,7 +92,7 @@
               (cond
                 (and draggable? (nil? @!drag-src)) (reset! !drag-src my-id)
                 (= @!drag-src my-id) (reset! !drag-src nil)
-                (and (not (contains? forbidden my-id)))
+                (not forbidden?)
                 (do (reset! !drop-cmd {:src @!drag-src :dst my-id})
                     (reset! !drag-src nil))))
             nil)
