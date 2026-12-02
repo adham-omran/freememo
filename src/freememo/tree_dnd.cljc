@@ -19,14 +19,18 @@
      !drag-src  client atom holding the dragged id (nil when idle); dragstart
                 writes it, dragend clears it
      drag-src   (e/watch !drag-src)
-     forbidden  set of ids that are invalid targets — the dragged node's subtree;
-                computed server-side from !drag-src on drag start (one round-trip)
+     forbidden? boolean: true when this row is an invalid target, because it is
+                the dragged node or one of its descendants. Each tree's server
+                finds the dragged row's [k, k+n) range in its own flattened rows
+                (drag-range), and each row tests its display order against it
+                (in-range?). Only the pair crosses, never an id set (see
+                plans/hierarchy-needs-to-be-virtual-scroll-and-only-what.md)
      !drop-cmd  client atom the drop writes {:src :dst} into; the parent's
                 e/Token fires the server move and clears it
 
    Visual block: invalid targets never preventDefault on dragover, so the browser
    shows its native no-drop cursor; valid targets get [data-drop=valid] for a CSS
-   highlight. Until `forbidden` arrives (brief gap after dragstart) a descendant
+   highlight. Until `forbidden?` arrives (brief gap after dragstart) a descendant
    may look valid — move-topic! re-checks the cycle server-side and rejects, so
    the gap is a cosmetic best-effort, never a correctness hole."
   (:require
@@ -34,11 +38,40 @@
    [hyperfiddle.electric-dom3 :as dom]
    [freememo.tooltip :as tooltip]))
 
-(e/defn DragDropRow! [my-id draggable? !drag-src drag-src forbidden !drop-cmd]
+(def no-drag-range
+  "The empty range: no row is forbidden."
+  [0 0])
+
+(defn drag-range
+  "The display orders [k, k+n) that a drag of `drag-src` makes invalid drop
+   targets: its own row at k, and the n rows right after it that are deeper.
+   Both trees call it: the Hierarchy Panel and the Library tree. Each row is a
+   map with :depth and :topic, whose :topics/id is the topic id, in
+   depth-first display order.
+   In a depth-first flatten the shown descendants are one run of rows, and a
+   descendant that is not shown is never a drop target, so the pair replaces
+   the id set of the whole subtree.
+   Post: [0 0], an empty range, when `drag-src` is nil or is not a row."
+  [rows drag-src]
+  (let [k (when (some? drag-src)
+            (first (keep-indexed (fn [i row] (when (= drag-src (:topics/id (:topic row))) i))
+                     rows)))]
+    (if (nil? k)
+      no-drag-range
+      (let [depth (:depth (nth rows k))
+            n (count (take-while #(> (:depth %) depth) (subvec (vec rows) (inc k))))]
+        [k (+ k 1 n)]))))
+
+(defn in-range?
+  "True when display order `i` is in the half-open range [lo, hi)."
+  [[lo hi] i]
+  (and (<= lo i) (< i hi)))
+
+(e/defn DragDropRow! [my-id draggable? !drag-src drag-src forbidden? !drop-cmd]
   (e/client
     (let [active? (some? drag-src)
           source? (= drag-src my-id)
-          valid?  (and active? (not source?) (not (contains? forbidden my-id)))]
+          valid?  (and active? (not source?) (not forbidden?))]
       ;; Drop-TARGET side — stays on the cell (dom/node = the td). The cell text
       ;; is NOT draggable, so a click-drag over the title selects text as usual.
       (dom/props {:data-drop (when active? (if valid? "valid" "invalid"))})
@@ -62,7 +95,7 @@
       ;; The grip is a BUTTON with a click-move mode (WCAG 2.1.1 / 2.5.7 —
       ;; drag must have a keyboard and single-pointer alternative):
       ;;   idle          click arms the move (writes !drag-src, same signal
-      ;;                 drag uses, so `forbidden` and the [data-drop] target
+      ;;                 drag uses, so `forbidden?` and the [data-drop] target
       ;;                 affordances light up exactly as during a drag)
       ;;   armed, source click again (or Escape) cancels
       ;;   armed, valid  click completes the move via !drop-cmd
@@ -88,7 +121,7 @@
               (cond
                 (and draggable? (nil? @!drag-src)) (reset! !drag-src my-id)
                 (= @!drag-src my-id) (reset! !drag-src nil)
-                (and (not (contains? forbidden my-id)))
+                (not forbidden?)
                 (do (reset! !drop-cmd {:src @!drag-src :dst my-id})
                     (reset! !drag-src nil))))
             nil)

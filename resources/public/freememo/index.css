@@ -1648,6 +1648,14 @@ input[type="checkbox"].switch[aria-busy="true"] { cursor: progress; opacity: 0.7
     font-weight: 600;
     flex-shrink: 0;
 }
+/* Badge colours by tone (hierarchy_side_panel.cljc, side-panel-badge). A
+   modifier class, not an inline background, so a row mounts one class prop. */
+.type-badge-tone-pdf { background: var(--color-badge-pdf); }
+.type-badge-tone-epub { background: var(--color-badge-epub); }
+.type-badge-tone-web { background: var(--color-badge-web); }
+.type-badge-tone-video { background: var(--color-badge-video); }
+.type-badge-tone-supermemo { background: var(--color-badge-supermemo); }
+.type-badge-tone-occlusion { background: var(--color-badge-occlusion); }
 
 /* ── Card-table filter chips ───────────────────────────────────── */
 .filter-group {
@@ -7278,6 +7286,56 @@ form[aria-busy="true"] {
     outline-offset: -2px;
     background: var(--color-info-bg);
 }
+
+/* Hierarchy Panel rows (hierarchy_side_panel.cljc, HierarchyRow). Every static
+   style lives here, not in an inline :style map: Electric applies each inline
+   property as its own reactive prop, and a scroll mounts rows all the time
+   (.claude/rules/virtual-scroll.md). The cell sets only --depth inline. The
+   26px base keeps the gutter of the absolutely placed .drag-grip above. */
+.hierarchy-row-cell {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-left: calc(26px + var(--depth, 0) * 14px);
+    padding-right: 8px;
+    cursor: pointer;
+    border-left: 3px solid transparent;
+    font-weight: 400;
+}
+/* The open topic's row. Its background and outline beat the row hover and the
+   drop highlight, as the inline style they replace did. */
+.tape-scroll table tr > td.hierarchy-row-cell.hierarchy-row-cell--current {
+    cursor: default;
+    background: var(--color-bg-card);
+    outline: 2px solid var(--color-primary);
+    outline-offset: -2px;
+    font-weight: 600;
+}
+.hierarchy-row-arrow {
+    width: 14px;
+    font-size: 10px;
+    flex-shrink: 0;
+    user-select: none;
+    text-align: center;
+    cursor: pointer;
+    color: var(--color-text-secondary);
+}
+.hierarchy-row-arrow-spacer { width: 14px; flex-shrink: 0; }
+.hierarchy-row-page {
+    font-size: 11px;
+    color: var(--color-text-secondary);
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+}
+.hierarchy-row-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+    color: var(--color-text-primary);
+}
+.hierarchy-row-cell--done .hierarchy-row-title { text-decoration: line-through; }
 
 /* ── Accessibility (WCAG 2.2 AA pass) ────────────────────────── */
 
