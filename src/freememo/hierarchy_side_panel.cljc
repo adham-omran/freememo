@@ -30,24 +30,23 @@
    #?(:clj [freememo.topic-move :as topic-move])
    #?(:clj [freememo.user-state :as us])))
 
-#?(:clj
-   (defn- slim-topic [t]
-     (dissoc t :topics/content :topics/content_text)))
-
-;; The `topics` columns the panel reads, and nothing else. The subtree is the
-;; whole root, so `t.*` read every topic's `content` and `content_text` only
-;; for slim-topic to drop them. On a 59,000-topic SuperMemo root, that read
-;; pushed the container past its 3 GiB limit, and the kernel killed the JVM
-;; on a topic open or an expand click (502s on 2026-10-31).
+;; The `topics` columns the panel reads, and nothing else. With `t.*`, the
+;; old whole-root read loaded every topic's `content` and `content_text`. On a
+;; 59,000-topic SuperMemo root, that read pushed the container past its 3 GiB
+;; limit, and the kernel killed the JVM on a topic open or an expand click
+;; (502s on 2026-10-31).
 (def panel-topic-columns
   [:id :parent_id :kind :title :page_number :status :dismissed :priority])
 
 (declare build-rows)
 
 (defn build-hierarchy-rows*
-  "Server pipeline — subtree query + group-by + depth-first flatten, all
-   sited here so the full topic list never crosses the wire; the client
-   reads row-count and the virtual-scroll window rows only.
+  "Server pipeline: the shown-set read, then group-by and a depth-first
+   flatten, all sited here so the topic list never crosses the wire; the
+   client reads row-count and the virtual-scroll window rows only.
+   The read returns only the topics the panel shows
+   (db/get-hierarchy-shown-topics), so its cost follows the rows, not the
+   size of the Source Document.
    `expanded-set` is the client's manually-expanded node ids (bounded).
    `_tree-rev` is the watched value of (us/get-atom user-id :tree-mutations);
    bumping it re-runs this query. Returns a row vec or nil when the topic
@@ -55,12 +54,11 @@
   [_tree-rev user-id page-topic-id expanded-set]
   #?(:clj
      (when (and user-id page-topic-id)
-       (when-let [root-id (db/get-root-topic-id page-topic-id)]
-         (when-let [scope-root (db/get-topic root-id)]
-           (let [items (db/get-subtree user-id root-id panel-topic-columns)
-                 children-map (group-by :topics/parent_id items)]
-             (build-rows (slim-topic scope-root) page-topic-id
-               children-map (set expanded-set) items)))))
+       (let [items (db/get-hierarchy-shown-topics user-id page-topic-id expanded-set
+                     panel-topic-columns)]
+         (when-let [scope-root (first (filter #(nil? (:topics/parent_id %)) items))]
+           (build-rows scope-root page-topic-id
+             (group-by :topics/parent_id items) (set expanded-set) items))))
      :cljs nil))
 
 ;; The scroll window, diffed by topic id on the server, so a row's content and
@@ -192,16 +190,24 @@
             (walk [node depth]
               (let [id   (:topics/id node)
                     kids (child-nodes node depth)
-                    has? (boolean (seq kids))
+                    expanded? (or (zero? depth)
+                                (contains? path-set id)
+                                (contains? expanded-set id))
+                    ;; The shown-set read gives each topic :has_children and
+                    ;; reads the children of open topics only. A topic that is
+                    ;; not open takes its arrow from :has_children. An open
+                    ;; topic counts its children, so the root's flattened page
+                    ;; children work. A row with no :has_children key (the
+                    ;; whole-root read) counts its children, as before.
+                    has? (if (and (not expanded?) (contains? node :has_children))
+                           (boolean (:has_children node))
+                           (boolean (seq kids)))
                     row  {:depth depth
                           :topic node
                           :has-children has?
                           :current? (= id current-id)
                           :expanded-display? (or (= id current-id)
-                                               (contains? expanded-set id))}
-                    expanded? (or (zero? depth)
-                                (contains? path-set id)
-                                (contains? expanded-set id))]
+                                               (contains? expanded-set id))}]
                 (if (and expanded? has?)
                   (cons row (mapcat #(walk % (inc depth)) kids))
                   [row])))]
