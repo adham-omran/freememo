@@ -115,6 +115,19 @@ EPUB or web Source Document never show: their extracts appear directly under
 the Source Document.
 _Avoid_: Sidebar, outline, tree view, side panel (alone)
 
+**Branch**:
+A topic together with every topic below it in its tree. A **Source
+Document**'s Branch is its whole tree.
+_Avoid_: Subtree (outside code), descendants (for the whole), children (for
+the whole)
+
+**Dismissed Topic**:
+A topic that Learn Sessions leave out while it stays in the Library, the
+**Hierarchy Panel** and search. Dismiss marks every topic in a **Branch**, and
+Undismiss clears every topic in a Branch. It is independent of Done: a topic
+can be both.
+_Avoid_: Done, suspended, hidden, archived, ignored
+
 ## Learn
 
 **Learn Session**:
