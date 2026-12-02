@@ -187,12 +187,30 @@
                           :clj (:query nav-map)))
        (list (symbol (name tab)))))))
 
-(e/defn NotFoundView []
+(e/defn NotFoundPage
+  "The Not Found Page (CONTEXT.md): an address that names no page. It reads no
+   server value, so it mounts at once, and it writes no title, because the
+   route that mounts it owns the title. It does not repeat the path: the
+   address bar shows it (plans/do-not-resolve-what-does-not-exist.md D6)."
+  [navigate!]
   (e/client
     (dom/div
-      (dom/props {:style {:display "flex" :align-items "center" :justify-content "center"
-                          :height "100%" :color "var(--color-text-secondary)" :font-size "15px"}})
-      (dom/text "Not found"))))
+      (dom/props {:class "not-found-page"
+                  :style {:display "flex" :flex-direction "column" :gap "12px"
+                          :align-items "center" :justify-content "center"
+                          :height "100%" :padding "0 16px" :text-align "center"
+                          :color "var(--color-text-secondary)" :font-size "15px"}})
+      (dom/h1
+        (dom/props {:style {:margin "0" :font-size "20px" :font-weight "600"
+                            :color "var(--color-text-primary)"}})
+        (dom/text "Page not found"))
+      (dom/p
+        (dom/props {:style {:margin "0"}})
+        (dom/text "Nothing is at this address."))
+      (dom/button
+        (dom/props {:class "btn btn-secondary"})
+        (dom/text "Open Home")
+        (dom/On "click" (fn [_] (navigate! :home)) nil)))))
 
 (e/defn EmptyViewerView
   "A bare /viewer. The rail's Continue opens the last document instead, so this
@@ -221,16 +239,23 @@
             (r/pop
               ;; /viewer/topic/<id>[/<page>] — page is the URL anchor for PDF
               ;; restore (nil for a bare URL → last-page fallback downstream).
-              (let [[topic-id page-seg walkthrough-seg] r/route
+              (let [[topic-seg page-seg walkthrough-seg] r/route
+                    ;; router5 gives a word as a symbol, which HoneySQL would
+                    ;; render as a column name. Only an integer reaches the
+                    ;; database (plans/do-not-resolve-what-does-not-exist.md D3).
+                    topic-id (nav/route-id topic-seg)
                     ;; /viewer/topic/<repo-id>/walkthrough/<id>: the repository
                     ;; node with its walkthrough open (§6.6.7 of
                     ;; plans/commit-range-walkthrough.md).
                     walkthrough-id (when (= "walkthrough" (str page-seg))
-                                     (some-> walkthrough-seg str parse-long))
-                    url-page (when-not walkthrough-id (some-> page-seg str parse-long))
-                    authorized? (e/server (some? (db/get-topic-for-user user-id topic-id)))]
+                                     (nav/route-id walkthrough-seg))
+                    url-page (when-not walkthrough-id (nav/route-id page-seg))
+                    ;; Missing, staged and another account's id all read nil, so
+                    ;; the page leaks nothing about which (D2).
+                    authorized? (when topic-id
+                                  (e/server (some? (db/get-topic-for-user user-id topic-id))))]
                 (if (not authorized?)
-                  (NotFoundView)
+                  (NotFoundPage navigate!)
                   (dom/div
                     (dom/props {:style {:height "100%" :display "flex" :flex-direction "column" :overflow "hidden"}})
                     (TopicPage user-id enc-key topic-id navigate! llm-enabled? nil url-page)))
@@ -254,10 +279,12 @@
 
             subset-review
             (r/pop
-              (let [[root-id] r/route
-                    authorized? (e/server (some? (db/get-topic-for-user user-id root-id)))]
+              (let [[root-seg] r/route
+                    root-id (nav/route-id root-seg)
+                    authorized? (when root-id
+                                  (e/server (some? (db/get-topic-for-user user-id root-id))))]
                 (if (not authorized?)
-                  (NotFoundView)
+                  (NotFoundPage navigate!)
                   (let [root-name (e/server (:topics/title (db/get-topic-for-user user-id root-id)))]
                     (SubsetReviewSession user-id enc-key root-id root-name
                       (fn [] (navigate! :library))
@@ -496,6 +523,12 @@
                         (CurriculumPage user-id navigate!)))
                     (when (= active-tab :viewer)
                       (ViewerContent user-id enc-key navigate! llm-enabled?))
+                    ;; An address that names no tab mounts the Not Found Page, not
+                    ;; nothing under an endless placeholder spinner. A `when-not`,
+                    ;; not a `case`: a `case` would remount its branch and unmount
+                    ;; the kept Learn page (plans/do-not-resolve-what-does-not-exist.md D1).
+                    (when-not (page-title-format/known-tab? active-tab)
+                      (NotFoundPage navigate!))
                     ;; One title owner per route: Main for plain tabs, the page for
                     ;; tabs whose routes name an item. A tab with no label reads
                     ;; Not found (plans/reactive-page-title.md §4).
