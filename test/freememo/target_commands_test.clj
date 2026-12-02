@@ -99,6 +99,9 @@
         (is (:ok? (run! owner :dismiss (target chapter))))
         (is (every? dismissed? [chapter section extract]))
         (is (not-any? dismissed? [root sibling])))
+      (testing "another user's Undismiss of a nested topic is refused and writes nothing"
+        (is (false? (:ok? (run! other :undismiss (target chapter)))))
+        (is (every? dismissed? [chapter section extract])))
       (testing "Undismiss inside the Branch clears only its own Branch"
         (is (:ok? (run! owner :undismiss (target section))))
         (is (not-any? dismissed? [section extract]))
