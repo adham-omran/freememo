@@ -131,27 +131,30 @@
                  (max 0 (- top (quot (- h row-height) 2)))))))))))
 
 (defn side-panel-badge
-  "Returns [text color] or nil to skip rendering. Page rows skip the badge
-   because the row already shows 'p.<n>' which is more informative."
+  "Returns [text class] or nil to skip rendering. The class is a modifier of
+   `.type-badge` that sets the badge colour in index.css, so a row mounts one
+   class prop instead of an inline background (.claude/rules/virtual-scroll.md).
+   Page rows skip the badge because the row already shows 'p.<n>' which is
+   more informative."
   [kind]
   (case kind
-    "pdf"        ["PDF"     "var(--color-badge-pdf)"]
-    "epub"       ["EPUB"    "var(--color-badge-epub)"]
-    ("web" "wikipedia") ["Web" "var(--color-badge-web)"]
-    "markdown"   ["MD"      "var(--color-badge-web)"]
-    "audio"      ["Audio"   "var(--color-badge-web)"]
-    "video"      ["Video"   "var(--color-badge-video)"]
-    "video-playlist" ["Playlist" "var(--color-badge-video)"]
-    "youtube"    ["YouTube" "var(--color-badge-video)"]
-    "supermemo"  ["SuperMemo" "var(--color-badge-supermemo)"]
-    "poem"       ["Poem"    "var(--color-badge-epub)"]
-    "repo"       ["Repo"    "var(--color-badge-occlusion)"]
-    "commit"     ["Commit"  "var(--color-badge-occlusion)"]
-    "dir"        ["Folder"  "var(--color-badge-occlusion)"]
-    "code"       ["Code"    "var(--color-badge-web)"]
-    "gdoc"       ["Google Doc" "var(--color-badge-occlusion)"]
-    "gdoc-snapshot" ["Snapshot" "var(--color-badge-web)"]
-    "basic"      ["E"       "var(--color-badge-epub)"]
+    "pdf"        ["PDF"     "type-badge-tone-pdf"]
+    "epub"       ["EPUB"    "type-badge-tone-epub"]
+    ("web" "wikipedia") ["Web" "type-badge-tone-web"]
+    "markdown"   ["MD"      "type-badge-tone-web"]
+    "audio"      ["Audio"   "type-badge-tone-web"]
+    "video"      ["Video"   "type-badge-tone-video"]
+    "video-playlist" ["Playlist" "type-badge-tone-video"]
+    "youtube"    ["YouTube" "type-badge-tone-video"]
+    "supermemo"  ["SuperMemo" "type-badge-tone-supermemo"]
+    "poem"       ["Poem"    "type-badge-tone-epub"]
+    "repo"       ["Repo"    "type-badge-tone-occlusion"]
+    "commit"     ["Commit"  "type-badge-tone-occlusion"]
+    "dir"        ["Folder"  "type-badge-tone-occlusion"]
+    "code"       ["Code"    "type-badge-tone-web"]
+    "gdoc"       ["Google Doc" "type-badge-tone-occlusion"]
+    "gdoc-snapshot" ["Snapshot" "type-badge-tone-web"]
+    "basic"      ["E"       "type-badge-tone-epub"]
     nil))
 
 (defn build-rows
@@ -375,6 +378,14 @@
 ;; form's nesting depth so `-M:dev` boots without a -Xss flag.
 ;; ---------------------------------------------------------------------------
 
+(defn hierarchy-cell-class
+  "The class of a Hierarchy Panel row's cell. The open topic's row and a Done
+   row are modifier classes, so the cell mounts one class prop."
+  [current? done?]
+  (cond-> "hierarchy-row-cell"
+    current? (str " hierarchy-row-cell--current")
+    done?    (str " hierarchy-row-cell--done")))
+
 (e/defn HierarchyRow
   "One topic row in the hierarchy tree. Extracted so the row's deep DOM subtree
    macroexpands in its own stack budget."
@@ -432,17 +443,12 @@
                     :style {:--order i}})
         (menu-surface/RowMenu target)
         (dom/td
-          (dom/props {:style {:display "flex" :align-items "center" :gap "6px"
-                              ;; Base 20 reserves the fixed left gutter for the
-                              ;; absolutely positioned .drag-grip (see tree_dnd).
-                              :padding-left (str (+ 26 (* depth 14)) "px")
-                              :padding-right "8px"
-                              :cursor (if current? "default" "pointer")
-                              :background (when current? "var(--color-bg-card)")
-                              :border-left "3px solid transparent"
-                              :outline (when current? "2px solid var(--color-primary)")
-                              :outline-offset (when current? "-2px")
-                              :font-weight (if current? "600" "400")}})
+          ;; Every static style is a class in index.css (.hierarchy-row-cell):
+          ;; each inline style property is its own reactive prop, and a scroll
+          ;; mounts rows all the time. Only the depth stays inline, as a
+          ;; variable the CSS turns into the indent.
+          (dom/props {:class (hierarchy-cell-class current? done?)
+                      :style {:--depth depth}})
           ;; DnD re-parenting on this cell (tr is display:contents → not
           ;; draggable). Page stubs are structural — not draggable.
           (tree-dnd/DragDropRow! id (not is-page)
@@ -453,10 +459,7 @@
 
           (if has-children
             (dom/span
-              (dom/props {:style {:width "14px" :font-size "10px" :flex-shrink "0"
-                                  :user-select "none" :text-align "center"
-                                  :cursor "pointer"
-                                  :color "var(--color-text-secondary)"}})
+              (dom/props {:class "hierarchy-row-arrow"})
               (when-not current?
                 (a11y/KeyActivate
                   {:role "button" :label (str (if expanded? "Collapse " "Expand ") title)}
@@ -464,29 +467,21 @@
               (dom/text (if expanded? "▼" "▶"))
               (dom/On "click" toggle-children! nil))
             (dom/span
-              (dom/props {:style {:width "14px" :flex-shrink "0"}})))
+              (dom/props {:class "hierarchy-row-arrow-spacer"})))
 
           (when (and is-page page-num)
             (dom/span
-              (dom/props {:style {:font-size "11px"
-                                  :color "var(--color-text-secondary)"
-                                  :flex-shrink "0" :font-variant-numeric "tabular-nums"}})
+              (dom/props {:class "hierarchy-row-page"})
               (dom/text "p." page-num)))
 
           (when badge
-            (let [[badge-text badge-color] badge]
+            (let [[badge-text badge-class] badge]
               (dom/span
-                (dom/props {:class "type-badge"
-                            :style {:background badge-color}})
+                (dom/props {:class (str "type-badge " badge-class)})
                 (dom/text badge-text))))
 
           (dom/span
-            (dom/props {:style {:overflow "hidden"
-                                :text-overflow "ellipsis"
-                                :white-space "nowrap"
-                                :flex "1" :min-width "0"
-                                :color "var(--color-text-primary)"
-                                :text-decoration (when done? "line-through")}})
+            (dom/props {:class "hierarchy-row-title"})
             (dom/text title)))))))
 
 (e/defn HierarchyTree
