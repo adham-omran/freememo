@@ -9,6 +9,78 @@ Format contract (see freememo.changelog):
   `### Technical` never leaves the repo — put developer-facing notes there.
 -->
 
+## v20261202-7910873f
+
+### For users
+
+- **Add new card puts your selection in the right field.** Select text and
+  press ⌘⇧A (Ctrl+Shift+A off macOS). In a Basic card, the selection goes into
+  the answer, and the cursor stays in the empty question. In a Cloze card, it
+  goes into the Cloze text. In an Overlapping card, each line becomes one list
+  item. Before, an Overlapping card lost the selection.
+  - **It works in a PDF too.** Text that you select on a PDF page goes into
+    the card as plain text. Before, the card opened empty, or with an older
+    selection.
+- **New: Add cloze card…** (⌘⇧X, Ctrl+Shift+X off macOS). Select a word and
+  press it. A Cloze card opens with the sentence that holds the word, and the
+  word is the first deletion. In a file's source view, the card holds the
+  lines instead. Press Cmd+Enter to add the card. From the document editor,
+  the sentence keeps its bold, italic, links and formulas. It is also in the
+  right-click menu of a document.
+- **Anki sync moved to ⌘⇧Y**, and Sync with Anki now to ⌘⇧⌥Y. ⌘⇧X is now
+  Add cloze card…. Help, Settings and the sync button show the new keys.
+- **The Hierarchy Panel is faster on a large library.** It reads only the
+  topics that you can see, not the whole tree. A drag in the panel or in the
+  Library tree no longer sends the id of every topic under the dragged one.
+  For a large SuperMemo import, that was about 59,000 ids.
+- **Better AI models at the same price.**
+  - **The Best level now uses GPT-6.2 Sol**, for cards, the assistant, quiz
+    grading and the knowledge graph. It costs the same as GPT-6.1 Sol and
+    scores higher. If you chose GPT-6.1 Sol, you now get GPT-6.2 Sol.
+  - **Audio transcription uses GPT Transcribe**, which costs 25% less than
+    Whisper.
+  - **Mistral OCR costs a little less a page.**
+- Bug fix: **GPT-6.1 Sol failed every call when reasoning was set to None.**
+  GPT-6.2 Sol now uses its own default reasoning in that case.
+
+### Known issues
+
+- **Nobody has measured card quality or Arabic accuracy on the new models yet.**
+  If cards or transcripts get worse, contact me.
+- **The Hierarchy Panel and the Library can show sibling topics in a different
+  order.** This is older than this release. A fix is planned.
+
+### Technical
+
+- **Models.** `card-models` adds `gpt-6.2-sol` with `:reasoning-mandatory?
+  true` and retires `gpt-6.1-sol` to it. Every Sol redirect points at 6.2,
+  because `effective-id` takes one hop. The default id, the Best presets and
+  the prod and dev pins use 6.2. Live checks on 2026-12-02: `reasoning_effort
+  "none"` returns HTTP 400 on 6.1 and 6.2, and a strict `json_schema` reply
+  and native web search work on 6.2.
+- **Transcription.** `transcribe.clj` sends `openai/gpt-transcribe`. The
+  video lane keeps `openai/whisper-1`, because it needs `verbose_json`
+  segments and `gpt-transcribe` returns `json` only. OpenAI shuts down
+  `whisper-1` on 2027-02-26, so the video lane needs another model first.
+- **OCR carrier.** The Mistral OCR plugin call sends
+  `google/gemini-3.5-flash-lite`, not `google/gemini-3-flash-preview`. The
+  app discards its reply. `ai-proxy/fixed-models` keeps the old slugs for
+  desktops on an older build.
+- **Cloze.** `freememo.cloze-context` holds the pure sentence and line cuts
+  and the HTML builders. `rich-text-editor/get-range-html!` reads a range in
+  the editor's stored form. `util/selection-root` is the one test that both
+  ends of a selection are in one root, for the code pane and the PDF.
+  `card-modals/seat-passage` places the passage once, at mount.
+- **Hierarchy.** `db/get-hierarchy-shown-topics` walks down from the root
+  through open topics only, in one recursive statement. A drag sends a
+  `[k, k+n)` row range (`tree-dnd/drag-range`), and `db/get-subtree-ids` is
+  gone. Panel cells take CSS classes, with only `--depth` inline.
+- **Activity reporter logs.** A failing `(user, type)` pair and a failing
+  timer pass log once and log their recovery, so a database outage leaves one
+  record, not one every 20 s. The CI apt step runs with
+  `DEBIAN_FRONTEND=noninteractive`.
+- **A push that changes only the glossary or an ADR deploys nothing.**
+
 ## v20261201-d66df2f
 
 ### For users
