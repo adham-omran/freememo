@@ -597,8 +597,11 @@
              :detail "The ⋯ button in that menu turns context on or off and sets how many pages it takes. Compare models… there runs the same content through two or more card models side by side, so you keep the set you prefer. Each model is a separate, billed generation."
              :commands #{:compare-card-gen}}
             {:label "Curate"
-             :detail "Add a card from a text selection ({add-new}) — the passage is marked in the editor — edit any card's question/answer or cloze, or delete the weak ones."
+             :detail "Add a card from a text selection ({add-new}). The passage becomes the answer, and you write the question. On a Cloze card it is the cloze text, and on an Overlapping card each paragraph is a list item. The passage is marked in the editor. Edit any card's question/answer or cloze, or delete the weak ones."
              :commands #{:add-new :add-card :edit-card :delete-card}}
+            {:label "Add a cloze card from a selection"
+             :detail "Select a word and press {add-cloze}, or choose Add cloze card… in the command palette. A Cloze card opens with the sentence that holds the word, and the word is the first deletion. In a file's source view it holds the lines instead. The cursor is at the end, so Cmd+Enter (Ctrl+Enter off macOS) adds the card. With nothing selected, an empty Cloze card opens. Your card kind does not change."
+             :commands #{:add-cloze}}
             {:label "Filter the card table"
              :detail "Type in Filter cards above the card table to show only the cards whose question or answer holds the text. The matches are marked. Pick a kind, or press Unsynced, to narrow the rows further. Esc clears the text. The filters clear when you open another page or document."
              :commands #{:filter-cards}}]}
@@ -720,8 +723,8 @@
              :detail "Select text in a document or a card field and right-click it to cut or copy it. To paste, press Ctrl+V or Cmd+V, or Shift+right-click for the browser's menu."
              :commands #{:cut-editor-selection :copy-editor-selection}}
             {:label "Add or generate cards"
-             :detail "Right-click in a document to add a new card. Text you selected goes into its front. With nothing selected, Generate cards… opens a small form to generate from the whole document with its own count, kind and context."
-             :commands #{:add-new-card-at-caret :generate-document-cards}}
+             :detail "Right-click in a document to add a new card. Text you selected goes into its front. Add cloze card… makes a Cloze card from the sentence that holds your selection, with its formatting kept. With nothing selected, Generate cards… opens a small form to generate from the whole document with its own count, kind and context."
+             :commands #{:add-new-card-at-caret :add-cloze-at-caret :generate-document-cards}}
             {:label "Insert in the editor"
              :detail "Right-click in a document or a card field to insert a formula, a table, an image, a code block or a divider at the cursor."
              :commands #{:insert-formula :insert-table :insert-image :insert-code-block :insert-divider}}

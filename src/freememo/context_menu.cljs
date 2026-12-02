@@ -378,11 +378,13 @@
    click.
    :clipboard-ok? is true in a secure context (https or localhost).
    :menu-copy-ok? is true when the async clipboard API exists.
-   :card-gen-available? is true while a card generation form is mounted."
+   :card-gen-available? is true while a card generation form is mounted.
+   :add-cloze-available? is true while the owner of :add-cloze is mounted."
   []
   {:clipboard-ok? (boolean (.-isSecureContext js/window))
    :menu-copy-ok? (some? (.-clipboard js/navigator))
-   :card-gen-available? (contains? @bus/!invokers :open-document-generate-form)})
+   :card-gen-available? (contains? @bus/!invokers :open-document-generate-form)
+   :add-cloze-available? (contains? @bus/!invokers :add-cloze)})
 
 (defn- with-browser-facts
   "`target` with the browser's facts under each subject. A fact a surface

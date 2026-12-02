@@ -681,7 +681,10 @@
                                (reset! !ed-state result)
                                (when !editor-atom (reset! !editor-atom ed))
                                (when (and autofocus? ed (.-isConnected container))
-                                 (.focus ed))))))))
+                                 (if (= :end autofocus?)
+                                   ;; setSelection focuses the editor too.
+                                   (.setSelection ed (max 0 (dec (.getLength ed))) 0)
+                                   (.focus ed)))))))))
                    0)]
        (fn []
          (reset! !active? false)
@@ -749,8 +752,10 @@
                              chords (editor-actions/cloze-chords) are bound on
                              this editor. Used by the card modals' cloze field
                              only.
-     :autofocus?    bool    OPTIONAL. When true, focus the editor once it is
+     :autofocus?    bool    OPTIONAL. When truthy, focus the editor once it is
                              constructed (cursor lands in the field on open).
+                             :end puts the cursor after the last character,
+                             any other truthy value where Quill puts it.
 
    Usage:
      (QuillField (or (:question card) \"\")
