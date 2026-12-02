@@ -73,6 +73,13 @@ adds or removes a pair logs that change."}
   (let [[before _] (swap-vals! failing-pairs disj pair)]
     (contains? before pair)))
 
+(defonce ^{:private true
+           :doc "True while the timer's passes fail, from the first failed pass to
+the next pass that completes. One latch for the whole process, beside
+`failing-pairs`. Only the pass whose own atomic update flips it logs that change."}
+  tick-pass-failing?
+  (atom false))
+
 (def tick-ms
   "How often each in-flight server-owned row is refreshed. See the interval
    ordering in this namespace's docstring — this value is meaningful only
@@ -249,24 +256,48 @@ adds or removes a pair logs that change."}
 
 (defonce ^:private scheduler (atom nil))
 
+(defn- run-pass!
+  "One scheduled pass: `tick-once!` behind a catch, so it never throws.
+
+   Pre : none. The scheduler and tests call it.
+   Post: returns the `tick-once!` result, or nil when the pass threw.
+   Invariant: a failing pass logs once until a pass completes. The first failed
+         pass logs `::tick-pass-failed` with its trace, and later ones log
+         nothing. The next pass that completes logs `::tick-pass-recovered` at
+         `:info`. A database outage, which makes `activity/live-rows-for-tick`
+         throw outside the per-row try, then leaves one record, not one every
+         `tick-ms`."
+  []
+  (if-some [result (try (tick-once!)
+                     (catch Throwable t
+                       (when-not (first (reset-vals! tick-pass-failing? true))
+                         (tel/error! {:id ::tick-pass-failed} t))
+                       nil))]
+    ;; Outside the try, so the recovery log can never turn a good pass into a
+    ;; failed one.
+    (do (when (first (reset-vals! tick-pass-failing? false))
+          (tel/log! {:level :info :id ::tick-pass-recovered}
+            "Activity reporter passes work again"))
+        result)
+    nil))
+
 (defn start!
   "Start the reporter. Idempotent — once per process.
 
    Pre : the `activities` table exists (callers run after `db/setup-schema`).
-   Post: `tick-once!` runs every `tick-ms` until `stop!`. Returns :started, or
+   Post: `run-pass!` runs every `tick-ms` until `stop!`. Returns :started, or
          :already-running when a scheduler is already installed.
    Invariant: a throwing pass never kills the schedule.
          `scheduleAtFixedRate` cancels all future runs if its task throws, which
          would stop reporting for the life of the process and mark every activity
-         interrupted 60s later — so the catch here is not defensive noise, it is
-         what keeps the timer alive."
+         interrupted 60s later — so the catch in `run-pass!` is not defensive
+         noise, it is what keeps the timer alive."
   []
   (if @scheduler
     :already-running
     (let [exec (Executors/newSingleThreadScheduledExecutor)]
       (.scheduleAtFixedRate ^ScheduledExecutorService exec
-        (fn [] (try (tick-once!)
-                 (catch Throwable t (tel/error! {:id ::tick-pass-failed} t))))
+        (fn [] (run-pass!))
         tick-ms tick-ms TimeUnit/MILLISECONDS)
       (reset! scheduler exec)
       (tel/log! {:level :info :id ::reporter-started :data {:tick-ms tick-ms}}

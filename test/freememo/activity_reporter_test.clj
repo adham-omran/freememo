@@ -24,15 +24,22 @@
             (ns-resolve 'freememo.activity-reporter 'failing-pairs))
     #{}))
 
+(defn- reset-tick-pass-failing! []
+  (reset! (var-get
+            (ns-resolve 'freememo.activity-reporter 'tick-pass-failing?))
+    false))
+
 (use-fixtures :each
   (fn [test-fn]
     (reset-local-activity-ownership!)
     (reset-failing-pairs!)
+    (reset-tick-pass-failing!)
     (try
       (test-fn)
       (finally
         (reset-local-activity-ownership!)
-        (reset-failing-pairs!)))))
+        (reset-failing-pairs!)
+        (reset-tick-pass-failing!)))))
 
 (deftest reporter-does-not-close-work-owned-by-another-process
   (let [terminations (atom [])]
@@ -236,3 +243,73 @@
     (is (= (repeat n 0) (map :value results)))
     (is (= 1 (count (signals-with ::reporter/open-type-failed
                       (mapcat :signals results)))))))
+
+;; ---------------------------------------------------------------------------
+;; A failing timer pass logs once until a pass works again (D6)
+
+(defn- pass-signals
+  "Runs `f` with `failing?` (an atom holding a boolean) deciding whether
+   `activity/live-rows-for-tick` throws. No user has state and no row is live,
+   so a good pass touches nothing. Returns `{:value :signals}`, signals trapped."
+  [failing? f]
+  (with-redefs [us/users-with-state (constantly #{})
+                registry/server-tier-types (constantly #{"video-process"})
+                activity/live-rows-for-tick
+                (fn [_types]
+                  (if @failing?
+                    (throw (ex-info "connection refused" {}))
+                    []))]
+    (tel/with-signals false true (f))))
+
+(def ^:private run-pass! #'reporter/run-pass!)
+
+(defn- pass-ids [signals]
+  (mapv :id (filter #(#{::reporter/tick-pass-failed ::reporter/tick-pass-recovered}
+                       (:id %))
+              signals)))
+
+(deftest a-failing-pass-logs-once-with-its-trace
+  (let [{:keys [signals]} (pass-signals (atom true) #(do (run-pass!) (run-pass!)))
+        failed (signals-with ::reporter/tick-pass-failed signals)]
+    (is (= 1 (count failed)))
+    (is (= :error (:level (first failed))))
+    (is (= "connection refused" (ex-message (:error (first failed)))))))
+
+(deftest a-good-pass-logs-a-recovery-only-after-a-failure
+  (let [failing? (atom true)
+        {:keys [value signals]}
+        (pass-signals failing?
+          #(vector (run-pass!)
+             (do (reset! failing? false) (run-pass!))
+             (run-pass!)))
+        recovered (signals-with ::reporter/tick-pass-recovered signals)]
+    (is (= [nil {:opened 0 :refreshed 0 :closed 0} {:opened 0 :refreshed 0 :closed 0}]
+          value))
+    (is (= 1 (count recovered)))
+    (is (= :info (:level (first recovered)))))
+  (testing "a good pass with no earlier failure logs nothing"
+    (let [{:keys [signals]} (pass-signals (atom false) #(run-pass!))]
+      (is (empty? (pass-ids signals))))))
+
+(deftest a-failing-pass-after-a-recovery-logs-again
+  (let [failing? (atom true)
+        {:keys [signals]}
+        (pass-signals failing?
+          #(do (run-pass!)
+               (reset! failing? false)
+               (run-pass!)
+               (reset! failing? true)
+               (run-pass!)
+               (run-pass!)))]
+    (is (= [::reporter/tick-pass-failed ::reporter/tick-pass-recovered
+            ::reporter/tick-pass-failed]
+          (pass-ids signals)))))
+
+(deftest start-and-stop-keep-their-contract
+  ;; The first pass runs `tick-ms` (20 s) after start, so none runs here.
+  (let [{:keys [value]}
+        (tel/with-signals false true
+          (try
+            [(reporter/start!) (reporter/start!) (reporter/stop!) (reporter/stop!)]
+            (finally (reporter/stop!))))]
+    (is (= [:started :already-running :stopped :stopped] value))))
