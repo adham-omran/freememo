@@ -98,6 +98,28 @@ adds or removes a pair logs that change."}
             (activity/report! user-id id state)
             :refreshed))))))
 
+(defn- open-type-rows!
+  "Open rows for the in-flight work of one type for `user-id`. Returns the count
+   opened. Throws whatever discovery or `activity/start!` throws."
+  [user-id type]
+  (count
+    (for [{:keys [work-key subject-id]} (registry/live-work type user-id)
+          :let [state (and work-key (registry/read-state type user-id work-key))]
+          ;; An owner key can outlive its work — card generation leaves
+          ;; its entry behind with nothing pending. The reader is the
+          ;; authority on "in flight"; the atom's keys are only where to
+          ;; look. A `:stale?` reading is work whose driver stopped
+          ;; proving it is alive — opening a row for it would revive a
+          ;; dead run as a live one.
+          :when (and (some? state) (not (:stale? state)))]
+      (if-let [runs (registry/retained-run-atom type user-id)]
+        (report-retained-run! user-id type work-key subject-id runs)
+        (let [activity-id
+              (activity/start! user-id type work-key
+                (merge {:phase "starting" :subject-id subject-id} state))]
+          (swap! locally-observed-activity-ids conj activity-id)
+          activity-id)))))
+
 (defn open-rows!
   "Open a row for every piece of server-owned work in flight for `user-id` that
    does not have one yet.
@@ -121,44 +143,29 @@ adds or removes a pair logs that change."}
          (user, type) pair logs `::open-type-failed` with its trace, and later
          failures log nothing. Any completion of the pair, even one that finds no
          live work, clears it and logs `::open-type-recovered`. A database outage
-         then leaves one record per pair, not one per nudge and pass. A success
-         removes the pair, so the latch holds at most users times types entries.
-         The latch changes only the log, never the count or the isolation."
+         then leaves one record per pair, not one per nudge and pass. The latch
+         holds at most users times types entries, and it changes only the log,
+         never the count or the isolation."
   [user-id]
   (reduce
     (fn [opened type]
-      (+ opened
-        (try
-          (let [n (count
-                    (for [{:keys [work-key subject-id]} (registry/live-work type user-id)
-                          :let [state (and work-key (registry/read-state type user-id work-key))]
-                          ;; An owner key can outlive its work — card generation leaves
-                          ;; its entry behind with nothing pending. The reader is the
-                          ;; authority on "in flight"; the atom's keys are only where to
-                          ;; look. A `:stale?` reading is work whose driver stopped
-                          ;; proving it is alive — opening a row for it would revive a
-                          ;; dead run as a live one.
-                          :when (and (some? state) (not (:stale? state)))]
-                      (if-let [runs (registry/retained-run-atom type user-id)]
-                        (report-retained-run! user-id type work-key subject-id runs)
-                        (let [activity-id
-                              (activity/start! user-id type work-key
-                                (merge {:phase "starting" :subject-id subject-id} state))]
-                          (swap! locally-observed-activity-ids conj activity-id)
-                          activity-id))))]
-            ;; Any completion of this block is a success, including a pass that
-            ;; finds no live work, so the latch clears when the work ends.
-            (when (latch-recovered! [user-id type])
-              (tel/log! {:level :info :id ::open-type-recovered
-                         :data {:user-id user-id :type type}}
-                "Activity rows open again for this user and type"))
-            n)
-          (catch Throwable t
-            (when (latch-failed! [user-id type])
-              (tel/error! {:id ::open-type-failed
+      (let [type-opened (try (open-type-rows! user-id type)
+                          (catch Throwable t
+                            (when (latch-failed! [user-id type])
+                              (tel/error! {:id ::open-type-failed
+                                           :data {:user-id user-id :type type}}
+                                t))
+                            nil))]
+        (if (nil? type-opened)
+          opened
+          ;; Any completion is a success, including a pass that finds no live
+          ;; work, so the latch clears when the work ends. Outside the try, so
+          ;; the recovery log can never turn a success into a failure.
+          (do (when (latch-recovered! [user-id type])
+                (tel/log! {:level :info :id ::open-type-recovered
                            :data {:user-id user-id :type type}}
-                t))
-            0))))
+                  "Activity rows open again for this user and type"))
+              (+ opened type-opened)))))
     0 (registry/server-tier-types)))
 
 (defn tick-once!
