@@ -10173,8 +10173,14 @@
       FROM topics t
       JOIN shown s ON t.id = s.id
       ORDER BY t.parent_id ASC NULLS FIRST, t.page_number ASC NULLS LAST, t.id ASC")
-     open-topic-id user-id open-topic-id user-id user-id user-id
-     (long-array (or expanded-ids [])) user-id]))
+     ;; In text order: up, root, path (start, step), shown (filter,
+     ;; expanded ids), has_children.
+     open-topic-id
+     user-id
+     open-topic-id user-id
+     user-id
+     user-id (long-array (or expanded-ids []))
+     user-id]))
 
 ;; ---------------------------------------------------------------------------
 ;; Media registry — per-user blobs (images today)
