@@ -23,8 +23,8 @@
                 the dragged node or one of its descendants. The caller computes
                 it from !drag-src on drag start. The Hierarchy Panel tests the
                 row's display order against a [k, k+n) range from the server;
-                the Library tree tests an id set (plans/hierarchy-needs-to-be-
-                virtual-scroll-and-only-what.md, D3 and D9)
+                the Library tree tests an id set (see
+                plans/hierarchy-needs-to-be-virtual-scroll-and-only-what.md)
      !drop-cmd  client atom the drop writes {:src :dst} into; the parent's
                 e/Token fires the server move and clears it
 
