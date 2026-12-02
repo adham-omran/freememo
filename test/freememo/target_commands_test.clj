@@ -35,6 +35,12 @@
   (:id (one "INSERT INTO topics (user_id, parent_id, title, kind)
              VALUES (?, NULL, ?, 'basic') RETURNING id" uid title)))
 
+(defn- new-child! [uid parent-id title]
+  (:id (one "INSERT INTO topics (user_id, parent_id, title, kind)
+             VALUES (?, ?, ?, 'basic') RETURNING id" uid parent-id title)))
+
+(defn- dismissed? [id] (:dismissed (one "SELECT dismissed FROM topics WHERE id = ?" id)))
+
 (defn- topic-row [id] (one "SELECT title, priority, staged_delete_id FROM topics WHERE id = ?" id))
 
 (defn- run! [uid type payload]
@@ -77,3 +83,24 @@
         (str type " refuses a topic the user does not own")))
     (is (nil? (:staged_delete_id (topic-row topic))) "nothing was staged")
     (is (false? (:ok? (run! other :add-pin {:topic-id topic :media-id 1 :placement "front"}))))))
+
+(deftest ^:db dismiss-acts-on-the-branch-of-a-nested-topic
+  ;; plans/add-ability-to-dismiss-a-subtree-in-library-view.md D1, D7, and
+  ;; docs/adr/0006-dismiss-marks-each-topic-in-the-branch.md.
+  (with-two-users [owner other root]
+    (let [chapter (new-child! owner root "Chapter")
+          section (new-child! owner chapter "Section")
+          extract (new-child! owner section "Extract")
+          sibling (new-child! owner root "Sibling")]
+      (testing "another user's Dismiss of a nested topic is refused and writes nothing"
+        (is (false? (:ok? (run! other :dismiss (target chapter)))))
+        (is (not-any? dismissed? [root chapter section extract sibling])))
+      (testing "the owner dismisses a nested topic: its Branch only"
+        (is (:ok? (run! owner :dismiss (target chapter))))
+        (is (every? dismissed? [chapter section extract]))
+        (is (not-any? dismissed? [root sibling])))
+      (testing "Undismiss inside the Branch clears only its own Branch"
+        (is (:ok? (run! owner :undismiss (target section))))
+        (is (not-any? dismissed? [section extract]))
+        (is (dismissed? chapter) "the parent keeps its own flag")
+        (is (not-any? dismissed? [root sibling]))))))
