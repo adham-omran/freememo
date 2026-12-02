@@ -736,7 +736,7 @@
              :detail "Right-click an audio clip to make it loop, or to stop it looping."
              :commands #{:loop-audio-clip :stop-audio-clip-loop}}
             {:label "Act on a topic"
-             :detail "Right-click a document in the Library, the Hierarchy panel, the Learn queue or the Search results. The ⋯ button on a Library row opens the same menu. Sync with Anki syncs only that topic and the topics under it."
+             :detail "Right-click a document in the Library, the Hierarchy panel, the Learn queue or the Search results. The ⋯ button on a Library row opens the same menu. Sync with Anki syncs only that topic and the topics under it. Dismiss takes the topic and its extracts out of Learn, and Undismiss brings them back."
              :commands #{:open-topic :open-topic-in-new-tab :rename-topic :move-topic-to-top-level
                          :set-topic-priority :mark-topic-done :generate-cards-for-topic
                          :sync-topic-with-anki :sync-topic-with-neoreader :open-document-options
