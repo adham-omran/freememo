@@ -108,8 +108,15 @@
 (def ^:private plugin-downstream-model
   "Cheapest verified downstream model for the file-parser plugin. Its completion
    is discarded — the OCR result is read from the file annotation — so it exists
-   only to satisfy the plugin's required chat model."
-  "google/gemini-3-flash-preview")
+   only to satisfy the plugin's required chat model.
+
+   Gemini 3.5 Flash-Lite replaced Gemini 3 Flash Preview on 2026-12-02. Google
+   lists 3.6 Flash as the preview's replacement, but the reply is thrown away,
+   so the cheaper model wins: $0.30 / $2.50 per million tokens against $0.50 /
+   $3.00. A live one-page call that day returned the same OCR annotation from
+   both. The total cost per page was $0.00207 against $0.00222, because
+   OpenRouter's $2 per 1,000 pages for Mistral OCR is most of the cost."
+  "google/gemini-3.5-flash-lite")
 
 (defn- openrouter-post!
   "POST a chat-completion to OpenRouter. Returns {:status :body}; never throws on
