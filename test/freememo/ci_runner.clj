@@ -8,10 +8,16 @@
   with no edit here.
 
   Seam 1 suites (`local-install*`, `local-postgres*`) start child JVMs and have
-  their own command in test/CLAUDE.md. `excluded-ns?` leaves them out."
+  their own command in test/CLAUDE.md. `excluded-ns?` leaves them out.
+
+  Before the first suite loads, `-main` swaps `freememo.db/ds` for a data
+  source with no pool, because HikariCP sleeps 1 s on each refused query and a
+  plain next.jdbc source fails at once with the same PgJDBC text."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.test :as t]))
+            [clojure.test :as t]
+            [freememo.db :as db]
+            [next.jdbc :as jdbc]))
 
 (def unavailable-re
   "Text that a refused or unreachable database leaves in a report. The job has
@@ -39,6 +45,16 @@
                  (str/replace "/" ".") (str/replace "_" "-") symbol))
        (remove excluded-ns?)
        sort))
+
+(defn install-unpooled-ds!
+  "Set the root of `freememo.db/ds` to an unpooled next.jdbc data source built
+  from `freememo.db/db-config`. next.jdbc reads the user from `:user`, and the
+  pool keys mean nothing without a pool. Returns the new data source."
+  []
+  (let [cfg (-> db/db-config
+                (assoc :user (:username db/db-config))
+                (dissoc :username :maximumPoolSize))]
+    (alter-var-root #'db/ds (constantly (jdbc/get-datasource cfg)))))
 
 (defn- ex-text [^Throwable e]
   (str/join "\n" (map #(str (class %) " " (ex-message %)) (take-while some? (iterate ex-cause e)))))
@@ -72,6 +88,7 @@
      :thrown @thrown}))
 
 (defn -main [& _]
+  (install-unpooled-ds!)
   (let [results (mapv run-suite (test-namespaces "test"))
         by (group-by :class results)]
     (doseq [{:keys [ns out thrown]} (:fail by)]
