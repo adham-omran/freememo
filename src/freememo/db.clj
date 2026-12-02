@@ -10101,6 +10101,87 @@
       ORDER BY t.parent_id ASC NULLS FIRST, t.page_number ASC NULLS LAST, t.id ASC")
       root-id user-id])))
 
+(defn get-hierarchy-shown-topics
+  "The topics the Hierarchy Panel shows for `open-topic-id`, and no others.
+
+   One statement. A walk up from the open topic finds the root and the path.
+   A walk down from the root reads a topic's children only when the topic is
+   open: the root, a topic on the path, a topic in `expanded-ids`, or a `page`
+   topic right under a pdf, epub, web or wikipedia root (the panel shows its
+   extracts in its place). So the cost follows the rows the panel can show,
+   not the size of the root (plans/hierarchy-needs-to-be-virtual-scroll-and-only-what.md).
+
+   Pre : columns are `topics` column keywords written in code. They reach the
+         SQL text, so they never come from a request. expanded-ids is a
+         collection of ids. It is one array parameter.
+   Post: each topic passes the filters of get-subtree: the user owns it or it
+         has no user, and it is not staged for delete. The root is the one row
+         whose parent_id is nil. Empty when the root fails those filters.
+         Each row carries :has_children, true when a child passes the same
+         filters, whether or not it was read.
+         The order is get-subtree's: parent_id, page_number, id.
+   Invariant: the walk down never leaves the root and never passes a topic
+         that fails the filters, so an expanded id under a collapsed parent,
+         in another root or of another user adds no row."
+  [user-id open-topic-id expanded-ids columns]
+  (jdbc/execute! ds
+    [(str "WITH RECURSIVE
+        up(id, parent_id) AS (
+          SELECT id, parent_id FROM topics WHERE id = ?
+          UNION
+          SELECT t.id, t.parent_id FROM topics t JOIN up ON t.id = up.parent_id
+        ),
+        root AS (
+          SELECT t.id, t.kind FROM topics t JOIN up ON up.id = t.id
+          WHERE up.parent_id IS NULL
+            AND (t.user_id = ? OR t.user_id IS NULL)
+            AND t.staged_delete_id IS NULL
+        ),
+        -- The path stops at a topic that fails the filters, as the old
+        -- pipeline's path did: it walked only the topics it had read.
+        path(id, parent_id) AS (
+          SELECT t.id, t.parent_id FROM topics t
+          WHERE t.id = ?
+            AND (t.user_id = ? OR t.user_id IS NULL)
+            AND t.staged_delete_id IS NULL
+          UNION
+          SELECT t.id, t.parent_id FROM topics t JOIN path p ON t.id = p.parent_id
+          WHERE (t.user_id = ? OR t.user_id IS NULL)
+            AND t.staged_delete_id IS NULL
+        ),
+        shown(id, parent_id, kind) AS (
+          SELECT t.id, t.parent_id, t.kind FROM topics t JOIN root r ON r.id = t.id
+          UNION
+          SELECT c.id, c.parent_id, c.kind FROM topics c
+          JOIN shown s ON c.parent_id = s.id
+          WHERE (c.user_id = ? OR c.user_id IS NULL)
+            AND c.staged_delete_id IS NULL
+            AND (s.parent_id IS NULL
+                 OR s.id IN (SELECT id FROM path)
+                 OR s.id = ANY(?)
+                 OR (s.kind = 'page'
+                     AND s.parent_id IN (SELECT id FROM root
+                                         WHERE kind IN ('pdf', 'epub', 'web', 'wikipedia'))))
+        )
+      SELECT " (str/join ", " (map #(str "t." (name %)) columns)) ",
+             EXISTS (
+               SELECT 1 FROM topics child
+               WHERE child.parent_id = t.id
+                 AND child.staged_delete_id IS NULL
+                 AND (child.user_id = ? OR child.user_id IS NULL)
+             ) AS has_children
+      FROM topics t
+      JOIN shown s ON t.id = s.id
+      ORDER BY t.parent_id ASC NULLS FIRST, t.page_number ASC NULLS LAST, t.id ASC")
+     ;; In text order: up, root, path (start, step), shown (filter,
+     ;; expanded ids), has_children.
+     open-topic-id
+     user-id
+     open-topic-id user-id
+     user-id
+     user-id (long-array (or expanded-ids []))
+     user-id]))
+
 ;; ---------------------------------------------------------------------------
 ;; Media registry — per-user blobs (images today)
 ;; ---------------------------------------------------------------------------
@@ -10755,12 +10836,6 @@
         SELECT id FROM subtree" root-id]
       {:builder-fn rs/as-unqualified-maps})))
 
-(defn get-subtree-ids
-  "Public: vector of topic-id and all its descendant ids. Used by the drag-and-
-   drop nesting UI to grey out invalid (cycle-forming) drop targets."
-  [topic-id]
-  (subtree-topic-ids ds topic-id))
-
 (defn get-flashcards-for-subtree
   "Flashcards for a topic and all its descendants (via parent_id). Same row
    shape as get-all-flashcards (coalesced page_number + card-group-selects) so
@@ -10768,7 +10843,7 @@
    The card table reads it for every non-root topic, so a PDF page lists the
    cards of the extracts made from it.
    The subtree is a recursive CTE inside this one statement, never an id list:
-   an IN over get-subtree-ids binds one parameter per topic, and a large folder
+   an IN over a subtree id list binds one parameter per topic, and a large folder
    topic would cross the 65,535-parameter bound.
    Pre:  topic-id is a topic id, or nil.
    Post: every card whose topic is topic-id or a descendant of it, newest
