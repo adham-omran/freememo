@@ -257,7 +257,9 @@ the next pass that completes. One latch for the whole process, beside
 (defonce ^:private scheduler (atom nil))
 
 (defn- run-pass!
-  "One scheduled pass: `tick-once!` behind a catch, so it never throws.
+  "One scheduled pass: `tick-once!` behind a catch, so a failing pass never
+   throws. Only a Telemere call that itself threw could escape, and Telemere
+   catches its handlers' errors.
 
    Pre : none. The scheduler and tests call it.
    Post: returns the `tick-once!` result, or nil when the pass threw.
@@ -268,18 +270,19 @@ the next pass that completes. One latch for the whole process, beside
          throw outside the per-row try, then leaves one record, not one every
          `tick-ms`."
   []
-  (if-some [result (try (tick-once!)
-                     (catch Throwable t
-                       (when-not (first (reset-vals! tick-pass-failing? true))
-                         (tel/error! {:id ::tick-pass-failed} t))
-                       nil))]
-    ;; Outside the try, so the recovery log can never turn a good pass into a
-    ;; failed one.
-    (do (when (first (reset-vals! tick-pass-failing? false))
-          (tel/log! {:level :info :id ::tick-pass-recovered}
-            "Activity reporter passes work again"))
-        result)
-    nil))
+  (let [result (try (tick-once!)
+                 (catch Throwable t
+                   (when-not (first (reset-vals! tick-pass-failing? true))
+                     (tel/error! {:id ::tick-pass-failed} t))
+                   ::failed))]
+    (if (= ::failed result)
+      nil
+      ;; Outside the try, so the recovery log can never turn a good pass into
+      ;; a failed one.
+      (do (when (first (reset-vals! tick-pass-failing? false))
+            (tel/log! {:level :info :id ::tick-pass-recovered}
+              "Activity reporter passes work again"))
+          result))))
 
 (defn start!
   "Start the reporter. Idempotent — once per process.
