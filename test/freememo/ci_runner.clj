@@ -60,7 +60,9 @@
                 (dissoc :username :maximumPoolSize))]
     (alter-var-root #'db/ds (constantly (jdbc/get-datasource cfg)))))
 
-(defn- ex-text [^Throwable e]
+(defn ex-text
+  "One line per throwable in the cause chain of `e`: its class and message."
+  [^Throwable e]
   (str/join "\n" (map #(str (class %) " " (ex-message %)) (take-while some? (iterate ex-cause e)))))
 
 (defn- failure-blocks
@@ -96,9 +98,9 @@
      :thrown @thrown :secs (secs-since t0)}))
 
 (defn slowest
-  "The `n` results with the most `:secs` (10 by default), slowest first."
-  ([results] (slowest results 10))
-  ([results n] (take n (sort-by :secs > results))))
+  "The 10 results with the most `:secs`, slowest first."
+  [results]
+  (take 10 (sort-by :secs > results)))
 
 (defn summary-line
   "The last line of a run: the four counts and the whole run's seconds."
@@ -109,8 +111,8 @@
             (Math/round (double secs)))))
 
 (defn -main [& _]
+  (install-unpooled-ds!)
   (let [t0 (System/nanoTime)
-        _ (install-unpooled-ds!)
         results (mapv run-suite (test-namespaces "test"))
         by (group-by :class results)]
     (doseq [{:keys [ns out thrown]} (:fail by)]
