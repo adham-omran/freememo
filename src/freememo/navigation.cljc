@@ -13,6 +13,17 @@
   (let [seg (first (remove empty? (str/split (str path) #"/")))]
     (if seg (keyword seg) :home)))
 
+(defn route-id
+  "The integer an item route's id segment names, or nil.
+   router5 decodes each segment as EDN, so `/viewer/topic/abc` gives the symbol
+   `abc`, `1.5` a double and a huge number a BigInt. Only an integer that fits
+   a long parses; a route asks the database about nothing else
+   (plans/do-not-resolve-what-does-not-exist.md D3).
+   Pre : seg is a decoded route segment of any type, or nil.
+   Post: a long, or nil."
+  [seg]
+  (some-> seg str parse-long))
+
 (defn current-tab
   "The tab the browser shows now, read from the URL when it is called. Main's
    navigate! uses it, so that navigate! does not close over `active-tab` and
