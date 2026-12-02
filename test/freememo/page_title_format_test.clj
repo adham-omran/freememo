@@ -39,6 +39,36 @@
     (is (empty? (remove fmt/tab-labels tabs))
       (str "tabs with no label: " (vec (remove fmt/tab-labels tabs))))))
 
+(deftest known-tab-is-true-for-a-labelled-tab-only
+  (doseq [tab [:home :viewer :library :learn :schedule :curriculum :quiz :comprehension
+               :search :knowledge :graph :import :help :settings :credits]]
+    (is (true? (fmt/known-tab? tab)) (pr-str tab)))
+  (doseq [other [:does-not-exist :privacy nil "home" 'home 42]]
+    (is (false? (fmt/known-tab? other)) (pr-str other))))
+
+(defn- main-branch-tabs
+  "The tabs `Main` mounts a page for: each `(when (= active-tab :kw)` branch
+   and each kept page's `shown? (= active-tab :kw)` test (Learn, Library)."
+  [source]
+  (set (map (comp keyword second)
+         (concat (re-seq #"\(when \(= active-tab :([a-z-]+)\)" source)
+                 (re-seq #"shown\? \(= active-tab :([a-z-]+)\)" source)))))
+
+(deftest every-label-has-a-main-branch
+  ;; A label with no branch mounts nothing in #main-content, and the
+  ;; "Loading placeholders" CSS spins there forever
+  ;; (plans/do-not-resolve-what-does-not-exist.md D4).
+  (let [tabs (main-branch-tabs (slurp (io/file "src/freememo/main.cljc")))
+        unmounted (remove tabs (keys fmt/tab-labels))]
+    (is (contains? tabs :learn) "the kept Learn page's shown? test is not counted")
+    (is (contains? tabs :library) "the kept Library page's shown? test is not counted")
+    (is (empty? unmounted) (str "labels with no Main branch: " (vec unmounted)))))
+
+(deftest main-mounts-the-not-found-page-for-an-unknown-tab
+  ;; One when-not beside the tab branches, never a case (D1).
+  (let [source (slurp (io/file "src/freememo/main.cljc"))]
+    (is (= 1 (count (re-seq #"\(when-not \(page-title-format/known-tab\? active-tab\)" source))))))
+
 (deftest a-walkthrough-is-titled-by-its-name-then-its-repository
   (is (= "Split hold (owner/grid) | FreeMemo"
         (fmt/page-title (fmt/walkthrough-name "Split hold" "owner/grid"))))

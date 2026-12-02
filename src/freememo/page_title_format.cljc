@@ -28,6 +28,14 @@
    :settings "Settings"
    :credits "Credits"})
 
+(defn known-tab?
+  "True when `tab` is a key of `tab-labels`, the tabs `Main` mounts a page for.
+   False for any other value, nil and a non-keyword included. `Main` mounts the
+   Not Found Page for a tab that is not known
+   (plans/do-not-resolve-what-does-not-exist.md D4)."
+  [tab]
+  (contains? tab-labels tab))
+
 (def self-titled-tabs
   "Tabs whose page writes its own title, because a route under them names an
    item. `Main` writes the tab label for every other tab, so exactly one writer

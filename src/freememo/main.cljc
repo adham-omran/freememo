@@ -194,6 +194,31 @@
                           :height "100%" :color "var(--color-text-secondary)" :font-size "15px"}})
       (dom/text "Not found"))))
 
+(e/defn NotFoundPage
+  "The Not Found Page (CONTEXT.md): an address that names no page. It reads no
+   server value, so it mounts at once, and it writes no title, because the
+   route that mounts it owns the title. It does not repeat the path: the
+   address bar shows it (plans/do-not-resolve-what-does-not-exist.md D6)."
+  [navigate!]
+  (e/client
+    (dom/div
+      (dom/props {:class "not-found-page"
+                  :style {:display "flex" :flex-direction "column" :gap "12px"
+                          :align-items "center" :justify-content "center"
+                          :height "100%" :padding "0 16px" :text-align "center"
+                          :color "var(--color-text-secondary)" :font-size "15px"}})
+      (dom/h1
+        (dom/props {:style {:margin "0" :font-size "20px" :font-weight "600"
+                            :color "var(--color-text-primary)"}})
+        (dom/text "Page not found"))
+      (dom/p
+        (dom/props {:style {:margin "0"}})
+        (dom/text "Nothing is at this address."))
+      (dom/button
+        (dom/props {:class "btn btn-secondary"})
+        (dom/text "Open Home")
+        (dom/On "click" (fn [_] (navigate! :home)) nil)))))
+
 (e/defn EmptyViewerView
   "A bare /viewer. The rail's Continue opens the last document instead, so this
    is reached only by URL, and it offers the way out (plans/nav-stage-rail.md N5)."
@@ -496,6 +521,12 @@
                         (CurriculumPage user-id navigate!)))
                     (when (= active-tab :viewer)
                       (ViewerContent user-id enc-key navigate! llm-enabled?))
+                    ;; An address that names no tab mounts the Not Found Page, not
+                    ;; nothing under an endless placeholder spinner. A `when-not`,
+                    ;; not a `case`: a `case` would remount its branch and unmount
+                    ;; the kept Learn page (plans/do-not-resolve-what-does-not-exist.md D1).
+                    (when-not (page-title-format/known-tab? active-tab)
+                      (NotFoundPage navigate!))
                     ;; One title owner per route: Main for plain tabs, the page for
                     ;; tabs whose routes name an item. A tab with no label reads
                     ;; Not found (plans/reactive-page-title.md §4).
