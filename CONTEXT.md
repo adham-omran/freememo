@@ -170,6 +170,19 @@ Passage: the sentence or sentences that hold the passage, with the passage as
 deletion `c1`.
 _Avoid_: Parent, element, surrounding text
 
+**FreeMemo Note Type**:
+An Anki note type that FreeMemo creates and owns: FreeMemo Basic, FreeMemo
+Cloze, FreeMemo Overlapping Cloze, FreeMemo IO and FreeMemo Score. A push
+restores its fields, card templates and styling, so an edit made in Anki does
+not last.
+_Avoid_: Model (outside code), card type, Anki template
+
+**Card Styling**:
+The one stylesheet that every FreeMemo Note Type shares. It decides how a card
+looks in Anki, and a push copies it into each FreeMemo Note Type that the push
+writes a card of.
+_Avoid_: Anki CSS, theme, template
+
 ## Service Commitments
 
 **Availability**:
