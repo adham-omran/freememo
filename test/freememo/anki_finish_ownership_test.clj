@@ -34,7 +34,9 @@
         !calls (atom [])
         step (fn [& _] (swap! !calls conj :write) {:success true :count 0})]
     (try
-      (with-redefs [recon/apply-pulls! step
+      ;; A made-up user: no nudge may reach the real Activity reporter.
+      (with-redefs [us/work-started! (constantly nil)
+                    recon/apply-pulls! step
                     recon/backfill-baselines! step
                     recon/set-conflicts! step
                     recon/finish-tombstones! step]
