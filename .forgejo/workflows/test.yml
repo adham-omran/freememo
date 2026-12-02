@@ -31,10 +31,13 @@ jobs:
       # from a job container would name a path on the daemon host. The named
       # volumes keep the Maven and git libraries between runs.
       # DB_PORT=1 refuses every database connection.
+      # DEBIAN_FRONTEND=noninteractive makes debconf use its Noninteractive
+      # frontend, which needs no tty, so apt prints no debconf lines.
       - name: Run the database-free suites
         run: |
           git archive HEAD | docker run --rm -i \
             -e DB_PORT=1 \
+            -e DEBIAN_FRONTEND=noninteractive \
             -v freememo-ci-m2:/root/.m2 \
             -v freememo-ci-gitlibs:/root/.gitlibs \
             clojure:temurin-25-tools-deps-1.12.6.1673-trixie \
