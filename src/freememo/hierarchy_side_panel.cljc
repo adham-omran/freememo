@@ -87,6 +87,30 @@
   [rows]
   (first (keep-indexed (fn [i row] (when (:current? row) i)) rows)))
 
+(def ^:private no-drag-range [0 0])
+
+(defn drag-range
+  "The display orders [k, k+n) that a drag of `drag-src` makes invalid drop
+   targets: its own row at k, and the n rows right after it that are deeper.
+   In a depth-first flatten the shown descendants are one run of rows, and a
+   descendant that is not shown is never a drop target, so the pair replaces
+   the id set of the whole subtree.
+   Post: [0 0], an empty range, when `drag-src` is nil or is not a row."
+  [rows drag-src]
+  (let [k (when (some? drag-src)
+            (first (keep-indexed (fn [i row] (when (= drag-src (:topics/id (:topic row))) i))
+                     rows)))]
+    (if (nil? k)
+      no-drag-range
+      (let [depth (:depth (nth rows k))
+            n (count (take-while #(> (:depth %) depth) (subvec (vec rows) (inc k))))]
+        [k (+ k 1 n)]))))
+
+(defn in-range?
+  "True when display order `i` is in the half-open range [lo, hi)."
+  [[lo hi] i]
+  (and (some? i) (<= lo i) (< i hi)))
+
 #?(:cljs
    (defn reveal-current!
      "Scroll `node` so that the open topic's row shows, once for each opened
@@ -349,11 +373,14 @@
   "One topic row in the hierarchy tree. Extracted so the row's deep DOM subtree
    macroexpands in its own stack budget."
   [i row navigate! !nav-target
-   !drag-src drag-src forbidden !drop-cmd
+   !drag-src drag-src drag-rng !drop-cmd
    !expanded-set !scroll-node]
   (e/client
     (let [{:keys [depth topic has-children current? expanded-display? fresh?]} row
           id (:topics/id topic)
+          ;; `i` is this row's display order, so the drag's [k, k+n) pair is
+          ;; all a row needs: no id set crosses (drag-range).
+          forbidden? (in-range? drag-rng i)
           title (or (:topics/title topic) "(empty)")
           kind (or (:topics/kind topic) "basic")
           is-page (= kind "page")
@@ -413,7 +440,7 @@
           ;; DnD re-parenting on this cell (tr is display:contents → not
           ;; draggable). Page stubs are structural — not draggable.
           (tree-dnd/DragDropRow! id (not is-page)
-            !drag-src drag-src forbidden !drop-cmd)
+            !drag-src drag-src forbidden? !drop-cmd)
           (when-not current?
             (a11y/KeyActivate {:label (str "Open " title)} open-topic!))
           (dom/On "click" open-topic! nil)
@@ -494,13 +521,17 @@
               ;; hierarchy tab has no root target by design).
              !drag-src (atom nil)
              drag-src (e/watch !drag-src)
+              ;; The rows of the dragged topic and its shown descendants, as one
+              ;; [k, k+n) pair of display orders (drag-range). It is found in the
+              ;; row vector the server holds, so no subtree read runs and no id
+              ;; set crosses: a drag of the root once sent about 59,000 ids.
               ;; The nil test lives INSIDE the thunk on purpose. e/Offload latches
-              ;; the previous value while it recomputes, so `forbidden` holds the
-              ;; old set (#{} before the first drag) instead of going empty and
-              ;; blanking every row for the length of the query. A stale set only
-              ;; costs a drop the user cannot make: db/reparent-topic! rejects a
-              ;; cycle on the server.
-             forbidden (e/server (e/Offload #(if drag-src (set (db/get-subtree-ids drag-src)) #{})))
+              ;; the previous value while it recomputes, so `drag-rng` holds the
+              ;; old range ([0 0] before the first drag) instead of going empty
+              ;; and blanking every row for the length of the run. A stale range
+              ;; only costs a drop the user cannot make: topic-move/move-topic!
+              ;; rejects a cycle on the server.
+             drag-rng (e/server (e/Offload #(drag-range rows drag-src)))
              !drop-cmd (atom nil)
              drop-cmd (e/watch !drop-cmd)]
 
@@ -542,7 +573,7 @@
                                         (panel-window rows offset limit arrived)))]
                  (e/for [row window]
                    (HierarchyRow (:pos row) row navigate! !nav-target
-                                 !drag-src drag-src forbidden !drop-cmd
+                                 !drag-src drag-src drag-rng !drop-cmd
                                  !expanded-set !scroll-node)))
                (when (zero? row-count)
                  (dom/tr
