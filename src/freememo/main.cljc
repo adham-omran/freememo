@@ -248,8 +248,8 @@
                     ;; node with its walkthrough open (§6.6.7 of
                     ;; plans/commit-range-walkthrough.md).
                     walkthrough-id (when (= "walkthrough" (str page-seg))
-                                     (some-> walkthrough-seg str parse-long))
-                    url-page (when-not walkthrough-id (some-> page-seg str parse-long))
+                                     (nav/route-id walkthrough-seg))
+                    url-page (when-not walkthrough-id (nav/route-id page-seg))
                     ;; Missing, staged and another account's id all read nil, so
                     ;; the page leaks nothing about which (D2).
                     authorized? (when topic-id
