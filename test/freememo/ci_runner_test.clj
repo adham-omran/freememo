@@ -1,7 +1,9 @@
 (ns freememo.ci-runner-test
   "The CI selection rule: behavior with the database refused."
   (:require [clojure.test :refer [deftest is testing]]
-            [freememo.ci-runner :as r]))
+            [freememo.ci-runner :as r]
+            [freememo.db :as db]
+            [next.jdbc :as jdbc]))
 
 (def refused-block
   "ERROR in (a-test) (PSQLException.java:1)\nexpected: x\n  actual: org.postgresql.util.PSQLException: Connection to localhost:1 refused.\n")
@@ -37,3 +39,43 @@
 
 (deftest finds-this-suite
   (is (some #{'freememo.ci-runner-test} (r/test-namespaces "test"))))
+
+(deftest a-refused-query-fails-at-once-under-the-unpooled-data-source
+  (let [before db/ds]
+    (try
+      ;; Port 1 is refused on any host, so the test does not depend on the
+      ;; DB_PORT that the JVM started with.
+      (with-redefs [db/db-config (assoc db/db-config :port 1)]
+        (r/install-unpooled-ds!))
+      (let [t0 (System/nanoTime)
+            thrown (try (jdbc/execute! db/ds ["SELECT 1"]) nil
+                        (catch Throwable e e))
+            ms (/ (- (System/nanoTime) t0) 1e6)
+            text (some-> thrown r/ex-text)]
+        (is (some? thrown) "port 1 refuses the query")
+        (is (< ms 500) (str "the refused query took " ms " ms"))
+        (is (re-find r/unavailable-re (str text)) text)
+        (is (= :skipped (r/classify (str "ERROR in (q) (q.clj:1)\n  actual: " text "\n") nil)))
+        (is (= :skipped (r/classify "" thrown))))
+      (finally (alter-var-root #'db/ds (constantly before))))
+    (is (identical? before db/ds) "later suites see the data source they saw before")))
+
+(deftest slowest-suites-are-the-largest-by-seconds-descending
+  (let [results (mapv (fn [i] {:ns (symbol (str "s" i)) :secs (double (mod (* 7 i) 13))}) (range 13))
+        top (r/slowest results)]
+    (is (= 10 (count top)))
+    (is (= (take 10 (sort > (map :secs results))) (map :secs top)))
+    (is (= 's11 (:ns (first top))) "7 * 11 mod 13 = 12, the largest")
+    (testing "fewer than 10 suites are all returned"
+      (is (= ['b 'a] (map :ns (r/slowest [{:ns 'a :secs 1.0} {:ns 'b :secs 2.0}])))))))
+
+(deftest summary-line-holds-the-counts-and-the-seconds
+  (let [results (concat (repeat 3 {:class :pass}) (repeat 2 {:class :skipped}) [{:class :fail}])]
+    (is (= "ci-runner: 6 suites, 3 passed, 2 cannot run here, 1 failed in 107 s"
+           (r/summary-line results 107.4)))))
+
+(deftest run-suite-records-its-seconds
+  (let [{:keys [secs class]} (r/run-suite 'freememo.ci-runner-test-fixture-absent)]
+    (is (= :fail class) "a missing namespace is red")
+    (is (number? secs))
+    (is (<= 0 secs 60))))
