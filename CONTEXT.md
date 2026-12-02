@@ -267,3 +267,10 @@ A one-time purchase on a FreeMemo account that lets its Local Installs sync
 with freememo.net and use AI through freememo.net, on every Release, with no
 end date.
 _Avoid_: Desktop license, subscription, versions 1 and 2
+
+**Computer Sign-in**:
+One sign-in of a Local Install to a FreeMemo account. It is signed in until the
+student signs it out on freememo.net, and after that it stays on the account as
+signed out. A computer that signs in again gets a new Computer Sign-in, so one
+computer can have one signed-in and several signed-out Computer Sign-ins.
+_Avoid_: Device, token, session, signed-in computer (for one row)
