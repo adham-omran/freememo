@@ -27,9 +27,10 @@
             (recur (conj forms form))))))))
 
 (defn- css-classes
-  "Every class name that a selector in index.css names."
+  "Every class name that index.css names outside a comment."
   []
-  (set (map second (re-seq #"\.([A-Za-z_][\w-]*)" (slurp css-path)))))
+  (let [css (str/replace (slurp css-path) #"(?s)/\*.*?\*/" "")]
+    (set (map second (re-seq #"\.([A-Za-z_][\w-]*)" css)))))
 
 (defn- defn-form [forms sym]
   (first (filter #(and (seq? %) (= 'e/defn (first %)) (= sym (second %))) forms)))
@@ -56,31 +57,51 @@
     (testing "the row still positions itself and indents by depth"
       (is (= #{:--order :--depth} (reduce into #{} (map keys styles)))))))
 
-(def ^:private kinds
-  ["pdf" "epub" "web" "wikipedia" "markdown" "audio" "video" "video-playlist"
-   "youtube" "supermemo" "poem" "repo" "commit" "dir" "code" "gdoc"
-   "gdoc-snapshot" "basic"])
+(def ^:private kind-tones
+  "Each kind's badge text and colour token, as the inline background gave them
+   before the colour became a class. A swapped tone fails here."
+  {"pdf" ["PDF" "pdf"] "epub" ["EPUB" "epub"] "web" ["Web" "web"]
+   "wikipedia" ["Web" "web"] "markdown" ["MD" "web"] "audio" ["Audio" "web"]
+   "video" ["Video" "video"] "video-playlist" ["Playlist" "video"]
+   "youtube" ["YouTube" "video"] "supermemo" ["SuperMemo" "supermemo"]
+   "poem" ["Poem" "epub"] "repo" ["Repo" "occlusion"]
+   "commit" ["Commit" "occlusion"] "dir" ["Folder" "occlusion"]
+   "code" ["Code" "web"] "gdoc" ["Google Doc" "occlusion"]
+   "gdoc-snapshot" ["Snapshot" "web"] "basic" ["E" "epub"]})
 
 (deftest each-kind-badge-is-a-class
-  (testing "each kind maps to a text and a modifier class, not a colour"
-    (doseq [kind kinds]
-      (let [[text class] (hsp/side-panel-badge kind)]
-        (is (and (string? text) (seq text)) kind)
-        (is (and (string? class) (str/starts-with? class "type-badge-"))
-            (str kind " -> " (pr-str class))))))
+  (testing "each kind maps to its text and its tone's modifier class, not a colour"
+    (doseq [[kind [text tone]] kind-tones]
+      (is (= [text (str "type-badge-tone-" tone)] (hsp/side-panel-badge kind)) kind)))
   (testing "a page row has no badge, because it shows p.<n>"
     (is (nil? (hsp/side-panel-badge "page"))))
   (testing "an unknown kind has no badge"
     (is (nil? (hsp/side-panel-badge "no-such-kind"))))
-  (testing "each badge class has a rule in index.css"
-    (let [css (css-classes)]
-      (doseq [class (distinct (map (comp second hsp/side-panel-badge) kinds))]
-        (is (contains? css class) class)))))
+  (testing "each tone class sets the same colour token as the old inline background"
+    (let [css (slurp css-path)]
+      (doseq [tone (distinct (map (comp second val) kind-tones))]
+        (is (re-find (re-pattern (str "\\.type-badge-tone-" tone
+                                      "\\s*\\{\\s*background:\\s*var\\(--color-badge-" tone "\\)"))
+                     css)
+            tone)))))
+
+(deftest the-cell-class-carries-the-open-and-done-states
+  (is (= "hierarchy-row-cell" (hsp/hierarchy-cell-class false false)))
+  (is (= "hierarchy-row-cell hierarchy-row-cell--current" (hsp/hierarchy-cell-class true false)))
+  (is (= "hierarchy-row-cell hierarchy-row-cell--done" (hsp/hierarchy-cell-class false true)))
+  (is (= "hierarchy-row-cell hierarchy-row-cell--current hierarchy-row-cell--done"
+         (hsp/hierarchy-cell-class true true))))
 
 (deftest each-row-class-has-a-rule-in-index-css
   ;; A class with no rule renders the row unstyled, with no error.
+  ;; The class tokens of the source's string literals, so a comment that
+  ;; names a class neither adds nor hides one.
   (let [css (css-classes)
-        classes (->> (re-seq #"hierarchy-row-[a-z-]*[a-z]" (slurp src-path))
+        classes (->> (read-source-forms src-path)
+                     (tree-seq coll? seq)
+                     (filter string?)
+                     (mapcat #(str/split % #"\s+"))
+                     (filter #(re-matches #"hierarchy-row-[a-z-]*[a-z]" %))
                      distinct)]
     (is (seq classes) "the row uses hierarchy-row classes")
     (doseq [class classes]
