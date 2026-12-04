@@ -43,8 +43,9 @@
     (declarations body)))
 
 (defn- border-colour
-  "The border colour a declaration map sets, from `border-color` or from the
-   colour inside a `border` shorthand. Nil when it sets none."
+  "The value that sets a declaration map's border colour: its `border-color`,
+   else its whole `border` shorthand (for example `1px solid var(--x)`), which
+   `uses-token?` searches. Nil when it sets neither."
   [decls]
   (or (get decls "border-color")
       (get decls "border")))
@@ -54,8 +55,12 @@
 
 (def ^:private quill-cell ".ql-bubble .ql-editor td")
 
-(defn- quill-cell-colours [css]
-  (keep border-colour (rules-for css quill-cell)))
+(defn- cell-colours
+  "The border colour values of every rule for `selector` in `css`."
+  [css selector]
+  (keep border-colour (rules-for css selector)))
+
+(defn- quill-cell-colours [css] (cell-colours css quill-cell))
 
 (defn- black-quill-cell-borders
   "Each rule that sets a `.ql-editor td` border (any prefix) to black."
@@ -81,8 +86,7 @@
 
 (def ^:private code-pane-cell ".code-pane-rendered :is(th, td)")
 
-(defn- code-pane-cell-colours [css]
-  (keep border-colour (rules-for css code-pane-cell)))
+(defn- code-pane-cell-colours [css] (cell-colours css code-pane-cell))
 
 (deftest code-pane-cells-use-the-strong-border-token
   (let [colours (code-pane-cell-colours (slurp (io/file css-path)))]
@@ -108,13 +112,13 @@
       (let [weak (str/replace css
                               #"(\.ql-bubble \.ql-editor td\s*\{[^}]*)--color-border-strong"
                               "$1--color-border")]
-        (is (not= (hash css) (hash weak)) "the replacement found the rule")
+        (is (not= css weak) "the replacement found the rule")
         (is (not-every? #(uses-token? % "--color-border-strong") (quill-cell-colours weak)))))
     (testing "the weak token fails the code pane check"
       (let [weak (str/replace css
                               #"(\.code-pane-rendered :is\(th, td\)\s*\{[^}]*)--color-border-strong"
                               "$1--color-border")]
-        (is (not= (hash css) (hash weak)) "the replacement found the rule")
+        (is (not= css weak) "the replacement found the rule")
         (is (some #(uses-token? % "--color-border") (code-pane-cell-colours weak)))
         (is (not-every? #(uses-token? % "--color-border-strong") (code-pane-cell-colours weak)))))
     (testing "reformatted whitespace still parses"
