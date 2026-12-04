@@ -105,3 +105,39 @@
       (is (str/includes? (slurp "resources/public/freememo/index.css")
             ".assistant-panel__rows { display: contents; }")
         "the wrapper must not change the transcript's flex layout"))))
+
+(defn- form-contains? [form pred]
+  (boolean (some pred (tree-seq coll? seq form))))
+
+(defn- call-of? [head]
+  #(and (seq? %) (= head (first %))))
+
+(deftest attachment-strip-sits-outside-the-text-fields-amb
+  (let [forms (read-source-forms "src/freememo/assistant_composer.cljc")
+        composer (first (filter #(and (seq? %) (= 'AssistantComposer (second %))) forms))
+        ambs (filter (call-of? 'e/amb) (tree-seq coll? seq composer))]
+    (is (some? composer))
+    (is (= 1 (count ambs)) "the text field's e/amb is the composer's only one")
+    (testing "the strip mounts in the composer, beside the chips"
+      (is (form-contains? composer (call-of? 'attachments/AttachmentStrip))))
+    (testing "conditional DOM inside the amb nulls the text field's props"
+      (is (not (form-contains? (first ambs) (call-of? 'attachments/AttachmentStrip)))))
+    (testing "the attach button sits beside Send, always mounted, and is not the footer's value"
+      (let [footer (->> (tree-seq coll? seq (first ambs))
+                     (filter #(and (seq? %) (= 'dom/div (first %))
+                                (form-contains? % (call-of? 'attachments/AttachButton))))
+                     last)]
+        (is (some? footer))
+        (is ((call-of? 'forms/Button!) (last footer)))))))
+
+(deftest side-question-panel-has-no-attach-control
+  (let [source (slurp "src/freememo/assistant_side_question.cljc")]
+    (is (not (str/includes? source "assistant-attachments")))
+    (is (not (re-find #"(?i)attach" source)))))
+
+(deftest transcript-images-come-with-the-row
+  (let [entry (slurp "src/freememo/assistant_transcript_entry.cljc")]
+    (is (str/includes? entry
+          "(attachments/MessageImages (:assistant_messages/image_media_ids message))"))
+    (is (not (str/includes? entry "e/server"))
+      "no nested server read per row")))
