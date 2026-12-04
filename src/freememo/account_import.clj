@@ -704,13 +704,18 @@
 (def jsonb-html-columns
   "JSONB columns whose payload holds HTML with media URLs (§5.4.7).
    `io_fields` is a map of six HTML fields; `overlapping` holds `:items` of HTML
-   and a materialized `:fields` map."
+   and a materialized `:fields` map. `request_snapshot` is a run's whole
+   provider request, whose `image_url` parts name each Attached Image by its
+   `/api/media/<id>` URL, so a retry of an imported run sends the imported
+   image (plans/assistant-enable-attaching-images.md D4). Sync rewrites the
+   same columns when it merges a duplicate media row."
   ;; `poem_packages.notes` holds HTML and is deliberately absent (poem-reader-spec
   ;; row 2.3.4). Poem notes are quoted from Shamela pages and carry no
   ;; `/api/media/` URL — the package format forbids one (format doc V7) and the
   ;; importer rejects a package that breaks it, so there is no URL here to rewrite.
   {:flashcards [:io_fields :overlapping]
-   :card_versions [:io_fields :overlapping]})
+   :card_versions [:io_fields :overlapping]
+   :assistant_runs [:request_snapshot]})
 
 (defn- topic-depth
   "Depth of `id` in the ARCHIVE's tree, by walking `parent-of`.
