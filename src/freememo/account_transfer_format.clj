@@ -81,7 +81,7 @@
 ;; ── Entity tables ──────────────────────────────────────────────────
 
 (def entity-tables
-  "§5.2.1 — the 52 exported tables, in the order an import must insert them.
+  "§5.2.1 — the 53 exported tables, in the order an import must insert them.
 
    Invariant: the order is forced by foreign keys. A table may not appear
    before every table it references. Three constraints are easy to lose:
@@ -130,6 +130,9 @@
    :assistant_runs
    :assistant_checkpoints
    :assistant_evidence
+   ;; After both `assistant_messages` and `media`: an Attached Image row names
+   ;; one of each (plans/assistant-enable-attaching-images.md D1).
+   :assistant_message_images
    :kg_entities
    :kg_predicates
    :kg_facts
@@ -250,7 +253,8 @@
    :curriculum_grade_revisions 1 :curriculum_unlock_overrides 2
    :walkthroughs 2 :walkthrough_concepts 2 :walkthrough_hunks 2
    :assistant_chats 2 :assistant_messages 2 :assistant_runs 2
-   :assistant_checkpoints 2 :assistant_evidence 1 :kg_entities 2
+   :assistant_checkpoints 2 :assistant_evidence 1 :assistant_message_images 2
+   :kg_entities 2
    :kg_predicates 4 :kg_facts 2 :kg_page_extractions 2 :kg_questions 2
    :kg_question_facts 2 :kg_reviews 1 :question_maps 2 :question_roots 2
    :question_pins 2 :question_pin_tombstones 1 :known_marks 2
@@ -511,6 +515,12 @@
    :assistant_evidence {:where (str "t.run_id IN (SELECT r.id FROM assistant_runs r"
                                  " WHERE r.chat_id IN (" owned-chats "))")
                         :params 2 :order "t.id"}
+
+   ;; Reached through the owned chats' messages. The media row it names is
+   ;; exported by the `media` scope, which takes every media row of the user.
+   :assistant_message_images {:where (str "t.message_id IN (SELECT m.id FROM assistant_messages m"
+                                       " WHERE m.chat_id IN (" owned-chats "))")
+                              :params 2 :order "t.message_id, t.ord, t.id"}
 
    :kg_entities {:where "t.user_id = ?" :params 1 :order "t.id"}
 

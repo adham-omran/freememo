@@ -132,7 +132,8 @@
         (is (= (annotations/user-message
                  [{:quote "steady ⊑ cont" :note "What is steady?"}] "")
               (nth @started 6)))
-        (is (= :annotated (last @started))))
+        (is (= :annotated (nth @started 9)))
+        (is (= [] (last @started)) "no Attached Images"))
       (testing "/compact with annotations is a message, not the command"
         (is (= :answer (:command (assistant/submit-chat-input!
                                    7 77 77 128 "general" false "/compact" [] "c2"

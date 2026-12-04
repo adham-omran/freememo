@@ -17,6 +17,7 @@
    [freememo.assistant-context-usage :as context-usage]
    [freememo.assistant-evidence :as evidence]
    [freememo.assistant-history :as history]
+   [freememo.assistant-images :as images]
    [freememo.assistant-evidence-excerpt :as evidence-excerpt]
    [freememo.assistant-modes :as modes]
    [freememo.assistant-slash :as slash]
@@ -1499,11 +1500,12 @@
 (defn- create-answer-run!
   "Create the durable run of `answer` from `rendered`.
    Post: {:ok true :run-uuid} with :assistant-mutations bumped, or {:error}."
-  [{:keys [user-id chat-id user-text client-id retry-of-run-uuid]} chat model-id rendered]
+  [{:keys [user-id chat-id user-text client-id retry-of-run-uuid image-ids]} chat model-id rendered]
   (let [run-uuid (str (random-uuid))
         created (db/create-assistant-answer-run!
                   chat-id user-text client-id
                   {:run-uuid run-uuid
+                   :image-media-ids (images/normalize image-ids)
                    :retry-of-run-uuid retry-of-run-uuid
                    :provider-session-id (:assistant_chats/provider_session_id chat)
                    :requested-model model-id
@@ -1514,6 +1516,9 @@
     (cond
       (:chat-missing? created)
       {:error "Chat not found."}
+
+      (:images-refused? created)
+      {:error images/unavailable-error}
 
       (not (:created created))
       {:error "This chat already has an active operation."
@@ -1527,7 +1532,7 @@
   "The parts of `answer` a rebuilt request needs, carried by its run worker."
   [answer]
   (select-keys answer [:user-id :chat-id :page-topic-id :user-text :ref-topic-ids
-                       :turn :overflow-retried?]))
+                       :turn :overflow-retried? :image-ids]))
 
 (defn- sendable-sizes
   "{:id :chars} for each of `rows` a request carries after `after-id`."
@@ -1708,21 +1713,24 @@
   "Create and start one streamed answer in an owned chat.
 
    Pre:  `answer` is {:user-id :chat-id :page-topic-id :user-text
-         :ref-topic-ids :client-id :turn :retry-of-run-uuid}, plus
+         :ref-topic-ids :client-id :turn :retry-of-run-uuid :image-ids}, plus
          :exact-request, :exact-evidence and :exact-model-id for a replay.
-         `turn` is one of `turn-kinds`.
+         `turn` is one of `turn-kinds`. :image-ids is the ordered media ids
+         of the turn's Attached Images, checked by the caller
+         (`images/refusal`). The run's creation stores them with the user
+         message. A blank text is a valid turn when it has an image (D15).
    Post: {:ok true :run-uuid} after durable creation and worker submission,
          {:ok true :preparing? true} when the request must be compacted first,
          or {:error}. The call does not wait for the provider.
    Invariant: the database rejects a second active operation in the chat, and
    a preparing chat refuses one before it reaches the database."
-  [{:keys [user-id chat-id user-text exact-request exact-evidence exact-model-id]
+  [{:keys [user-id chat-id user-text exact-request exact-evidence exact-model-id image-ids]
     :as answer}]
   (let [chat (db/get-assistant-chat user-id chat-id)
         api-key (settings/get-openrouter-api-key user-id)]
     (cond
       (nil? chat) {:error "Chat not found."}
-      (str/blank? user-text) {:error "Message is empty."}
+      (and (str/blank? user-text) (empty? image-ids)) {:error "Message is empty."}
       (str/blank? api-key) {:error "OpenRouter API key not configured."}
       (preparing? chat-id) {:error "This chat already has an active operation."}
       :else
@@ -1765,19 +1773,27 @@
    (start-answer-run! user-id chat-id page-topic-id user-text ref-topic-ids
      client-id nil))
   ([user-id chat-id page-topic-id user-text ref-topic-ids client-id turn]
+   (start-answer-run! user-id chat-id page-topic-id user-text ref-topic-ids
+     client-id turn []))
+  ([user-id chat-id page-topic-id user-text ref-topic-ids client-id turn image-ids]
    (start-answer! {:user-id user-id :chat-id chat-id :page-topic-id page-topic-id
                    :user-text user-text :ref-topic-ids ref-topic-ids
-                   :client-id client-id :turn turn}))
+                   :client-id client-id :turn turn :image-ids image-ids}))
   ([user-id chat-id page-topic-id user-text ref-topic-ids client-id
     retry-of-run-uuid exact-request exact-evidence exact-model-id]
+   (start-answer-run! user-id chat-id page-topic-id user-text ref-topic-ids client-id
+     retry-of-run-uuid exact-request exact-evidence exact-model-id []))
+  ([user-id chat-id page-topic-id user-text ref-topic-ids client-id
+    retry-of-run-uuid exact-request exact-evidence exact-model-id image-ids]
    (start-answer! {:user-id user-id :chat-id chat-id :page-topic-id page-topic-id
                    :user-text user-text :ref-topic-ids ref-topic-ids
                    :client-id client-id :retry-of-run-uuid retry-of-run-uuid
                    :exact-request exact-request :exact-evidence exact-evidence
-                   :exact-model-id exact-model-id})))
+                   :exact-model-id exact-model-id :image-ids image-ids})))
 
 (defn- start-answer-run-in-new-chat!
-  "Create a chat titled from `user-text` and start its first answer.
+  "Create a chat titled from `user-text` and start its first answer. A first
+   message with images and no text titles the chat \"Image\" (D15).
 
    Pre: no chat is selected. Post: on success the chat holds the first turn, is
    marked opened, and its id is :chat-id. On an error result or a throw, the
@@ -1785,17 +1801,20 @@
    first send leaves no empty chat behind.
    Owner: this function created the row, so it removes it. Callers do not."
   [user-id root-topic-id page-topic-id mode-id web-search? user-text ref-topic-ids
-   client-id turn]
-  (if (str/blank? user-text)
+   client-id turn image-ids]
+  (if (and (str/blank? user-text) (empty? image-ids))
     {:error "Message is empty." :chat-id nil}
     (let [chat-id (start-chat! user-id root-topic-id mode-id web-search?
-                    (case turn
-                      :question-pins "Pinned questions"
-                      :pin-question "Pinned passage"
-                      (title-from user-text)))
+                    (cond
+                      (= :question-pins turn) "Pinned questions"
+                      (= :pin-question turn) "Pinned passage"
+                      (str/blank? user-text) images/image-only-title
+                      :else (title-from user-text)))
           result (try
-                   (start-answer-run! user-id chat-id page-topic-id user-text
-                     ref-topic-ids client-id turn)
+                   (start-answer! {:user-id user-id :chat-id chat-id
+                                   :page-topic-id page-topic-id :user-text user-text
+                                   :ref-topic-ids ref-topic-ids :client-id client-id
+                                   :turn turn :image-ids image-ids})
                    (catch Throwable t
                      (db/delete-empty-assistant-chat! user-id chat-id)
                      (throw t)))]
@@ -1828,60 +1847,74 @@
          (§4.3.5). On an error, :chat-id is the parent, so the parent stays
          open, and no child row remains. A message whose run is still active
          cannot be forked at (§4.3.4).
-   Owner: this function created the child, so it removes it on failure."
-  [user-id parent-chat-id message-id page-topic-id user-text ref-topic-ids client-id turn]
-  (let [parent (db/get-assistant-chat user-id parent-chat-id)
-        fork-id (or message-id
-                  (when parent
-                    (:assistant_messages/id (last (db/get-assistant-messages parent-chat-id)))))
-        message (when fork-id (db/get-assistant-message user-id fork-id))
-        result
-        (cond
-          (nil? parent) {:error "Chat not found."}
-          (str/blank? user-text) {:error slash/fork-usage-error}
-          (or (nil? message) (not (in-transcript? user-id parent message)))
-          {:error "That message is not in this chat."}
-          (db/assistant-message-run-active? fork-id) {:error wait-for-answer-error}
-          :else
-          (if-let [child-id (db/create-assistant-fork! user-id parent-chat-id fork-id
-                              (title-from user-text))]
-            (let [started (try
-                            (start-answer! {:user-id user-id :chat-id child-id
-                                            :page-topic-id page-topic-id
-                                            :user-text user-text
-                                            :ref-topic-ids ref-topic-ids
-                                            :client-id client-id :turn turn})
-                            (catch Throwable t
-                              (db/delete-empty-assistant-chat! user-id child-id)
-                              (throw t)))]
-              (if (:error started)
-                (do (db/delete-empty-assistant-chat! user-id child-id)
-                    started)
-                (do (db/mark-assistant-chat-opened! user-id child-id)
-                    (assoc started :chat-id child-id))))
-            {:error "Chat not found."}))]
-    (if (:error result)
-      (assoc result :chat-id (when parent parent-chat-id))
-      result)))
+   Owner: this function created the child, so it removes it on failure.
+   `image-ids` are the first turn's Attached Images. The child inherits the
+   images of the parent's messages, because it reads those messages (D17)."
+  ([user-id parent-chat-id message-id page-topic-id user-text ref-topic-ids client-id turn]
+   (fork-and-start-answer! user-id parent-chat-id message-id page-topic-id user-text
+     ref-topic-ids client-id turn []))
+  ([user-id parent-chat-id message-id page-topic-id user-text ref-topic-ids client-id turn
+    image-ids]
+   (let [parent (db/get-assistant-chat user-id parent-chat-id)
+         fork-id (or message-id
+                   (when parent
+                     (:assistant_messages/id (last (db/get-assistant-messages parent-chat-id)))))
+         message (when fork-id (db/get-assistant-message user-id fork-id))
+         result
+         (cond
+           (nil? parent) {:error "Chat not found."}
+           (and (str/blank? user-text) (empty? image-ids)) {:error slash/fork-usage-error}
+           (or (nil? message) (not (in-transcript? user-id parent message)))
+           {:error "That message is not in this chat."}
+           (db/assistant-message-run-active? fork-id) {:error wait-for-answer-error}
+           :else
+           (if-let [child-id (db/create-assistant-fork! user-id parent-chat-id fork-id
+                               (if (str/blank? user-text)
+                                 images/image-only-title
+                                 (title-from user-text)))]
+             (let [started (try
+                             (start-answer! {:user-id user-id :chat-id child-id
+                                             :page-topic-id page-topic-id
+                                             :user-text user-text
+                                             :ref-topic-ids ref-topic-ids
+                                             :client-id client-id :turn turn
+                                             :image-ids image-ids})
+                             (catch Throwable t
+                               (db/delete-empty-assistant-chat! user-id child-id)
+                               (throw t)))]
+               (if (:error started)
+                 (do (db/delete-empty-assistant-chat! user-id child-id)
+                     started)
+                 (do (db/mark-assistant-chat-opened! user-id child-id)
+                     (assoc started :chat-id child-id))))
+             {:error "Chat not found."}))]
+     (if (:error result)
+       (assoc result :chat-id (when parent parent-chat-id))
+       result))))
 
 (defn ensure-and-start-answer-run!
   "Start an answer in `chat-id`, or in a new chat when `chat-id` is nil.
    See start-answer-run-in-new-chat! for the new-chat contract. `turn` is one of
    `turn-kinds`. `:annotated` comes with a chat only: annotations point at its
    answers, so `submit-chat-input!` never sends them without one. An Ask over
-   pins can start a chat."
+   pins can start a chat. `image-ids` are the turn's Attached Images, already
+   checked (`images/refusal`)."
   ([user-id root-topic-id page-topic-id chat-id mode-id web-search? user-text
     ref-topic-ids client-id]
    (ensure-and-start-answer-run! user-id root-topic-id page-topic-id chat-id mode-id
      web-search? user-text ref-topic-ids client-id nil))
   ([user-id root-topic-id page-topic-id chat-id mode-id web-search? user-text
     ref-topic-ids client-id turn]
+   (ensure-and-start-answer-run! user-id root-topic-id page-topic-id chat-id mode-id
+     web-search? user-text ref-topic-ids client-id turn []))
+  ([user-id root-topic-id page-topic-id chat-id mode-id web-search? user-text
+    ref-topic-ids client-id turn image-ids]
    (if chat-id
      (assoc (start-answer-run! user-id chat-id page-topic-id user-text
-              ref-topic-ids client-id turn)
+              ref-topic-ids client-id turn image-ids)
        :chat-id chat-id)
      (start-answer-run-in-new-chat! user-id root-topic-id page-topic-id mode-id
-       web-search? user-text ref-topic-ids client-id turn))))
+       web-search? user-text ref-topic-ids client-id turn image-ids))))
 
 (defn submit-question-pins!
   "Ask the tutor about every open pin of the file `page-topic-id`
@@ -1925,9 +1958,14 @@
    `annotations/user-message` over them and `draft`, and `draft` may be blank.
    `fork` is the composer's pending fork, {:message-id id-or-nil}, or nil. It
    makes the send the first turn of a new fork of `chat-id` (§4.3.3).
+   `image-ids` is the ordered media ids of the composer's Attached Images, or
+   empty (plans/assistant-enable-attaching-images.md). They hang off the
+   stored user turn, which is the annotation message when there are
+   annotations. With an image, a blank draft is a valid send (D15).
    Pre:  an annotation needs an answer to point at, so a non-empty list comes
          with a `chat-id`. So does a pending fork.
-   Post: {:error} without a run when the list fails `annotations/problem`.
+   Post: {:error} without a run when the list fails `annotations/problem`,
+         when the images fail `images/refusal`, or for `/compact` with images.
          :command is :compact, :fork or :answer."
   ([user-id root-topic-id page-topic-id chat-id mode-id web-search? draft ref-topic-ids
     client-id]
@@ -1939,12 +1977,27 @@
      draft ref-topic-ids client-id annotation-list nil))
   ([user-id root-topic-id page-topic-id chat-id mode-id web-search? draft ref-topic-ids
     client-id annotation-list fork]
+   (submit-chat-input! user-id root-topic-id page-topic-id chat-id mode-id web-search?
+     draft ref-topic-ids client-id annotation-list fork []))
+  ([user-id root-topic-id page-topic-id chat-id mode-id web-search? draft ref-topic-ids
+    client-id annotation-list fork image-ids]
    (let [annotation-list (annotations/wire-annotations annotation-list)
          annotated? (boolean (seq annotation-list))
          command (when-not annotated? (slash/parse draft))
          text (if annotated? (annotations/user-message annotation-list draft) draft)
-         turn (when annotated? :annotated)]
+         turn (when annotated? :annotated)
+         image-ids (images/normalize image-ids)
+         image-refusal (when (seq image-ids)
+                         (images/refusal image-ids
+                           (db/attachable-media-for-user user-id image-ids)))]
      (cond
+       (and (= :compact (:command command)) (seq image-ids))
+       {:error images/compact-error :chat-id chat-id :command :compact}
+
+       image-refusal
+       {:error image-refusal :chat-id chat-id
+        :command (if (= :fork (:command command)) :fork :answer)}
+
        (= :compact (:command command))
        (if chat-id
          (assoc (start-compact-run! user-id chat-id) :chat-id chat-id :command :compact)
@@ -1953,7 +2006,7 @@
        (= :fork (:command command))
        (if chat-id
          (assoc (fork-and-start-answer! user-id chat-id nil page-topic-id
-                  (:question command) ref-topic-ids client-id nil)
+                  (:question command) ref-topic-ids client-id nil image-ids)
            :command :fork)
          {:error "Start a chat before forking it." :chat-id nil :command :fork})
 
@@ -1965,12 +2018,12 @@
 
        (and fork chat-id)
        (assoc (fork-and-start-answer! user-id chat-id (:message-id fork) page-topic-id
-                text ref-topic-ids client-id turn)
+                text ref-topic-ids client-id turn image-ids)
          :command :fork)
 
        :else
        (assoc (ensure-and-start-answer-run! user-id root-topic-id page-topic-id
-                chat-id mode-id web-search? text ref-topic-ids client-id turn)
+                chat-id mode-id web-search? text ref-topic-ids client-id turn image-ids)
          :command :answer)))))
 
 (defn start-compact-run!
@@ -2049,6 +2102,11 @@
    :source-revision (:source_revision source)
    :walkthrough-id (:walkthrough_id source)})
 
+(defn- message-image-ids
+  "The media ids of message `message-id`'s Attached Images, in position order."
+  [message-id]
+  (get (db/get-assistant-message-images [message-id]) message-id []))
+
 (defn- rebuild-on-retry?
   "True when a failed run's request must be built again rather than replayed:
    it was refused for its size, and replaying it would be refused again. The
@@ -2062,7 +2120,8 @@
   "Retry one failed answer with its exact provider request and evidence
    snapshot. An answer refused for its size is built again instead, from the
    chat as it is now.
-   Post: creates a new user turn and run. The failed run stays unchanged."
+   Post: creates a new user turn and run. The failed run stays unchanged. The
+         new turn has the failed turn's Attached Images, in their order (D17)."
   [user-id run-uuid client-id]
   (if-let [failed-run (db/get-assistant-run user-id run-uuid)]
     (cond
@@ -2073,7 +2132,8 @@
                       :user-text (:content (db/get-assistant-message
                                              user-id (:user_message_id failed-run)))
                       :ref-topic-ids [] :client-id client-id
-                      :retry-of-run-uuid run-uuid})
+                      :retry-of-run-uuid run-uuid
+                      :image-ids (message-image-ids (:user_message_id failed-run))})
       :else
       (let [user-message (db/get-assistant-message user-id (:user_message_id failed-run))
             snapshots (into {} (map (juxt :citation-key identity))
@@ -2084,7 +2144,8 @@
                        (db/get-assistant-run-evidence user-id run-uuid))]
         (start-answer-run! user-id (:chat_id failed-run) nil
           (:content user-message) [] client-id run-uuid
-          (:request_snapshot failed-run) evidence (:requested_model failed-run))))
+          (:request_snapshot failed-run) evidence (:requested_model failed-run)
+          (message-image-ids (:user_message_id failed-run)))))
     {:error "Answer run not found."}))
 
 (def ^:private feedback-anchor
@@ -2442,7 +2503,7 @@
 (def ^:private transcript-wire-keys
   [:assistant_messages/id :assistant_messages/role
    :assistant_messages/content :assistant_messages/client_id
-   :assistant_messages/inherited?
+   :assistant_messages/inherited? :assistant_messages/image_media_ids
    :assistant_run/uuid :assistant_run/status :assistant_run/error
    :assistant_run/notice
    :assistant_run/retry_of :assistant_run/evidence
@@ -2594,6 +2655,20 @@
               message))
       messages)))
 
+(defn- with-image-ids
+  "`rows` with each user row's Attached Images under
+   :assistant_messages/image_media_ids, media ids in position order. One
+   query reads the images of every row. A row with no image gets no key."
+  [rows]
+  (let [images (db/get-assistant-message-images
+                 (into [] (keep :assistant_messages/id) rows))]
+    (mapv (fn [row]
+            (if-let [ids (and (= "user" (:assistant_messages/role row))
+                           (seq (get images (:assistant_messages/id row))))]
+              (assoc row :assistant_messages/image_media_ids (vec ids))
+              row))
+      rows)))
+
 (defn- checkpoint-event
   "One checkpoint as a transcript event row. A checkpoint of another chat,
    made for this chat's answer, names that chat (§4.5.5)."
@@ -2619,7 +2694,11 @@
    keep their own runs, so their citations open the ancestor's evidence.
    Checkpoints sort after the last row they cover. A checkpoint of another
    chat made for this chat's answer sorts after the last own row written
-   before it."
+   before it.
+
+   A user row carries its Attached Images' media ids, in position order,
+   under :assistant_messages/image_media_ids. An inherited row carries its
+   own. One query reads them for every row."
   [_rev user-id chat-id]
   (when-let [chat (and chat-id (db/get-assistant-chat user-id chat-id))]
     (let [lineage (chat-lineage user-id chat)
@@ -2631,6 +2710,9 @@
                                   (db/get-assistant-messages ancestor-id through))))
                       path)
           own (message-events user-id chat-id (db/get-assistant-messages chat-id))
+          imaged (with-image-ids (concat inherited own))
+          inherited (subvec imaged 0 (count inherited))
+          own (subvec imaged (count inherited))
           checkpoints (db/get-assistant-checkpoints user-id chat-id)
           ;; A row's position is its place in the transcript, never its id
           ;; (plans/assistant-message-order.md). Row i sorts at 2i + 2, and a
@@ -2670,7 +2752,8 @@
 (defn- history-message-views
   "Project one bounded set of owned messages and their cited evidence."
   [user-id ids]
-  (let [evidence (group-by :run_uuid (history/cited-evidence user-id ids))]
+  (let [evidence (group-by :run_uuid (history/cited-evidence user-id ids))
+        images (db/get-assistant-message-images ids)]
     (into {}
       (map (fn [row]
              (let [message (cond-> {:assistant_messages/id (:id row)
@@ -2684,7 +2767,11 @@
                                :assistant_run/error (:error_text row)
                                :assistant_run/notice (:notice row)
                                :assistant_run/retry_of (:retry_of_run_uuid row)
-                               :assistant_run/evidence (get evidence (:run_uuid row) [])))]
+                               :assistant_run/evidence (get evidence (:run_uuid row) []))
+
+                             (and (= "user" (:role row)) (seq (get images (:id row))))
+                             (assoc :assistant_messages/image_media_ids
+                               (vec (get images (:id row)))))]
                [(:id row) (transcript-message-view message)])))
       (history/message-rows user-id ids))))
 
