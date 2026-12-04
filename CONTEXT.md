@@ -135,15 +135,22 @@ The run of due topics that a user reads one after the other, started from the
 Learn page. The queue is fixed when the session starts.
 _Avoid_: Review session, study session, Learn page
 
+**Subset Review**:
+A run of the topics of one subtree of the Library, read one after the other
+like a Learn Session. Topics that are done or were reviewed today are left out.
+A due topic has its schedule advanced. A topic that is not due is only touched.
+_Avoid_: Subtree review, branch review
+
 **Next**:
-The action that ends the current topic in a Learn Session, schedules its next
-review, and shows the next topic in the queue.
+The action that ends the current topic in a Learn Session or a **Subset
+Review**, writes its schedule, and shows the next topic in the queue. It
+writes the **Pending Edit** first.
 _Avoid_: Advance, skip
 
 **Done**:
-The action that marks an extract as fully processed. In a Learn Session it
-also ends the topic and shows the next one, like **Next**, but it does not
-schedule a review.
+The action that marks an extract as fully processed. In a Learn Session and
+in a **Subset Review** it also ends the topic and shows the next one, like
+**Next**, but it does not schedule a review.
 _Avoid_: Complete, finish, auto-advance (for the action)
 
 **Pending Edit**:
