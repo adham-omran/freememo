@@ -62,10 +62,13 @@
           ;; their ids ride the submit payload and clear on a successful send.
           !refs (atom [])
           refs (e/watch !refs)
+          ;; Attached Images queued for the next send, in strip order
+          ;; (freememo.assistant-attachments). The composer and the submit
+          ;; effect watch it, not this method, which sits at the 64KB limit.
+          !attachments (atom [])
           !at-open? (atom false)
           at-open? (e/watch !at-open?)
           !picked (atom nil)
-          picked (e/watch !picked)
           !mention-index (atom 0)
           mention-index (e/watch !mention-index)
           ;; Optimistic echo of the just-sent user turn: {:id :text} or nil.
@@ -123,7 +126,7 @@
       (submit-effect/SubmitEffect
         {:submit submit :refs refs :annotation-state annotation-state :user-id user-id
          :root-topic-id root-topic-id :page-topic-id page-topic-id}
-        t !draft !refs !echo !active !error !annotations !pending-fork)
+        t !draft !refs !echo !active !error !annotations !pending-fork !attachments)
 
       (selection-cards/SelectionCardsEffect user-id page-topic-id !selection-cards !error)
 
@@ -132,10 +135,6 @@
       ;; plans/commit-range-walkthrough.md §6.7.1). One call, for the 64KB
       ;; method cap of this component.
       (question-map/AskEffects !submit !active (:id mode-entry) web-search?)
-
-      ;; Add one selected document as a chip. Its own e/defn, so this method
-      ;; stays under the 64KB bytecode limit.
-      (composer/ReferencePickEffect picked !refs !draft !mention-index !at-open? !picked)
 
       (dom/div
         (dom/props {:class "assistant-panel"})
@@ -179,7 +178,7 @@
            :annotations annotations
            :context-usage (:context-usage data)}
           reference-documents !picked !refs !mention-index !at-open? !draft !active !submit
-          !pending-mode !pending-web-search? !error !annotations !pending-fork)
+          !pending-mode !pending-web-search? !error !annotations !pending-fork !attachments)
 
         ;; Diagnostics LAST, and wrapping nothing: see PanelDiagnostics.
         (overlays/PanelDiagnostics root-topic-id page-topic-id active active-run
