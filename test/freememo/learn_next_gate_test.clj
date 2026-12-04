@@ -8,13 +8,14 @@
 
    These tests hold the gate rule of the Next button with no browser. The
    browser checks are in `playwright/learn-session-run.mjs`
-   (`next-waits-for-body`, `double-tap-one-advance`, `video-next`)."
+   (`next-waits-for-body`, `double-tap-one-advance`, `video-next`). The gate
+   lives in `freememo.save-first` (plans/fix-open-risks.md, D18)."
   (:require
    [clojure.test :refer [deftest is testing]]
-   [freememo.learn-session :as learn-session]))
+   [freememo.save-first :as save-first]))
 
 (defn- closed? [gate topic-id shown-id body-kind?]
-  (learn-session/next-gate-closed? gate topic-id shown-id body-kind?))
+  (save-first/next-gate-closed? gate topic-id shown-id body-kind?))
 
 (def ^:private tapped {:id "g1" :from 10 :at 1000})
 
@@ -43,7 +44,7 @@
     (is (false? (closed? tapped 11 11 true)))))
 
 (defn- allowed? [gate topic-id shown-id body-kind? t]
-  (learn-session/tap-allowed? gate topic-id shown-id body-kind? t))
+  (save-first/tap-allowed? gate topic-id shown-id body-kind? t))
 
 (deftest the-minimum-holds-a-second-tap
   (testing "no gate: any tap counts"
@@ -79,16 +80,16 @@
 (deftest a-mark-applies-only-to-its-own-gate
   (testing "a timer of an earlier tap does not mark a later gate"
     (is (= {:id "g2" :from 11}
-           (learn-session/mark-gate {:id "g2" :from 11} "g1" :timer?))))
+           (save-first/mark-gate {:id "g2" :from 11} "g1" :timer?))))
   (testing "a timer of this tap marks it"
     (is (= {:id "g2" :from 11 :timer? true}
-           (learn-session/mark-gate {:id "g2" :from 11} "g2" :timer?))))
+           (save-first/mark-gate {:id "g2" :from 11} "g2" :timer?))))
   (testing "no gate stays no gate"
-    (is (nil? (learn-session/mark-gate nil "g1" :timer?)))))
+    (is (nil? (save-first/mark-gate nil "g1" :timer?)))))
 
 (deftest editor-body-kinds
-  (is (true? (learn-session/editor-body-kind? "supermemo")))
-  (is (true? (learn-session/editor-body-kind? "basic")))
-  (is (false? (learn-session/editor-body-kind? "pdf")))
-  (is (false? (learn-session/editor-body-kind? "video")))
-  (is (false? (learn-session/editor-body-kind? nil))))
+  (is (true? (save-first/editor-body-kind? "supermemo")))
+  (is (true? (save-first/editor-body-kind? "basic")))
+  (is (false? (save-first/editor-body-kind? "pdf")))
+  (is (false? (save-first/editor-body-kind? "video")))
+  (is (false? (save-first/editor-body-kind? nil))))
