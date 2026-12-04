@@ -77,6 +77,7 @@
                                          :title (:title chat)})
                         (:parent-id chat))
                       rows)))
+                db/get-assistant-message-images (fn [_] {})
                 db/get-assistant-messages
                 (fn
                   ([chat-id] (mapv messages (own-ids chat-id)))
@@ -174,6 +175,7 @@
                             :excluded false :activity_ms 20}])
                 db/get-assistant-message
                 (fn [_ id] {:id id :content (str "Fork point " id " [evidence:E1].")})
+                db/get-assistant-message-images (fn [_] {})
                 db/get-assistant-messages
                 (fn [chat-id] (mapv messages (own-ids chat-id)))]
     (f)))
