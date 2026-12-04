@@ -3138,6 +3138,19 @@ body .ql-editor pre.ql-syntax {
 .ql-snow .ql-editor a,
 .ql-bubble .ql-editor a { color: var(--color-primary-text); }
 
+/* Table cells inside an editor. Quill 2.0.3 ships
+   `.ql-editor td{border:1px solid #000;padding:2px 5px}` (0,1,1) with no dark
+   variant, and its stylesheets load AFTER this file, so a bare
+   `.ql-editor td` loses at equal specificity. The bubble prefix takes this to
+   (0,2,1) and wins; both editors use the bubble theme. Only the colour
+   changes: Quill keeps width, style, padding and table layout.
+   Contrast on the card background: #000 is 1.43:1 on dark, so the grid
+   vanished. --color-border-strong is 3.32:1 light and 3.52:1 dark (WCAG
+   1.4.11 asks 3:1); --color-border would be 1.32:1 and 1.42:1 and fails both.
+   The token's light-dark() value follows Light, Dark and Auto with no reload.
+   table_border_css_test pins this rule. */
+.ql-bubble .ql-editor td { border-color: var(--color-border-strong); }
+
 /* ── highlight.js Token Palette (in-editor) ──────────────────── */
 /* Quill snow.css keeps `.ql-code-block-container` on a dark olive
    background in both light and dark themes, so we use an
