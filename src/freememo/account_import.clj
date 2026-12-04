@@ -122,6 +122,7 @@
    :assistant_evidence {:run_id :assistant_runs
                         :document_topic_id :topics :page_topic_id :topics
                         :walkthrough_id :walkthroughs}
+   :assistant_message_images {:message_id :assistant_messages :media_id :media}
    :video_transcripts {:topic_id :topics}
    :video_segments {:topic_id :topics}
    :kg_facts {:subject_entity_id :kg_entities :predicate_id :kg_predicates
@@ -173,6 +174,8 @@
    :assistant_checkpoints #{:chat_id :run_id :covered_from_message_id
                             :covered_through_message_id}
    :assistant_evidence #{:run_id}
+   ;; An Attached Image with no message or no image is no attachment.
+   :assistant_message_images #{:message_id :media_id}
    :video_transcripts #{:topic_id}
    :video_segments #{:topic_id}
    :neoreader_highlights #{:root_topic_id}
