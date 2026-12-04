@@ -121,6 +121,13 @@ Document**'s Branch is its whole tree.
 _Avoid_: Subtree (outside code), descendants (for the whole), children (for
 the whole)
 
+**Viewer**:
+The page that opens one topic outside a Learn Session, from the Library,
+Import, search, Continue or a link. It shows the topic's body, its toolbars,
+its cards and the panes around it. A Learn Session shows its topic in the
+**Topic View**, not the Viewer.
+_Avoid_: Reader, document page, editor (for the page)
+
 **Dismissed Topic**:
 A topic that Learn Sessions leave out while it stays in the Library, the
 **Hierarchy Panel** and search. Dismiss marks every topic in a **Branch**, and
@@ -143,7 +150,7 @@ _Avoid_: Advance, skip
 **Topic View**:
 The part of the Learn Session screen that shows one topic: its body, its
 toolbars, its cards, and the panes around it.
-_Avoid_: Viewer, reader, topic page
+_Avoid_: Viewer (that is the page outside a Learn Session), reader, topic page
 
 ## Cards
 
