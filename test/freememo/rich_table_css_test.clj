@@ -38,6 +38,15 @@
 (defn- unscope [app-block]
   (str/replace app-block ".fm-rich " ""))
 
+(defn- unscoped-selectors
+  "Each comma-separated selector in `block` that does not start with `.fm-rich `."
+  [block]
+  (vec (for [[_ selector] (re-seq #"([^{}]+)\{[^{}]*\}" (str/replace block #"(?s)/\*.*?\*/" ""))
+             s (str/split selector #",")
+             :let [s (str/trim s)]
+             :when (not (str/starts-with? s ".fm-rich "))]
+         s)))
+
 (deftest anki-block-is-the-app-block-without-its-scope
   (let [app (read-block app-path)
         anki (read-block anki-path)]
@@ -49,7 +58,11 @@
     (testing "the Anki block carries no app scope"
       (is (not (str/includes? anki ".fm-rich"))))
     (testing "every app selector is scoped, so no app table outside a card view changes"
-      (is (not (re-find #"(?m)^\s*(table|td|th)\b" (str/replace app #"(?s)/\*.*?\*/" "")))))))
+      (is (= [] (unscoped-selectors app))))))
+
+(deftest the-scope-check-reads-every-selector
+  (is (= ["th"] (unscoped-selectors ".fm-rich td, th { border: 0; }")))
+  (is (= [] (unscoped-selectors "/* x */\n.fm-rich td,\n.fm-rich th {\n}"))))
 
 (deftest a-one-character-drift-fails
   (let [app (read-block app-path)
