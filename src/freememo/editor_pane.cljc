@@ -24,6 +24,7 @@
    #?(:clj [freememo.db :as db])
    #?(:clj [freememo.settings :as settings])
    #?(:clj [freememo.image-rehost :as image-rehost])
+   #?(:clj [freememo.save-order :as save-order])
    #?(:clj [freememo.web-import :as web-import])))
 
 ;; ---------------------------------------------------------------------------
@@ -101,6 +102,17 @@
 ;; EditorPane
 ;; ---------------------------------------------------------------------------
 
+(defn save-map
+  "The argument of `save-editor-html!*` for edit `dirty` by `user-id`.
+
+   Pre : `dirty` is a `!dirty-html` value or a Pending Edit.
+   Post: the edit's save scope (with its `:client-id`) plus `:user-id`, `:html`
+         and the edit's `:edit-seq`, so the order gate sees the seq of every
+         editor save. A plain fn on both peers."
+  [dirty user-id]
+  (cond-> (merge (:save-scope dirty) {:user-id user-id :html (:html dirty)})
+    (some? (:edit-seq dirty)) (assoc :edit-seq (:edit-seq dirty))))
+
 (defn save-editor-html!*
   "Persist an editor body. TWO DESTINATIONS, one image-rehost step.
 
@@ -119,20 +131,29 @@
    rejects. A failed rehost keeps the base64 and still saves — losing the user's
    text to protect the column would be the worse trade.
 
+   The write passes the order gate (`freememo.save-order`, ADR-0007): per page
+   load (`:client-id` of the save scope) and document, a save whose `:edit-seq`
+   is not higher than the last one written skips the write and returns
+   `{:success true :superseded true}`. The rehost runs before the gate, so a
+   slow `data:` image does not hold the lock. A save with no seq or no client
+   id writes as before.
+
    Body-level reader conditional, not whole-form: this symbol is named inside
    `(e/server (e/Offload #(…)))`, which Electric compiles on BOTH peers, so the
    var has to exist on CLJS."
-  [{:keys [user-id topic-id html merged? pdf-root-id page-numbers]}]
+  [{:keys [user-id topic-id html merged? pdf-root-id page-numbers edit-seq] :as save}]
   #?(:clj
      (try
        (when-not (db/owns-topic? user-id (if merged? pdf-root-id topic-id))
          (throw (ex-info "This document is not available." {})))
        (let [{rehosted :html} (image-rehost/rehost-data-uris! {:html html :user-id user-id})]
-         (if merged?
-           (let [r (db/save-merged-pages! pdf-root-id rehosted page-numbers)]
-             {:success true :written (:written r)})
-           (do (db/update-topic-content! topic-id rehosted)
-               {:success true})))
+         (save-order/ordered-write! (save-order/save-key save) edit-seq
+           (fn []
+             (if merged?
+               (let [r (db/save-merged-pages! pdf-root-id rehosted page-numbers)]
+                 {:success true :written (:written r)})
+               (do (db/update-topic-content! topic-id rehosted)
+                   {:success true})))))
        (catch Exception ex
          {:success false :error (.getMessage ex)}))
      :cljs nil))
@@ -236,13 +257,14 @@
                           (log/log-debug (str "EditorPane auto-save topic-id=" topic-id))
                           (e/server
                             (e/Offload
-                              #(assoc (save-editor-html!*
-                                        (merge (:save-scope dirty-data)
-                                          {:user-id user-id :html (:html dirty-data)}))
+                              #(assoc (save-editor-html!* (save-map dirty-data user-id))
                                  :saved-edit-id (:edit-id dirty-data)))))]
+        ;; A superseded answer is a success too (the server already holds an
+        ;; equal or newer edit). `ack-saved-edit!` marks only the editor's
+        ;; current edit, so no answer moves the saved-edit mark back.
         (when (:success save-result)
           (reset! !last-saved (:saved-edit-id save-result))
-          (reset! editor/!saved-edit-id (:saved-edit-id save-result)))
+          (editor/ack-saved-edit! (:saved-edit-id save-result)))
         (when (and (some? save-result) (not (:success save-result)))
           (log/log-error (str "EditorPane auto-save error topic-id=" topic-id
                            " err=" (:error save-result))))
