@@ -9405,7 +9405,7 @@ body[data-theme="dark"] .ql-editor [style*="color:"]:not([style*="background-col
     border-collapse: collapse; font-size: 14px; overflow-wrap: normal;
 }
 .code-pane-rendered :is(th, td) {
-    padding: 6px 12px; border: 1px solid var(--color-border);
+    padding: 6px 12px; border: 1px solid var(--color-border-strong);
     text-align: left; vertical-align: top;
 }
 .code-pane-rendered th { background: var(--color-bg-subtle); font-weight: 600; }
