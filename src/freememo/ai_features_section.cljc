@@ -134,7 +134,7 @@
   "Card-generation model. Shown in all modes; in credits mode the options are
    the configured allow-list (config/card-model-allowlist), defaulting to
    !prod-model. card-model-ids/card-label-of are built once by the parent and
-   shared with AssistantModelField/KgModelsField."
+   shared with KgModelsField. The assistant picker gets its own subset."
   [user-id card-model-ids card-label-of]
   (e/client
     (let [server-model (e/server (settings/get-model user-id))
@@ -238,9 +238,11 @@
                   (t (:error r)))))))))))
 
 (e/defn AssistantModelField
-  "Assistant model — Socratic reading-view chatbot. Same registry as card
-   generation; defaults to Gemini 3 Flash."
-  [user-id card-model-ids card-label-of]
+  "Assistant model — Socratic reading-view chatbot. Offers
+   `assistant-model-ids` (settings/assistant-model-ids): the card-generation
+   models that read images, ADR 0008. Defaults to
+   settings/assistant-default-model-id."
+  [user-id assistant-model-ids card-label-of]
   (e/client
     (let [server-assistant-model (e/server (settings/get-assistant-model user-id))
           !assistant-model (atom server-assistant-model)
@@ -256,7 +258,7 @@
           (dom/props {:class "setting-row__control"})
           (dom/select
             (dom/props {:value assistant-model :class "select" :id "ai-assistant-model"})
-            (e/for [id (e/diff-by identity card-model-ids)]
+            (e/for [id (e/diff-by identity assistant-model-ids)]
               (dom/option (dom/props {:value id :selected (= id assistant-model)}) (dom/text (get card-label-of id id))))
             ;; A1-fallback: Forms5 has no tracked select
             (let [change-event (dom/On "change" #(-> % .-target .-value) nil)
@@ -774,12 +776,15 @@
       (ScanDpiField user-id)
       (OcrPromptField user-id))))
 
-(e/defn AdvancedAssistant [user-id level card-model-ids card-label-of]
+(e/defn AdvancedAssistant
+  "The Reading assistant group. Its model picker gets the image-input subset
+   of the card models (ADR 0008), not the card-model list the other groups get."
+  [user-id level card-label-of]
   (e/client
     (dom/section
       (dom/props {:class "settings-group"})
       (views/GroupHeading "Reading assistant" level)
-      (AssistantModelField user-id card-model-ids card-label-of)
+      (AssistantModelField user-id (e/server (settings/assistant-model-ids)) card-label-of)
       (ReasoningField user-id :assistant)
       (AssistantPdfContextField user-id)
       (AssistantPanelLayoutField user-id))))
@@ -811,7 +816,7 @@
         (dom/text "Each task starts on the level you chose in Simple or By task. Changing a setting here sets that task to Custom."))
       (AdvancedCards user-id (get tiers :cards) card-model-ids card-label-of)
       (AdvancedScan user-id (get tiers :scan))
-      (AdvancedAssistant user-id (get tiers :assistant) card-model-ids card-label-of)
+      (AdvancedAssistant user-id (get tiers :assistant) card-label-of)
       (AdvancedQuiz user-id (get tiers :quiz) credits-enabled? card-model-ids card-label-of)
       (AdvancedKg user-id (get tiers :kg) card-model-ids card-label-of)
       (dom/section

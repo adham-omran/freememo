@@ -291,20 +291,32 @@
    Gemini 3 Flash until it retired from the picker on 2026-09-23."
   "gemini-3.8-flash")
 
+(defn assistant-model-ids
+  "Model :ids the Reading Assistant may use: (card-model-ids) filtered to the
+   models that read images (card-models/image-input?, ADR 0008), in the same
+   order. Feeds the assistant picker in Settings and `get-assistant-model`.
+   Post: a vector, a subset of (card-model-ids). Empty only when a credits
+   allow-list names no image-input model."
+  []
+  (filterv card-models/image-input? (card-model-ids)))
+
 (defn get-assistant-model
   "Effective assistant-chat model :id for a user: the Reading assistant level's
-   model if allowed, else saved id if allowed, else
-   gemini-3-flash if allowed, else the first allowed id.
-   Post: an :id present in (card-model-ids)."
+   model if allowed, else saved id if allowed, else assistant-default-model-id
+   if allowed, else the first allowed id. Allowed means in
+   (assistant-model-ids), so a level's model or a saved id that cannot read
+   images falls through to the default, as a retired id does.
+   Post: an :id present in (assistant-model-ids), or
+   assistant-default-model-id when that list is empty."
   [user-id]
-  (let [allowed (card-model-ids)
+  (let [allowed (assistant-model-ids)
         level-id (level-value user-id :assistant ASSISTANT_MODEL)
         saved (card-models/effective-id (db/get-setting user-id ASSISTANT_MODEL))]
     (cond
       (some #{level-id} allowed) level-id
       (some #{saved} allowed) saved
       (some #{assistant-default-model-id} allowed) assistant-default-model-id
-      :else (first allowed))))
+      :else (or (first allowed) assistant-default-model-id))))
 
 (defn card-model-choices
   "[[id label] …] for the allowed card-generation models, feeding the A1-select
@@ -494,10 +506,11 @@
         {:success false :error "Failed to save model"}))))
 
 (defn save-assistant-model
-  "Persist an assistant model selection. Pre: `value` is a card-models :id
-   (else rejected — caller bug). Post: ASSISTANT_MODEL stored, or {:success false}."
+  "Persist an assistant model selection. Pre: `value` is a card-models :id that
+   reads images (else rejected — caller bug, the picker offers only those).
+   Post: ASSISTANT_MODEL stored, or {:success false}."
   [user-id value]
-  (if-not (card-models/resolve-model value)
+  (if-not (card-models/image-input? value)
     {:success false :error (str "Unknown assistant model: " value)}
     (try
       (write-setting! user-id ASSISTANT_MODEL value)
