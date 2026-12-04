@@ -5,8 +5,8 @@
 
    It holds the Pending Edit read (`pending-edit`), the mark-saved step
    (`mark-edit-saved!`), the hold and release of the editor (`hold-editor!`,
-   `release-editor!`), the save-then-act step (`save-then-act!*`) and the
-   Next gate (`tap-next!`, `next-gate-closed?`, `advanced!`).
+   `release-editor!`), Done's click (`tap-done!`), the save-then-act step
+   (`save-then-act!*`) and the Next gate (`tap-next!`, `next-gate-closed?`, `advanced!`).
 
    Inv : this namespace requires none of `freememo.learn-session`,
          `freememo.topic-page`, `freememo.document-view` or any
@@ -59,6 +59,21 @@
   [topic-id body-kind?]
   (when body-kind?
     (reset! editor/!held-topic-id topic-id)))
+
+(defn tap-done!
+  "The click handler of Done on an extract
+   (plans/fix-open-risks/issues/03-done-saves-pending-edit-first.md, D2, D7).
+
+   Pre : client scope, at the click. `advances-queue?` is true when Done moves
+         a queue on (a Learn Session or a subset review: `on-done!` is set).
+         `body-kind?` is `editor-body-kind?` of the topic.
+   Post: the Done event `{:id :topic-id :pending}`, a fresh `:id` per click.
+         The editor is held read-only for `topic-id` only when Done advances a
+         queue on a kind with an editor body: in the Library no new body is
+         installed after Done, so a hold there would never clear."
+  [topic-id advances-queue? body-kind? user-id]
+  (hold-editor! topic-id (and advances-queue? body-kind?))
+  {:id (str (random-uuid)) :topic-id topic-id :pending (pending-edit user-id)})
 
 (defn release-editor!
   "The save failed and the session stays on the topic: the editor takes edits
