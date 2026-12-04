@@ -140,6 +140,22 @@ The action that ends the current topic in a Learn Session, schedules its next
 review, and shows the next topic in the queue.
 _Avoid_: Advance, skip
 
+**Done**:
+The action that marks an extract as fully processed. In a Learn Session it
+also ends the topic and shows the next one, like **Next**, but it does not
+schedule a review.
+_Avoid_: Complete, finish, auto-advance (for the action)
+
+**Pending Edit**:
+The newest change to a topic's body that no save has written yet. **Next**,
+Postpone and **Done** write it before the session leaves the topic.
+_Avoid_: Dirty HTML, unsaved changes, draft
+
+**Auto-save**:
+The save that writes each edit to its topic while the reader types, with no
+action from the reader. A save of an older edit never replaces a newer one.
+_Avoid_: Background save, autosync
+
 **Topic View**:
 The part of the Learn Session screen that shows one topic: its body, its
 toolbars, its cards, and the panes around it.
