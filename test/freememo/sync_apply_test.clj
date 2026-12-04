@@ -161,6 +161,50 @@
              (:content (one db/ds "SELECT content FROM topics WHERE id = ?" desktop-topic)))
         "a merged media row leaves no /api/media/<loser> in any HTML"))))
 
+;; An Attached Image (plans/assistant-enable-attaching-images.md D1, D4,
+;; D18): the image row's media foreign key and the run snapshot's image URL
+;; both follow a merged media row, so a retry sends the server's copy.
+(deftest class-4-an-attached-image-follows-a-merged-media-row
+  (when (db-up?)
+    (let [{u :user start :block-start} (account!)
+          sha (sha64)
+          t (topic! u)
+          chat (:id (one db/ds "INSERT INTO assistant_chats (user_id, root_topic_id, provider_session_id)
+                                VALUES (?, ?, ?) RETURNING id" u t (str "sync-apply-" (System/nanoTime))))
+          message (:id (one db/ds "INSERT INTO assistant_messages (chat_id, role, content)
+                                   VALUES (?, 'user', 'What is this?') RETURNING id" chat))
+          server-media (:id (one db/ds "INSERT INTO media (user_id, kind, sha256, mime_type, byte_size, bytes)
+                                        VALUES (?, 'image', ?, 'image/png', 1, '\\x00') RETURNING id" u sha))
+          desktop-media (+ start 1)
+          desktop-image (+ start 2)
+          desktop-run (+ start 3)
+          media-row {"t" "media" "k" {"id" desktop-media}
+                     "r" {"id" desktop-media "user_id" u "kind" "image" "sha256" sha "mime_type" "image/png"
+                          "byte_size" 1 "mtime" (at 0) "usn" -1}
+                     "b" {"bytes" {}}}
+          image-row {"t" "assistant_message_images" "k" {"id" desktop-image}
+                     "r" {"id" desktop-image "message_id" message "media_id" desktop-media "ord" 0
+                          "mtime" (at 0) "usn" -1}}
+          run-row {"t" "assistant_runs" "k" {"id" desktop-run}
+                   "r" {"id" desktop-run "run_uuid" (str (random-uuid)) "chat_id" chat "kind" "answer"
+                        "status" "failed" "user_message_id" message "provider_session_id" "s"
+                        "request_snapshot"
+                        {"messages" [{"role" "user"
+                                      "content" [{"type" "text" "text" "What is this?"}
+                                                 {"type" "image_url"
+                                                  "image_url" {"url" (str "/api/media/" desktop-media)}}]}]}
+                        "mtime" (at 0) "usn" -1}}
+          result (upload! u (xmin) [media-row image-row run-row])]
+      (is (= {:media {desktop-media server-media}} (:remaps result)))
+      (is (= server-media
+             (:media_id (one db/ds "SELECT media_id FROM assistant_message_images WHERE id = ?" desktop-image)))
+        "the image row names the server's media row")
+      (is (= [{"type" "text" "text" "What is this?"}
+              {"type" "image_url" "image_url" {"url" (str "/api/media/" server-media)}}]
+             (-> (one db/ds "SELECT request_snapshot::text AS s FROM assistant_runs WHERE id = ?" desktop-run)
+               :s json/parse-string (get-in ["messages" 0 "content"])))
+        "the run snapshot names the server's media row, and its text part is unchanged"))))
+
 ;; ── Class 5 ────────────────────────────────────────────────────────
 
 (deftest class-5-a-colliding-mask-ordinal-is-reminted

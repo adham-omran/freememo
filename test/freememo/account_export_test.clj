@@ -54,3 +54,39 @@
         (finally
           (.delete out)
           (jdbc/execute! db/ds ["DELETE FROM topic_files WHERE id = ?" f]))))))
+
+;; ── Attached Images (plans/assistant-enable-attaching-images.md D1, D4) ───
+
+(deftest a-chat-with-an-attached-image-exports-its-image-row-and-snapshot
+  (when (db-up?)
+    (let [u (:id (one "INSERT INTO users (username) VALUES (?) RETURNING id" (str "export-" (System/nanoTime))))
+          t (:id (one "INSERT INTO topics (user_id, title, kind, content) VALUES (?, 'doc', 'basic', '<p>c</p>') RETURNING id" u))
+          m (:id (one "INSERT INTO media (user_id, kind, sha256, mime_type, byte_size, bytes)
+                       VALUES (?, 'image', ?, 'image/png', 1, '\\x00') RETURNING id" u (format "%064x" (System/nanoTime))))
+          chat (:id (one "INSERT INTO assistant_chats (user_id, root_topic_id, provider_session_id)
+                          VALUES (?, ?, ?) RETURNING id" u t (str "export-" (System/nanoTime))))
+          msg (:id (one "INSERT INTO assistant_messages (chat_id, role, content) VALUES (?, 'user', 'What is this?') RETURNING id" chat))
+          img (:id (one "INSERT INTO assistant_message_images (message_id, media_id, ord) VALUES (?, ?, 0) RETURNING id" msg m))
+          snapshot {"messages" [{"role" "user"
+                                 "content" [{"type" "text" "text" "What is this?"}
+                                            {"type" "image_url" "image_url" {"url" (str "/api/media/" m)}}]}]}
+          _ (one "INSERT INTO assistant_runs (run_uuid, chat_id, kind, status, user_message_id, provider_session_id, request_snapshot)
+                  VALUES (?, ?, 'answer', 'failed', ?, 's', ?::jsonb) RETURNING id"
+              (str (random-uuid)) chat msg (json/generate-string snapshot))
+          out (File/createTempFile "export" ".zip")]
+      (try
+        (with-open [os (FileOutputStream. out)]
+          (export/write-archive! db/ds u os "http://test"))
+        (with-open [zip (ZipFile. out)]
+          (testing "the image row names its message, its media row and its position"
+            (is (= [{"id" img "message_id" msg "media_id" m "ord" 0}]
+                   (mapv #(select-keys % ["id" "message_id" "media_id" "ord"])
+                     (entity-lines zip :assistant_message_images)))))
+          (testing "the media row it names is in the archive, with its bytes"
+            (is (some #(= m (get % "id")) (entity-lines zip :media)))
+            (is (some? (.getEntry zip (fmt/blob-path :media m nil)))))
+          (testing "the run's snapshot names the image by its media URL"
+            (is (= snapshot (get (first (entity-lines zip :assistant_runs)) "request_snapshot")))))
+        (finally
+          (.delete out)
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" u]))))))
