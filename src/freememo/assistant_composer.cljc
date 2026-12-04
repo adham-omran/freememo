@@ -140,6 +140,9 @@
         ;; (plans/assistant-enable-attaching-images.md D9). Listeners only,
         ;; no DOM, on the whole composer.
         (attachments/PasteAndDrop !attachments !error)
+        ;; The palette's "Attach image" opens the picker while this composer
+        ;; is mounted. No DOM.
+        (attachments/PalettePicker)
         ;; Outside the Input! `e/amb` below, for the prop-loss reason recorded
         ;; there. Cancelling is browser state only, so it needs no token.
         (when-let [fork (active-pending-fork (e/watch !pending-fork) active)]

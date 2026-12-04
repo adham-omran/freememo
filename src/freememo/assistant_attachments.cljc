@@ -25,6 +25,11 @@
    The side-question panel has no attachments (D20): it stores nothing, so an
    image there would have no message to belong to.
 
+   Command palette (docs/feature-obligations.md): \"Attach image\" opens the
+   same picker as the button. `PalettePicker` publishes it while the composer
+   is mounted, which is while the pane is open, so the palette lists the entry
+   only then.
+
    Context menu (docs/feature-obligations.md): a thumbnail, in the strip or in
    the transcript, gets no context-menu target. It keeps the browser's own
    image menu (D11)."
@@ -33,6 +38,7 @@
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
    [freememo.assistant-images :as images]
+   [freememo.command-bus :as bus]
    [freememo.tooltip :as tooltip]
    #?(:cljs [freememo.editor-actions :as editor-actions])))
 
@@ -412,6 +418,17 @@
         (tooltip/Tooltip! "Attach image" :aria? true)
         (dom/text "+")
         (dom/On "click" (fn [_] (open-picker!)) nil)))))
+
+(e/defn PalettePicker
+  "Publish the picker for the palette's \"Attach image\" while mounted (D9),
+   and retract it on unmount. Mount it once, in the main composer. No DOM."
+  []
+  (e/client
+    ;; A fn of this mount's own, so a remount's late unmount cannot retract
+    ;; the next mount's picker.
+    (let [open! (fn [] (open-picker!))]
+      (e/on-unmount #(bus/retract-ctx-value! :open-assistant-image-picker! open!))
+      (bus/publish-ctx! {:open-assistant-image-picker! open!}))))
 
 (e/defn PasteAndDrop
   "Paste and drop for the element it is called in, the composer (D9). Each

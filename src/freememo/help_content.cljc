@@ -464,6 +464,9 @@
             {:label "Reference another document"
              :detail "Type @ in the composer and pick a document. The menu stays above the composer, and the selected document becomes a removable chip."
              :commands #{}}
+            {:label "Attach an image"
+             :detail "Paste an image into the composer, drop an image file on it, or select + beside Send. While the panel is open, the palette command Attach image opens the same file picker. A message can hold 4 images of PNG, JPEG, WebP, GIF or AVIF, each up to 10 MiB, and can be sent with no text. Each image shows above the composer with a button that removes it, and under your message in the chat, where selecting it opens the full image in a new tab."
+             :commands #{:attach-assistant-image}}
             {:label "Check source evidence"
              :detail "Select an evidence link to read its retained excerpt. Evidence from another document includes Open document in new tab."
              :commands #{}}
