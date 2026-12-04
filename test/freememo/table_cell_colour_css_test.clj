@@ -17,7 +17,8 @@
   (:require
    [clojure.java.io :as io]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]))
+   [clojure.test :refer [deftest is testing]]
+   [freememo.wcag-contrast :refer [contrast luminance rgb]]))
 
 (def ^:private css-path "resources/public/freememo/index.css")
 
@@ -105,7 +106,7 @@
   [css]
   (for [[selectors _] (rules (top-level css))
         s selectors
-        :when (and (re-find #"td (?:a)?\[style\*=\"background-color\"\]" s)
+        :when (and (re-find #"\btd\b[^,]*\[style\*=\"background-color\"\]" s)
                    (not (str/starts-with? s "body[data-theme=\"dark\"]")))]
     s))
 
@@ -136,25 +137,11 @@
 
 ;; --- Contrast -----------------------------------------------------------------
 
-(defn- rgb [hex]
-  (let [h (subs hex 1)
-        h (if (= 3 (count h)) (apply str (mapcat #(vector % %) h)) h)]
-    (mapv #(Integer/parseInt (subs h % (+ % 2)) 16) [0 2 4])))
-
 (defn- dim
   "`[r g b]` through `brightness(factor)`: each sRGB channel scaled, as Chrome
    paints it."
   [factor channels]
   (mapv #(min 255 (Math/round (double (* factor %)))) channels))
-
-(defn- luminance [[r g b]]
-  (let [ch (fn [c] (let [c (/ c 255.0)]
-                     (if (<= c 0.04045) (/ c 12.92) (Math/pow (/ (+ c 0.055) 1.055) 2.4))))]
-    (+ (* 0.2126 (ch r)) (* 0.7152 (ch g)) (* 0.0722 (ch b)))))
-
-(defn- contrast [a b]
-  (let [[hi lo] (sort > [(luminance a) (luminance b)])]
-    (/ (+ hi 0.05) (+ lo 0.05))))
 
 (def ^:private wikipedia-cell-colours
   "World Cup group tables (#BBF3BB advance, #BBF3FF, #FFBBBB, #FFFFBB) and the
@@ -190,6 +177,10 @@
   (testing "an ungated rule on a link that carries the colour is a light-mode change"
     (is (= [(:on-link coloured-link)]
            (vec (light-mode-cell-filters (str (:on-link coloured-link) "{color:#111}"))))))
+  (testing "any other path from a cell to a coloured span is a light-mode change"
+    (is (= [".ql-editor td span[style*=\"background-color\"]" ".ql-editor td > [style*=\"background-color\"]"]
+           (vec (light-mode-cell-filters (str ".ql-editor td span[style*=\"background-color\"]{filter:none}"
+                                              ".ql-editor td > [style*=\"background-color\"]{filter:none}"))))))
   (testing "the explicit gate is not a light-mode change"
     (is (= [] (vec (light-mode-cell-filters (str explicit-dark "{filter:brightness(.65)}"))))))
   (testing "a rule inside the dark media block is found, and a missing one is not"
