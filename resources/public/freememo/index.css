@@ -7455,6 +7455,40 @@ body[data-theme="dark"] .ql-editor [style*="color:"]:not([style*="background-col
     color: var(--color-text-primary) !important;
 }
 
+/* Imported table-cell colours glare on the dark page: Wikipedia's pastels
+   (#BBF3BB win, #FFBBBB loss, 120 times in one World Cup article) reach Quill
+   as a highlight span around the cell's text. Dark mode only, dim that span
+   with a filter. The stored colour is never rewritten, the hue (the meaning)
+   stays, and light mode keeps every authored colour, like the text-colour rule
+   above.
+
+   brightness(0.65) leaves at most 40% of each colour's luminance, and keeps
+   the forced dark text at 4.5:1 or more on every Wikipedia cell colour (#111
+   on #FFBBBB is 5.3:1 after dimming, the lowest). Inverting, as Wikipedia's
+   night mode does, turns #BBF3BB into #002C00, which cannot be told from the
+   dark card. Scope: cells only; a highlight in running text keeps its colour.
+
+   A link inside such a span (World Cup team names) would keep the dark-theme
+   link blue #60a5fa, 2.02:1 on #BBF3BB and 1.82:1 once dimmed. It takes the
+   span's #111 instead and keeps its underline. When the link is the cell's
+   only content, Quill writes the colours on the `<a>` itself, hence the second
+   selector. Both beat the `.ql-bubble .ql-editor a` link colour, at (0,3,4)
+   and (0,3,3) against (0,2,1).
+   table_cell_colour_css_test pins both shapes and the contrast. See
+   plans/tables-are-boken-in-dark-mode-in-viewer/issues/04-pale-imported-cell-colours-in-dark-mode.md. */
+@media (prefers-color-scheme: dark) {
+    body:not([data-theme="light"]) .ql-editor td [style*="background-color"] {
+        filter: brightness(0.65);
+    }
+    body:not([data-theme="light"]) .ql-editor td [style*="background-color"] a,
+    body:not([data-theme="light"]) .ql-editor td a[style*="background-color"] { color: #111; }
+}
+body[data-theme="dark"] .ql-editor td [style*="background-color"] {
+    filter: brightness(0.65);
+}
+body[data-theme="dark"] .ql-editor td [style*="background-color"] a,
+body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111; }
+
 /* Reference-list links in imported documents: give the anchor a ≥24px hit box
    (WCAG 2.5.8) — list rows of stacked short citation links measured 18.5px. */
 .ql-editor li > a {
