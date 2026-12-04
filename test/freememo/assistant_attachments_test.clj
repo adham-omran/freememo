@@ -129,7 +129,7 @@
         (attachments/refusal-message {:reason :too-large})))
   (is (= "This image is over 2.5 MiB"
         (attachments/refusal-message {:reason :too-large :limit (* 5 512 1024)})))
-  (is (= "A message can hold 4 images"
+  (is (= "A message can hold at most 4 images"
         (attachments/refusal-message {:reason :too-many})))
   (is (= "Your storage is full"
         (attachments/refusal-message {:reason :over-quota})))
