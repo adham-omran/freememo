@@ -34,13 +34,30 @@
   [chars]
   (long (Math/ceil (/ (double chars) chars-per-token))))
 
+(def image-tokens
+  "The estimated tokens of one `image_url` part, whatever its size or URL
+   (plans/assistant-enable-attaching-images.md D8). A first guess: tune it from
+   the `prompt_tokens` that the preset models report for one test image
+   (ticket 10 of that plan). The context meter needs no copy of it, because it
+   shows the provider's own count (`freememo.assistant-context-usage`)."
+  1500)
+
+(defn- part-chars
+  "The characters one content part counts as. An `image_url` part counts
+   `image-tokens` in characters, so a data URL's length never counts."
+  [part]
+  (if (= "image_url" (:type part))
+    (* image-tokens chars-per-token)
+    (count (str (:text part)))))
+
 (defn content-chars
-  "The characters of one message's content: a string, or a vector of text
-   parts as `with-cache-breakpoint` makes."
+  "The characters of one message's content: a string, or a vector of parts,
+   each a text part (as `with-cache-breakpoint` makes) or an `image_url` part.
+   An image part counts as `image-tokens` tokens."
   [content]
   (if (string? content)
     (count content)
-    (reduce + 0 (map #(count (str (:text %))) content))))
+    (reduce + 0 (map part-chars content))))
 
 (defn request-tokens
   "The estimated tokens of a provider request's `messages`."
