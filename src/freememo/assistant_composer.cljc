@@ -136,6 +136,10 @@
                         (replace-composer-draft! !draft (:completion command)))]
       (dom/div
         (dom/props {:class "assistant-panel__composer-shell"})
+        ;; A pasted or dropped image attaches as the button's does
+        ;; (plans/assistant-enable-attaching-images.md D9). Listeners only,
+        ;; no DOM, on the whole composer.
+        (attachments/PasteAndDrop !attachments !error)
         ;; Outside the Input! `e/amb` below, for the prop-loss reason recorded
         ;; there. Cancelling is browser state only, so it needs no token.
         (when-let [fork (active-pending-fork (e/watch !pending-fork) active)]

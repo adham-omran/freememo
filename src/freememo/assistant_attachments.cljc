@@ -7,10 +7,17 @@
 
      {:client-id \"uuid\" :url \"blob:…\" :media-id nil-or-long}
 
-   `:url` is a local object URL of the chosen file, so the thumbnail shows at
+   `:url` is a local object URL of the checked image, so the thumbnail shows at
    once. `:media-id` is nil while the image uploads through
    `editor-actions/upload-media-blob!`, and the media row's id after. A send
    carries `media-ids`, and waits while any item uploads.
+
+   A file reaches the strip from the attach button, a paste or a drop
+   (`PasteAndDrop`), through `attach-files!`. That checks it first, in order:
+   its type, a conversion of AVIF to WebP, a scale to a 2048 px long edge,
+   10 MiB, then 4 images to a message (D12, D13, D14). The decisions are pure
+   fns. Each refusal, and a refused upload, shows in the composer's inline
+   error (D16).
 
    An object URL is released when neither the strip nor the optimistic echo
    shows it (`ObjectUrlRelease`).
@@ -32,8 +39,8 @@
 ;; ── The strip as data ───────────────────────────────────────────────────────
 
 (def accept
-  "The file input's `accept` list. AVIF is stored as uploaded until ticket 08
-   converts it, and the server's checks refuse it at the send."
+  "The file input's `accept` list: the types `type-decision` lets on, AVIF
+   among them, because the browser converts it to WebP."
   "image/png,image/jpeg,image/webp,image/gif,image/avif")
 
 (defn add-uploading
@@ -104,10 +111,120 @@
 
 (defn remove-name [index] (str "Remove attached image " (inc index)))
 
-(defn upload-error
-  "The composer's inline error for an upload that failed with `message`."
-  [message]
-  (str "The image did not upload: " message))
+;; ── Checks before the upload (D12, D13, D14) ────────────────────────────────
+;;
+;; A file goes through them in this order: its type, a conversion, a scale,
+;; its size, then the count of the message. Each refusal is a map
+;; `{:reason …}` that `refusal-message` words for the composer's inline error
+;; (D16).
+
+(def max-images
+  "How many Attached Images one message holds (D14)."
+  4)
+
+(def max-image-bytes
+  "The largest image the composer uploads, after any conversion or scale
+   (D13): 10 MiB, the limit image import uses."
+  (* 10 1024 1024))
+
+(def max-edge
+  "The long edge, in pixels, that a larger image is scaled to (D13)."
+  2048)
+
+(def encoded-type
+  "The type a converted or scaled image is encoded as."
+  "image/webp")
+
+(def ^:private as-is-types #{"image/png" "image/jpeg" "image/webp" "image/gif"})
+
+(def ^:private converted-types #{"image/avif"})
+
+(defn type-decision
+  "What happens to a file of type `mime` (D12).
+   Post: :as-is for PNG, JPEG, WebP and GIF, which the providers take.
+         :convert for AVIF, which the browser encodes as WebP.
+         :refuse for any other type: SVG (the media route would serve it as a
+         same-origin script), BMP, TIFF and the rest."
+  [mime]
+  (cond
+    (as-is-types mime) :as-is
+    (converted-types mime) :convert
+    :else :refuse))
+
+(defn scaled-size
+  "The [width height] an image of `width` x `height` is scaled to, or nil
+   when its long edge is at most `max-edge` (D13).
+   Post: the long edge is `max-edge`, the ratio is kept, and neither side is
+         under 1 pixel."
+  [width height]
+  (let [long-edge (max width height)]
+    (when (> long-edge max-edge)
+      (let [ratio (/ max-edge long-edge)
+            side (fn [n] (max 1 (long (Math/round (double (* n ratio))))))]
+        [(side width) (side height)]))))
+
+(defn reencode?
+  "True when the browser must encode the image again, as `encoded-type`:
+   for a conversion, or for a scale to `size`."
+  [decision size]
+  (boolean (or (= :convert decision) size)))
+
+(defn too-large?
+  "True when an image of `byte-count` bytes is over `max-image-bytes`."
+  [byte-count]
+  (> byte-count max-image-bytes))
+
+(defn too-many?
+  "True when the strip `items` has no room for another image (D14)."
+  [items]
+  (>= (count items) max-images))
+
+(defn admit
+  "`items` with a new image at the end, still uploading, or nil when the
+   message holds `max-images` already."
+  [items client-id url]
+  (when-not (too-many? items)
+    (add-uploading items client-id url)))
+
+(defn- mib
+  "`byte-count` in MiB, for a reader: whole when it is whole, else one decimal."
+  [byte-count]
+  (let [tenths (Math/round (double (/ (* 10 byte-count) (* 1024 1024))))]
+    (if (zero? (mod tenths 10))
+      (str (quot tenths 10))
+      (str (quot tenths 10) "." (mod tenths 10)))))
+
+(defn refusal-message
+  "The composer's inline error for the refusal `{:reason :limit}` (D16).
+   `:limit` is the byte limit of a :too-large refusal, `max-image-bytes`
+   when absent."
+  [{:keys [reason limit]}]
+  (case reason
+    :unsupported-type "Attach a PNG, JPEG, WebP, GIF or AVIF image"
+    :too-large (str "This image is over " (mib (or limit max-image-bytes)) " MiB")
+    :too-many (str "A message can hold " max-images " images")
+    :over-quota "Your storage is full"
+    "The image did not upload, try again"))
+
+(defn upload-refusal
+  "The refusal for an upload that `/api/upload-media` refused with `code`
+   and, for \"file-too-large\", the byte `limit`."
+  [code limit]
+  (case code
+    "over-quota" {:reason :over-quota}
+    "file-too-large" (cond-> {:reason :too-large} limit (assoc :limit limit))
+    {:reason :upload-failed}))
+
+(defn pasted-files
+  "The clipboard items, as maps with `:kind`, that attach: each file. A paste
+   of text alone attaches nothing and stays a text paste (D9)."
+  [items]
+  (filterv #(= "file" (:kind %)) items))
+
+(defn file-drag?
+  "True when a drag's `types` carry files, so the composer takes the drop."
+  [types]
+  (boolean (some #{"Files"} types)))
 
 ;; ── Browser effects ─────────────────────────────────────────────────────────
 
@@ -123,25 +240,131 @@
              false)
      :clj false))
 
+#?(:cljs
+   (defn- refused [reason] (js/Promise.resolve {:refusal {:reason reason}})))
+
+#?(:cljs
+   (defn- encode!
+     "A Promise of `bitmap` drawn at `size` and encoded as `encoded-type`."
+     [bitmap [width height]]
+     (js/Promise.
+       (fn [resolve reject]
+         (let [canvas (.createElement js/document "canvas")]
+           (set! (.-width canvas) width)
+           (set! (.-height canvas) height)
+           (.drawImage (.getContext canvas "2d") bitmap 0 0 width height)
+           (.toBlob canvas
+             (fn [blob]
+               (if blob (resolve blob) (reject (js/Error. "no encoder"))))
+             encoded-type 0.9))))))
+
+#?(:cljs
+   (defn- prepare!
+     "A Promise of `{:blob b}`, the image to upload for `file`, or of
+      `{:refusal r}`. Runs the type, conversion, scale and size checks in
+      that order (D12, D13). A file the browser cannot decode is refused as
+      an unsupported type."
+     [^js file]
+     (let [decision (type-decision (.-type file))]
+       (if (= :refuse decision)
+         (refused :unsupported-type)
+         (-> (js/createImageBitmap file)
+           (.then (fn [^js bitmap]
+                    (let [width (.-width bitmap)
+                          height (.-height bitmap)
+                          size (scaled-size width height)]
+                      (if (reencode? decision size)
+                        (.finally (encode! bitmap (or size [width height]))
+                          #(.close bitmap))
+                        (do (.close bitmap) file)))))
+           (.then (fn [^js blob]
+                    (if (too-large? (.-size blob))
+                      {:refusal {:reason :too-large}}
+                      {:blob blob}))
+             (fn [_] {:refusal {:reason :unsupported-type}})))))))
+
+#?(:cljs
+   (defn- attach-one!
+     "A Promise that checks `file`, then attaches and uploads it."
+     [file !attachments !error]
+     (-> (prepare! file)
+       (.then
+         (fn [{:keys [blob refusal]}]
+           (if refusal
+             (reset! !error (refusal-message refusal))
+             (let [client-id (str (random-uuid))
+                   url (js/URL.createObjectURL blob)
+                   [before after] (swap-vals! !attachments
+                                    #(or (admit % client-id url) %))]
+               (if (= before after)
+                 (do (js/URL.revokeObjectURL url)
+                   (reset! !error (refusal-message {:reason :too-many})))
+                 ;; Not awaited: the next file is checked while this uploads.
+                 (-> (editor-actions/upload-media-blob! blob)
+                   (.then (fn [media-url]
+                            (if-let [media-id (url-media-id media-url)]
+                              (swap! !attachments mark-uploaded client-id media-id)
+                              (throw (js/Error. "the server named no image.")))))
+                   (.catch (fn [^js error]
+                             (swap! !attachments remove-attachment client-id)
+                             (reset! !error
+                               (refusal-message
+                                 (upload-refusal (.-code error) (.-limit error)))))))))))))))
+
 (defn attach-files!
-  "Attach each of `files` to the strip in `!attachments`, and upload it.
-   Post: each file shows at once, from an object URL. An upload that succeeds
-         fills in its media id. One that fails leaves no thumbnail, and puts
-         its reason in `!error`."
+  "Check each of `files`, in order, and attach and upload each that passes:
+   its type, a conversion of AVIF to WebP, a scale to a `max-edge` long edge,
+   its size, then the count of the message (D12, D13, D14). The button, a
+   paste and a drop all come here.
+   Post: each attached image shows at once, from an object URL. An upload
+         that succeeds fills in its media id. A refused file, or an upload
+         that fails, leaves no thumbnail and puts its reason in `!error`
+         (D16)."
   [files !attachments !error]
   #?(:cljs
-     (doseq [file files]
-       (let [client-id (str (random-uuid))
-             url (js/URL.createObjectURL file)]
-         (swap! !attachments add-uploading client-id url)
-         (-> (editor-actions/upload-media-blob! file)
-           (.then (fn [media-url]
-                    (if-let [media-id (url-media-id media-url)]
-                      (swap! !attachments mark-uploaded client-id media-id)
-                      (throw (js/Error. "the server named no image.")))))
-           (.catch (fn [error]
-                     (swap! !attachments remove-attachment client-id)
-                     (reset! !error (upload-error (.-message error))))))))
+     (reduce (fn [chain file]
+               (.then chain #(attach-one! file !attachments !error)))
+       (js/Promise.resolve nil) files)
+     :clj nil))
+
+(defn paste-files!
+  "Attach each file a paste into the composer carries (D9).
+   Post: a paste with a file attaches it, and puts no text in the field. A
+         paste of text alone is left to the browser, as a text paste."
+  [event !attachments !error]
+  #?(:cljs
+     (let [^js data (.-clipboardData event)
+           files (->> (pasted-files
+                        (map (fn [^js item] {:kind (.-kind item) :item item})
+                          (some-> data .-items js/Array.from array-seq)))
+                   (keep #(.getAsFile ^js (:item %)))
+                   vec)]
+       (when (seq files)
+         (.preventDefault event)
+         (attach-files! files !attachments !error)))
+     :clj nil))
+
+(defn drag-over!
+  "Let the composer take a drag that carries files. A drag of text alone is
+   left to the browser."
+  [event]
+  #?(:cljs
+     (let [^js data (.-dataTransfer event)]
+       (when (and data (file-drag? (array-seq (js/Array.from (.-types data)))))
+         (.preventDefault event)
+         (set! (.-dropEffect data) "copy")))
+     :clj nil))
+
+(defn drop-files!
+  "Attach each file dropped on the composer (D9). A drop of something that
+   is not a file is left to the browser."
+  [event !attachments !error]
+  #?(:cljs
+     (let [^js data (.-dataTransfer event)
+           files (when data (vec (array-seq (js/Array.from (.-files data)))))]
+       (when (seq files)
+         (.preventDefault event)
+         (attach-files! files !attachments !error)))
      :clj nil))
 
 (defn release-unshown!
@@ -189,6 +412,16 @@
         (tooltip/Tooltip! "Attach image" :aria? true)
         (dom/text "+")
         (dom/On "click" (fn [_] (open-picker!)) nil)))))
+
+(e/defn PasteAndDrop
+  "Paste and drop for the element it is called in, the composer (D9). Each
+   effect runs from its event, and a file goes through `attach-files!`, as
+   one the button picks does."
+  [!attachments !error]
+  (e/client
+    [(dom/On "paste" (fn [event] (paste-files! event !attachments !error)) nil)
+     (dom/On "dragover" (fn [event] (drag-over! event)) nil)
+     (dom/On "drop" (fn [event] (drop-files! event !attachments !error)) nil)]))
 
 (e/defn AttachmentStrip
   "The thumbnails of the Attached Images above the text field (D10). It
