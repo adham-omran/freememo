@@ -102,3 +102,18 @@
         (reset! editor/!saved-edit-id saved)
         (reset! editor/!held-topic-id held)
         (reset! editor/!editor-state state)))))
+
+(deftest the-session-finds-its-topic-by-id
+  ;; Done bumps :refresh, and the re-read queue drops every topic done or
+  ;; reviewed today. An index into it skipped topics; the passed set does not.
+  (let [row (fn [id] {:topics/id id})
+        before [(row 1) (row 2) (row 3) (row 4)]]
+    (testing "Next on 1 shows 2"
+      (is (= 2 (:topics/id (first (subset-review/remaining-queue before #{1}))))))
+    (testing "Done on 2 after Next on 1: the re-read drops 1 and 2, and 3 shows"
+      (is (= 3 (:topics/id (first (subset-review/remaining-queue
+                                    [(row 3) (row 4)] #{1}))))))
+    (testing "a passed topic the queue still holds is not shown again"
+      (is (= [3 4] (map :topics/id (subset-review/remaining-queue before #{1 2})))))
+    (testing "nil while the queue loads"
+      (is (= [] (subset-review/remaining-queue nil #{}))))))
