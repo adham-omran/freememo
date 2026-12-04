@@ -128,7 +128,10 @@
                                 (form-contains? % (call-of? 'attachments/AttachButton))))
                      last)]
         (is (some? footer))
-        (is ((call-of? 'forms/Button!) (last footer)))))))
+        (is ((call-of? 'forms/Button!) (last footer)))))
+    (testing "paste and drop listen on the whole composer, outside the amb (D9)"
+      (is (form-contains? composer (call-of? 'attachments/PasteAndDrop)))
+      (is (not (form-contains? (first ambs) (call-of? 'attachments/PasteAndDrop)))))))
 
 (deftest side-question-panel-has-no-attach-control
   (let [source (slurp "src/freememo/assistant_side_question.cljc")]

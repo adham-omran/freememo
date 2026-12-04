@@ -405,7 +405,9 @@
           upload filename's extension; the server reads the Blob's own type).
    Post : resolves to \"/api/media/<id>\"; rejects with a js/Error whose message
           is safe to show a user — the server's own :error text when it sent one
-          (e.g. the per-file size cap), else the status code.
+          (e.g. the per-file size cap), else the status code. The error's
+          `.code` and `.limit` carry the server's own, when it sent them
+          (\"over-quota\", \"file-too-large\" with its byte limit).
    Inv  : mutates no DOM."
   [blob]
   #?(:cljs
@@ -422,9 +424,12 @@
                     (.then (fn [^js j]
                              (if (and (.-ok r) (.-id j))
                                (str "/api/media/" (.-id j))
-                               (throw (js/Error. (or (.-error j)
-                                                   (str "Upload failed ("
-                                                     (.-status r) ")"))))))))))))
+                               (let [error (js/Error. (or (.-error j)
+                                                        (str "Upload failed ("
+                                                          (.-status r) ")")))]
+                                 (set! (.-code error) (.-code j))
+                                 (set! (.-limit error) (.-limit j))
+                                 (throw error))))))))))
      :clj nil))
 
 (defn upload-pasted-image!
