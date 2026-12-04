@@ -5,8 +5,10 @@
    on the dark editor background, so the grid all but vanished in dark mode.
    index.css overrides the colour with `--color-border-strong` under the
    bubble-theme prefix, because Quill's stylesheets load after index.css and
-   a bare `.ql-editor td` would lose at equal specificity. This test reads
-   index.css as text and keeps that override in place. See
+   a bare `.ql-editor td` would lose at equal specificity. The code pane's
+   rendered Markdown cells (`.code-pane-rendered :is(th, td)`) use the same
+   token, not `--color-border` (1.42:1 dark, 1.32:1 light). This test reads
+   index.css as text and keeps both rules in place. See
    plans/tables-are-boken-in-dark-mode-in-viewer.md."
   (:require
    [clojure.java.io :as io]
@@ -77,6 +79,19 @@
     (testing "the override sets only the border colour, so Quill keeps width, style and padding"
       (is (every? #(= #{"border-color"} (set (keys %))) (rules-for css quill-cell))))))
 
+(def ^:private code-pane-cell ".code-pane-rendered :is(th, td)")
+
+(defn- code-pane-cell-colours [css]
+  (keep border-colour (rules-for css code-pane-cell)))
+
+(deftest code-pane-cells-use-the-strong-border-token
+  (let [colours (code-pane-cell-colours (slurp (io/file css-path)))]
+    (testing "the code pane's rendered cell rule exists and sets a border"
+      (is (seq colours)))
+    (testing "its border colour is --color-border-strong, not the 1.42:1 --color-border"
+      (is (every? #(uses-token? % "--color-border-strong") colours) (pr-str colours))
+      (is (not-any? #(uses-token? % "--color-border") colours) (pr-str colours)))))
+
 (deftest the-strong-border-token-switches-with-the-theme
   (let [css (slurp (io/file css-path))
         definition (some (fn [[_ body]] (get (declarations body) "--color-border-strong"))
@@ -95,6 +110,13 @@
                               "$1--color-border")]
         (is (not= (hash css) (hash weak)) "the replacement found the rule")
         (is (not-every? #(uses-token? % "--color-border-strong") (quill-cell-colours weak)))))
+    (testing "the weak token fails the code pane check"
+      (let [weak (str/replace css
+                              #"(\.code-pane-rendered :is\(th, td\)\s*\{[^}]*)--color-border-strong"
+                              "$1--color-border")]
+        (is (not= (hash css) (hash weak)) "the replacement found the rule")
+        (is (some #(uses-token? % "--color-border") (code-pane-cell-colours weak)))
+        (is (not-every? #(uses-token? % "--color-border-strong") (code-pane-cell-colours weak)))))
     (testing "reformatted whitespace still parses"
       (is (= ["var(--color-border-strong)"]
              (vec (quill-cell-colours ".ql-bubble   .ql-editor\n td{\n  border-color :  var(--color-border-strong) ;\n}")))))
