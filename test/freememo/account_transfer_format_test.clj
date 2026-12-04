@@ -53,9 +53,9 @@
 
 ;; ── Entity order (§5.2.1) ──────────────────────────────────────────
 
-(deftest entity-tables-is-a-set-of-52-in-a-fixed-order
-  (is (= 52 (count fmt/entity-tables)))
-  (is (= 52 (count (set fmt/entity-tables))) "no table may appear twice"))
+(deftest entity-tables-is-a-set-of-53-in-a-fixed-order
+  (is (= 53 (count fmt/entity-tables)))
+  (is (= 53 (count (set fmt/entity-tables))) "no table may appear twice"))
 
 (defn- before?
   "Whether `a` precedes `b` in `entity-tables`. Pre: both are members."
@@ -109,6 +109,8 @@
              [:assistant_checkpoints :assistant_runs]
              [:assistant_checkpoints :assistant_messages]
              [:assistant_evidence :assistant_runs]
+             [:assistant_message_images :assistant_messages]
+             [:assistant_message_images :media]
              [:kg_facts :kg_entities]
              [:kg_facts :kg_predicates]
              [:kg_facts :topics]
@@ -274,3 +276,21 @@
                 "blobs/topic_files/0.main" "entities/topics.ndjson"
                 "blobs/../manifest.edn"]]
     (is (nil? (fmt/parse-blob-path path)) (str "path: " (pr-str path)))))
+
+;; ── Sync owner paths ───────────────────────────────────────────────
+
+(deftest every-synced-table-has-an-owner-path
+  ;; `sync-schema/install!` asserts this at boot, against a live database.
+  ;; This test says it with none, so a new synced table fails here first.
+  (let [owner-paths @(requiring-resolve 'freememo.sync-schema/owner-paths)]
+    (doseq [table fmt/synced-tables]
+      (is (contains? owner-paths table)
+        (str (name table) " is synced, so sync-schema/owner-paths needs an entry")))
+    (is (= [["message_id" :assistant_messages]] (owner-paths :assistant_message_images)))))
+
+(deftest attached-image-rows-remap-their-message-and-media
+  (let [fk-columns @(requiring-resolve 'freememo.account-import/fk-columns)
+        required @(requiring-resolve 'freememo.account-import/required-fk-columns)]
+    (is (= {:message_id :assistant_messages :media_id :media}
+          (fk-columns :assistant_message_images)))
+    (is (= #{:message_id :media_id} (required :assistant_message_images)))))

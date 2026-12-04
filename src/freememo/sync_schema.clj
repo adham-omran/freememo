@@ -82,6 +82,7 @@
    :assistant_runs [["chat_id" :assistant_chats]]
    :assistant_checkpoints [["chat_id" :assistant_chats]]
    :assistant_evidence [["run_id" :assistant_runs]]
+   :assistant_message_images [["message_id" :assistant_messages]]
    :kg_entities ["user_id"]
    :kg_predicates ["user_id"]
    :kg_facts ["user_id"]
