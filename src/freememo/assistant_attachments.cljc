@@ -44,10 +44,18 @@
 
 ;; ── The strip as data ───────────────────────────────────────────────────────
 
+(def ^:private as-is-types
+  "The types uploaded as they are: the ones the server accepts on a send."
+  images/accepted-mime-types)
+
+(def ^:private converted-types
+  "The types the browser converts to WebP before upload."
+  #{"image/avif"})
+
 (def accept
   "The file input's `accept` list: the types `type-decision` lets on, AVIF
    among them, because the browser converts it to WebP."
-  "image/png,image/jpeg,image/webp,image/gif,image/avif")
+  (str/join "," (sort (concat as-is-types converted-types))))
 
 (defn add-uploading
   "`items` with a new image at the end, still uploading."
@@ -78,8 +86,7 @@
 (defn url-media-id
   "The media id that the upload URL `/api/media/<id>` names, or nil."
   [url]
-  (when url
-    (images/part-media-id {:type "image_url" :image_url {:url url}})))
+  (images/url-media-id url))
 
 (defn sendable?
   "True when a send of `text`, `annotation-items` and `items` may go.
@@ -140,10 +147,6 @@
 (def encoded-type
   "The type a converted or scaled image is encoded as."
   "image/webp")
-
-(def ^:private as-is-types #{"image/png" "image/jpeg" "image/webp" "image/gif"})
-
-(def ^:private converted-types #{"image/avif"})
 
 (defn type-decision
   "What happens to a file of type `mime` (D12).
@@ -208,7 +211,7 @@
   (case reason
     :unsupported-type "Attach a PNG, JPEG, WebP, GIF or AVIF image"
     :too-large (str "This image is over " (mib (or limit max-image-bytes)) " MiB")
-    :too-many (str "A message can hold " max-images " images")
+    :too-many (str "A message can hold at most " max-images " images")
     :over-quota "Your storage is full"
     "The image did not upload, try again"))
 
@@ -239,7 +242,7 @@
 (defn open-picker!
   "Open the file picker of the open assistant composer.
    Post: true when a composer is open, so its picker opened. False otherwise.
-   Ticket 09's command-palette entry calls this."
+   The attach button and the \"Attach image\" palette command both call this."
   []
   #?(:cljs (if-let [input (.querySelector js/document (str "." input-class))]
              (do (.click input) true)
