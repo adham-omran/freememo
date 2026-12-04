@@ -121,6 +121,13 @@ Document**'s Branch is its whole tree.
 _Avoid_: Subtree (outside code), descendants (for the whole), children (for
 the whole)
 
+**Viewer**:
+The page that opens one topic outside a Learn Session, from the Library,
+Import, search, Continue or a link. It shows the topic's body, its toolbars,
+its cards and the panes around it. A Learn Session shows its topic in the
+**Topic View**, not the Viewer.
+_Avoid_: Reader, document page, editor (for the page)
+
 **Dismissed Topic**:
 A topic that Learn Sessions leave out while it stays in the Library, the
 **Hierarchy Panel** and search. Dismiss marks every topic in a **Branch**, and
@@ -135,15 +142,38 @@ The run of due topics that a user reads one after the other, started from the
 Learn page. The queue is fixed when the session starts.
 _Avoid_: Review session, study session, Learn page
 
+**Subset Review**:
+A run of the topics of one subtree of the Library, read one after the other
+like a Learn Session. Topics that are done or were reviewed today are left out.
+A due topic has its schedule advanced. A topic that is not due is only touched.
+_Avoid_: Subtree review, branch review
+
 **Next**:
-The action that ends the current topic in a Learn Session, schedules its next
-review, and shows the next topic in the queue.
+The action that ends the current topic in a Learn Session or a **Subset
+Review**, writes its schedule, and shows the next topic in the queue. It
+writes the **Pending Edit** first.
 _Avoid_: Advance, skip
+
+**Done**:
+The action that marks an extract as fully processed. In a Learn Session and
+in a **Subset Review** it also ends the topic and shows the next one, like
+**Next**, but it does not schedule a review.
+_Avoid_: Complete, finish, auto-advance (for the action)
+
+**Pending Edit**:
+The newest change to a topic's body that no save has written yet. **Next**,
+Postpone and **Done** write it before the session leaves the topic.
+_Avoid_: Dirty HTML, unsaved changes, draft
+
+**Auto-save**:
+The save that writes each edit to its topic while the reader types, with no
+action from the reader. A save of an older edit never replaces a newer one.
+_Avoid_: Background save, autosync
 
 **Topic View**:
 The part of the Learn Session screen that shows one topic: its body, its
 toolbars, its cards, and the panes around it.
-_Avoid_: Viewer, reader, topic page
+_Avoid_: Viewer (that is the page outside a Learn Session), reader, topic page
 
 ## Cards
 
