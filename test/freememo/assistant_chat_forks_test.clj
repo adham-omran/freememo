@@ -227,6 +227,25 @@
   (is (= 3 (budget/request-tokens [{:content [{:type "text" :text "abcdefghij"}]}]))
     "a cached text part counts by its text"))
 
+(deftest an-image-part-counts-the-per-image-estimate
+  (is (= 1500 budget/image-tokens) "the first guess of D8")
+  (is (= (+ 10 (* 2 budget/image-tokens budget/chars-per-token))
+        (budget/content-chars [{:type "text" :text "abcdefghij"}
+                               {:type "image_url" :image_url {:url "/api/media/1"}}
+                               {:type "image_url" :image_url {:url "/api/media/2"}}]))
+    "the text plus two estimates, in characters")
+  (is (= (+ 3 (* 2 budget/image-tokens))
+        (budget/request-tokens
+          [{:role "user"
+            :content [{:type "text" :text "abcdefghij"}
+                      {:type "image_url" :image_url {:url "data:image/png;base64,AAAA"}}
+                      {:type "image_url" :image_url {:url "data:image/png;base64,AAAA"}}]}]))
+    "a data URL counts the estimate, not its length")
+  (is (= 10 (budget/content-chars "abcdefghij")) "a string counts as before")
+  (is (= 10 (budget/content-chars [{:type "text" :text "abcde"}
+                                   {:type "text" :text "fghij"}]))
+    "text parts count as before"))
+
 (deftest the-model-catalog-gives-the-top-providers-length
   (is (= {"a/one" 200000 "b/two" 64000}
         (model-context/catalog-lengths
