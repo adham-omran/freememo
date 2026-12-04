@@ -13,13 +13,14 @@
          `freememo.content-toolbar*` namespace, so the extract toolbar and the
          subset review can require it with no cycle. It requires only the
          editor, the merged-window helpers, the editor pane's save step and, on
-         the server, the Activity monitor."
+         the server, the Activity monitor and Telemere."
   (:require
    [freememo.rich-text-editor :as editor]
    [freememo.merged-window :as merged-window]
    [freememo.editor-pane :as editor-pane]
    [freememo.reading-anchor :as reading-anchor]
-   #?(:clj [freememo.activity :as activity])))
+   #?(:clj [freememo.activity :as activity])
+   #?(:clj [taoensso.telemere :as tel])))
 
 (defn pending-edit
   "The editor's edit that no save has acknowledged yet, or nil.
@@ -107,7 +108,11 @@
                    (let [text (or (activity/error-message error) "The edit was not saved.")]
                      (try
                        (activity/record-failure! user-id {:error text :what action :subject-id id})
-                       (catch Exception _ nil))
+                       ;; The banner row is lost; the log keeps the failure.
+                       (catch Exception e
+                         (tel/error! {:id ::record-failure-failed
+                                      :data {:user-id user-id :what action :subject-id id}}
+                           e)))
                      {:success false :error text}))]
        (try
          (let [saved (if pending
