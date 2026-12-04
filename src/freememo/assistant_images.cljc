@@ -75,16 +75,22 @@
   [media-id]
   {:type "image_url" :image_url {:url (str media-url-prefix media-id)}})
 
+(defn url-media-id
+  "The media id that the URL `/api/media/<id>` names, or nil for any other
+   URL, nil included."
+  [url]
+  (let [url (str url)]
+    (when (str/starts-with? url media-url-prefix)
+      (let [tail (subs url (count media-url-prefix))]
+        (when (re-matches #"\d+" tail)
+          #?(:clj (Long/parseLong tail) :cljs (js/parseInt tail 10)))))))
+
 (defn part-media-id
   "The media id that `part` names, or nil when it is not an `image_url` part
    with a `media-url-prefix` URL."
   [part]
   (when (= "image_url" (:type part))
-    (let [url (str (get-in part [:image_url :url]))]
-      (when (str/starts-with? url media-url-prefix)
-        (let [tail (subs url (count media-url-prefix))]
-          (when (re-matches #"\d+" tail)
-            #?(:clj (Long/parseLong tail) :cljs (js/parseInt tail 10))))))))
+    (url-media-id (get-in part [:image_url :url]))))
 
 (defn user-content
   "The content of a user turn with `text` and the Attached Images
