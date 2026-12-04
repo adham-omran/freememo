@@ -3539,6 +3539,25 @@ textarea:hover {
 }
 /* fm-rich-lists:end */
 
+/* Table cells outside an editor: the read-only card views (quiz turn, card
+   history, card compare) carry .fm-rich. Quill's cell rule is scoped under
+   .ql-editor, and a stored <table> carries no style, so without these rules a
+   table there drew no grid in either theme. --color-border-strong is 3.32:1
+   light and 3.52:1 dark on --color-bg-card. freememo-anki.css holds the same
+   block without the `.fm-rich ` prefix, where the token is undefined and the
+   #808080 fallback paints; rich_table_css_test fails when the two differ. */
+/* fm-rich-tables:start */
+.fm-rich table {
+    border-collapse: collapse;
+}
+
+.fm-rich td,
+.fm-rich th {
+    border: 1px solid var(--color-border-strong, #808080);
+    padding: 0.25em 0.6em;
+}
+/* fm-rich-tables:end */
+
 /* The bubble editor's native tooltip is replaced by our own floating card
    (freememo.format-menu). Hide Quill's — we keep the bubble theme only for its
    format wiring, not its (colliding) tooltip placement. */

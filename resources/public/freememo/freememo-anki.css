@@ -46,17 +46,25 @@ table {
 /* Cell borders and padding. Quill's table blots store a bare `<table>` with no
    style, and Anki's default `td` has neither border nor padding, so a pushed
    table rendered as unseparated text. `border-collapse` draws one line between
-   cells instead of two. The grey is translucent so one value reads on both the
-   light card and `.nightMode`. */
+   cells instead of two.
+
+   Anki defines no `--color-border-strong`, so it paints the fallback #808080.
+   That mid grey is 3.62:1 on the whitesmoke card and 3.39:1 or more on any
+   night-mode background up to #2f2f2f, so one value meets the 3:1 of WCAG
+   1.4.11 in both. The translucent rgba(128, 128, 128, 0.6) it replaces was
+   2.1:1 on white. index.css holds the same block under `.fm-rich`, where the
+   token resolves; rich_table_css_test fails when the two differ. */
+/* fm-rich-tables:start */
 table {
     border-collapse: collapse;
 }
 
 td,
 th {
-    border: 1px solid rgba(128, 128, 128, 0.6);
+    border: 1px solid var(--color-border-strong, #808080);
     padding: 0.25em 0.6em;
 }
+/* fm-rich-tables:end */
 
 /* A divider the user inserted into a field (the context menu's "Divider").
 
