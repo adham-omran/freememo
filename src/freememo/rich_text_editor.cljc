@@ -76,9 +76,33 @@
 ;; Toolbar consumers read the live value. EditorPane saves each edit off the reactor.
 ;; A saved snapshot remains until another body installs. Its acknowledgement
 ;; prevents repeated saves after navigation or a component remount.
-;; Shape: {:html string :topic-id id :save-scope map :edit-id string}.
+;; Shape: {:html string :topic-id id :save-scope map :edit-id string
+;;         :edit-seq int}. The save scope also holds `:client-id`.
 (defonce !dirty-html (atom nil))
 (defonce !saved-edit-id (atom nil))
+
+;; The order of edits within one page load (ADR-0007,
+;; plans/fix-open-risks/issues/02-editor-saves-ordered-per-document.md).
+;; `client-id` is made once per page load, and `!edit-seq` only grows. The
+;; server's order gate (`freememo.save-order`) drops a save whose seq is not
+;; higher than the last one written for the client and the document. An
+;; Electric reconnect keeps both, so the order holds across it.
+(defonce client-id (str (random-uuid)))
+(defonce !edit-seq (atom 0))
+
+(defn ack-saved-edit!
+  "A save of edit `edit-id` answered success: mark it saved when the editor
+   still holds that edit.
+
+   Post: `!saved-edit-id` is `edit-id` when it is the editor's current edit,
+         and unchanged otherwise. So an answer for an older edit, superseded
+         or not, never moves the saved-edit mark back. Returns :marked.
+   Inv : the one rule of the Auto-save and of the save-first actions (Next,
+         Postpone, Done)."
+  [edit-id]
+  (when (and edit-id (= edit-id (:edit-id @!dirty-html)))
+    (reset! !saved-edit-id edit-id))
+  :marked)
 
 ;; The topic whose Next or Postpone in a Learn Session is saving its edit, or
 ;; nil. The tap sets it, so the editor takes no edit from the tap until the next
@@ -89,7 +113,8 @@
 
 (defn publish-dirty! [html]
   (reset! !dirty-html
-    (merged-window/edit-entry @!editor-state html (str (random-uuid)))))
+    (merged-window/edit-entry @!editor-state html (str (random-uuid))
+      (swap! !edit-seq inc) client-id)))
 
 
 ;; Most recent non-empty in-editor selection range. Used as fallback when
@@ -479,11 +504,11 @@
        (.setAttribute (.-root editor) "dir" "auto")
        (when (and js/goog.DEBUG t0)
          (js/console.log "[Editor perf] init TOTAL:" (.toFixed (- (js/performance.now) t0) 1) "ms, html-len:" (count cleaned-html)))
-       ;; Immediate text-change: sets !dirty-html on every user edit. Other
-       ;; consumers (ToolbarBar's live-content, the unsaved-edits guard)
-       ;; need this un-debounced; editor_pane.cljc's auto-save is the one
-       ;; consumer that debounces its reaction to an idle pause before it
-       ;; writes to the DB — see that ns.
+       ;; Immediate text-change: sets !dirty-html on every user edit. Every
+       ;; consumer (ToolbarBar's live-content, the unsaved-edits guard and
+       ;; editor_pane.cljc's auto-save) reacts to each edit. The auto-save has
+       ;; no debounce: it starts a save on every edit, and the server's order
+       ;; gate (freememo.save-order) keeps an older save from landing last.
        ;; Text-change listener reads topic-id from !editor-state (mutable ref)
        ;; so it stays correct across page navigations without reinit
        (.on editor "text-change"

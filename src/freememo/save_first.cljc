@@ -25,7 +25,8 @@
   "The editor's edit that no save has acknowledged yet, or nil.
 
    Pre : client scope, read at the tap on Next, Postpone or Done.
-   Post: nil, or `{:html :save-scope :edit-id}` for an edit by `user-id`. The
+   Post: nil, or `{:html :save-scope :edit-id :edit-seq}` for an edit by
+         `user-id`. The seq goes to the server's order gate (ADR-0007). The
          save scope is the one captured when the edit was made, so the edit is
          written to the topic it was made in.
    Inv : the same test as the auto-save (`merged-window/save-needed?`). An edit
@@ -34,7 +35,7 @@
   [user-id]
   (let [dirty @editor/!dirty-html]
     (when (merged-window/save-needed? dirty user-id @editor/!saved-edit-id nil)
-      (select-keys dirty [:html :save-scope :edit-id]))))
+      (select-keys dirty [:html :save-scope :edit-id :edit-seq]))))
 
 (defn mark-edit-saved!
   "Tell the editor that the save of a save-first action (Next, Postpone,
@@ -42,11 +43,11 @@
    in-place body load see the edit as saved.
 
    Post: `editor/!saved-edit-id` is `edit-id` when the editor still holds that
-         edit. A newer edit is left to the auto-save. Returns :marked."
+         edit. A newer edit is left to the auto-save, so a superseded answer
+         never moves the mark back. Returns :marked.
+   Inv : the Auto-save's rule too (`editor/ack-saved-edit!`)."
   [edit-id]
-  (when (and edit-id (= edit-id (:edit-id @editor/!dirty-html)))
-    (reset! editor/!saved-edit-id edit-id))
-  :marked)
+  (editor/ack-saved-edit! edit-id))
 
 (defn hold-editor!
   "Hold the editor read-only for `topic-id` from the tap on Next or Postpone
@@ -96,8 +97,7 @@
        (try
          (let [saved (if pending
                        (editor-pane/save-editor-html!*
-                         (merge (:save-scope pending)
-                           {:user-id user-id :html (:html pending)}))
+                         (editor-pane/save-map pending user-id))
                        {:success true})]
            (if (:success saved)
              (do (act!)
