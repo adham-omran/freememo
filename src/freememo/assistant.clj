@@ -43,6 +43,7 @@
    [missionary.core :as m]
    [taoensso.telemere :as tel])
   (:import
+   [java.util Base64]
    [java.util.concurrent Executors]))
 
 (def ^:private mode-system-prompts
@@ -640,13 +641,85 @@
               (not (str/blank? (:assistant_messages/content %))))
     (rows-after rows after-id)))
 
+(defn- row-images
+  "message id → the media ids of its Attached Images, for the user rows of
+   `rows`, in one read. Only a user message has images."
+  [rows]
+  (db/get-assistant-message-images
+    (into [] (keep #(when (= "user" (:assistant_messages/role %))
+                      (:assistant_messages/id %)))
+      rows)))
+
+(defn- row-content
+  "The provider content of message `row`, whose images `images` names
+   (`row-images`). A user row with images is a vector of parts
+   (`images/user-content`). Every other row is its text."
+  [images row]
+  (images/user-content (:assistant_messages/content row)
+    (get images (:assistant_messages/id row))))
+
 (defn- provider-turns
-  "The provider turns of message `rows` after message id `after-id`."
+  "The provider turns of message `rows` after message id `after-id`. A user
+   turn carries its Attached Images as `image_url` parts that name each media
+   row by its `/api/media/<id>` URL, never its bytes (D3, D4). The outgoing
+   copy swaps in the bytes (`outgoing-request`). Turns a checkpoint covers are
+   not turns, so they send no images (D7)."
+  [rows after-id]
+  (let [rows (sendable-rows rows after-id)
+        images (row-images rows)]
+    (mapv (fn [message]
+            {:role (:assistant_messages/role message)
+             :content (row-content images message)})
+      rows)))
+
+(defn- text-turns
+  "The provider turns of message `rows` after message id `after-id`, as text
+   only. The branch step uses them: a branch turn appears with its text, and
+   its images are not sent."
   [rows after-id]
   (mapv (fn [message]
           {:role (:assistant_messages/role message)
            :content (:assistant_messages/content message)})
     (sendable-rows rows after-id)))
+
+(defn- media-data-url
+  "The base64 data URL of media row `media-id` of `user-id`, as the OCR lanes
+   send an image. Nil when the row is gone or not the user's."
+  [user-id media-id]
+  (when-let [{:keys [bytes mime_type] owner :user_id} (db/get-media media-id)]
+    (when (and bytes (= owner user-id))
+      (str "data:" mime_type ";base64," (.encodeToString (Base64/getEncoder) ^bytes bytes)))))
+
+(defn outgoing-request
+  "The copy of `provider-request` that leaves the server for `user-id`. Each
+   `image_url` part that names a media row (`images/part-media-id`) holds that
+   row's bytes as a data URL instead, because the provider cannot fetch
+   `/api/media/<id>`. A row that is gone, or not the user's, becomes the text
+   part `images/omitted-image-text`. Each row is read once.
+   The stored snapshot is never rewritten: only this copy holds bytes (D4).
+   Every assistant transport passes through it: an answer, a compaction, a
+   retry's replayed snapshot and a side question."
+  [user-id provider-request]
+  (let [urls (volatile! {})
+        url-of (fn [media-id]
+                 (if (contains? @urls media-id)
+                   (get @urls media-id)
+                   (let [url (media-data-url user-id media-id)]
+                     (vswap! urls assoc media-id url)
+                     url)))
+        part (fn [p]
+               (if-let [media-id (images/part-media-id p)]
+                 (if-let [url (url-of media-id)]
+                   (assoc-in p [:image_url :url] url)
+                   {:type "text" :text images/omitted-image-text})
+                 p))]
+    (update provider-request :messages
+      (fn [messages]
+        (mapv (fn [{:keys [content] :as message}]
+                (if (sequential? content)
+                  (assoc message :content (mapv part content))
+                  message))
+          messages)))))
 
 (defn- chat-node
   "A chat row as freememo.assistant-chat-tree reads it."
@@ -812,7 +885,7 @@
                :content (branch-content titles
                           (:content (db/get-assistant-message user-id fork-message-id))
                           checkpoint
-                          (provider-turns (db/get-assistant-messages branch-id)
+                          (text-turns (db/get-assistant-messages branch-id)
                             (:covered_through_message_id checkpoint)))}))
       (tree/included-branches descendants chat-id))))
 
@@ -829,13 +902,18 @@
          The run worker applies the reply's leading block to each.
          The walkthrough's evidence follows the head's, numbered after it.
    `web-search-engine` is `card-models/web-search-engine` of the run's model,
-   or nil when the model has no web search."
+   or nil when the model has no web search. `image-ids` are the new turn's
+   Attached Images in order, which it carries as `provider-turns` does."
   ([user-id chat page-topic-id user-text ref-topic-ids model-fields
     web-search-engine cache-breakpoint?]
    (answer-request user-id chat page-topic-id user-text ref-topic-ids model-fields
      web-search-engine cache-breakpoint? nil))
   ([user-id chat page-topic-id user-text ref-topic-ids model-fields
     web-search-engine cache-breakpoint? turn]
+   (answer-request user-id chat page-topic-id user-text ref-topic-ids model-fields
+     web-search-engine cache-breakpoint? turn []))
+  ([user-id chat page-topic-id user-text ref-topic-ids model-fields
+    web-search-engine cache-breakpoint? turn image-ids]
    {:pre [(contains? turn-kinds turn)]}
    (let [head (request-head user-id chat page-topic-id ref-topic-ids cache-breakpoint?)
          diagnosis? (= :question-pins turn)
@@ -857,7 +935,9 @@
                       (conj {:role "system" :content (:content walk-tail)}))
                     (cond-> map-tail
                       (conj {:role "system" :content (:content map-tail)}))
-                    (conj {:role "user" :content user-text}))]
+                    (conj {:role "user"
+                           :content (images/user-content user-text
+                                      (images/normalize image-ids))}))]
      {:provider-request (cond-> (assoc model-fields
                                   :stream true
                                   :session_id (:assistant_chats/provider_session_id chat)
@@ -1279,7 +1359,7 @@
                        (bump-stream! user-id))))]
     (try
       (let [result (openrouter/chat-completion-stream!
-                     api-key provider-request
+                     api-key (outgoing-request user-id provider-request)
                      {:feature (if (= "compact" run-kind)
                                  :assistant-compact :assistant)
                       :user-id user-id}
@@ -1484,13 +1564,13 @@
    must fit.
    Post: {:chat :entry :model-id :rendered :budget}, or nil when the chat is
          gone. :budget is nil when the model's context length is unknown."
-  [{:keys [user-id chat-id page-topic-id user-text ref-topic-ids turn]}]
+  [{:keys [user-id chat-id page-topic-id user-text ref-topic-ids turn image-ids]}]
   (when-let [chat (db/get-assistant-chat user-id chat-id)]
     (let [{:keys [entry model-id model-fields]} (run-model user-id nil)]
       {:chat chat :entry entry :model-id model-id
        :rendered (answer-request user-id chat page-topic-id user-text ref-topic-ids
                    model-fields (card-models/web-search-engine model-id)
-                   (card-models/cache-breakpoint? model-id) turn)
+                   (card-models/cache-breakpoint? model-id) turn image-ids)
        :budget (budget/budget-tokens
                  (model-context/context-length (:openrouter-model entry)))})))
 
@@ -1535,11 +1615,15 @@
                        :turn :overflow-retried? :image-ids]))
 
 (defn- sendable-sizes
-  "{:id :chars} for each of `rows` a request carries after `after-id`."
+  "{:id :chars} for each of `rows` a request carries after `after-id`. A user
+   row's Attached Images count `budget/image-tokens` each, as the request's
+   own estimate does."
   [rows after-id]
-  (mapv (fn [row] {:id (:assistant_messages/id row)
-                   :chars (count (:assistant_messages/content row))})
-    (sendable-rows rows after-id)))
+  (let [rows (sendable-rows rows after-id)
+        images (row-images rows)]
+    (mapv (fn [row] {:id (:assistant_messages/id row)
+                     :chars (budget/content-chars (row-content images row))})
+      rows)))
 
 (defn- compaction-targets
   "The plan for an answer in `chat` that does not fit `budget-tokens`
@@ -2350,7 +2434,8 @@
                          (update-side-answer! !thread answer-id #(assoc % :content text))))))]
     (try
       (let [result (openrouter/chat-completion-stream!
-                     api-key provider-request {:feature :assistant-side :user-id user-id}
+                     api-key (outgoing-request user-id provider-request)
+                     {:feature :assistant-side :user-id user-id}
                      (fn [delta]
                        (vswap! text* str delta)
                        (when-not (:closed? @!thread) (publish! false)))
