@@ -13,7 +13,8 @@
   (:require
    [clojure.java.io :as io]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]))
+   [clojure.test :refer [deftest is testing]]
+   [freememo.wcag-contrast :refer [contrast]]))
 
 (def ^:private app-path "resources/public/freememo/index.css")
 (def ^:private anki-path "resources/public/freememo/freememo-anki.css")
@@ -57,20 +58,6 @@
     (is (not= (read-block anki-path) (unscope drifted)))))
 
 ;; --- Contrast -----------------------------------------------------------------
-
-(defn- luminance
-  "WCAG 2 relative luminance of a `#rrggbb` or `#rgb` colour."
-  [hex]
-  (let [h (subs hex 1)
-        h (if (= 3 (count h)) (apply str (mapcat #(vector % %) h)) h)
-        channel (fn [i]
-                  (let [c (/ (Integer/parseInt (subs h i (+ i 2)) 16) 255.0)]
-                    (if (<= c 0.03928) (/ c 12.92) (Math/pow (/ (+ c 0.055) 1.055) 2.4))))]
-    (+ (* 0.2126 (channel 0)) (* 0.7152 (channel 2)) (* 0.0722 (channel 4)))))
-
-(defn- contrast [a b]
-  (let [[hi lo] (sort > [(luminance a) (luminance b)])]
-    (/ (+ hi 0.05) (+ lo 0.05))))
 
 (defn- cell-border
   "The `border` value of the block's `td, th` rule, or nil."
