@@ -134,3 +134,10 @@
     (is (false? (:success (settings/save-ai-tier 1 :cards "turbo"))))
     (is (false? (:success (settings/save-ai-tier 1 :nope "best"))))
     (is (false? (:success (settings/save-ai-tier-all 1 "custom"))))))
+
+(deftest every-assistant-level-runs-a-model-that-reads-images
+  ;; ADR 0008: a chat that holds an Attached Image must never reach a
+  ;; text-only model, so each assistant level names an image-input model.
+  (doseq [level ai-tiers/levels
+          :let [id (ai-tiers/preset-value :assistant level "assistant_model")]]
+    (is (card-models/image-input? id) (str level " " id))))
