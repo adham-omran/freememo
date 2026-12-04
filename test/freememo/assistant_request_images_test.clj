@@ -6,7 +6,8 @@
    copy that leaves the server holds a base64 data URL instead. Runs with the
    database down: every read is stubbed, as in
    `freememo.assistant-request-prefix-test`."
-  (:require [clojure.string :as str]
+  (:require [cheshire.core]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [freememo.assistant :as assistant]
             [freememo.assistant-budget :as budget]
@@ -304,3 +305,74 @@
               (recur (inc n))))
           (is (= [(data-url 11)] (image-urls (:messages @sent))))
           (is (not-any? #(str/includes? % "/api/media/") (image-urls (:messages @sent))))))))
+
+;; ── The request guard (D14, ticket 05) ──────────────────────────────────────
+
+(defn- body-bytes [request]
+  (count (.getBytes ^String (cheshire.core/generate-string request) "UTF-8")))
+
+(def ^:private big-media
+  "Four images of 3,000 bytes each, of `user 7`: 4,000 base64 characters each."
+  (into {} (map (fn [id] [id {:id id :user_id 7 :kind "image" :mime_type "image/png"
+                              :bytes (byte-array 3000 (byte id))}]))
+    [21 22 23 24]))
+
+(defn- guarded-request []
+  {:model "provider/m" :stream true
+   :messages [{:role "system" :content "Instructions."}
+              {:role "user" :content [{:type "text" :text "First."} (ref-part 21) (ref-part 22)]}
+              {:role "assistant" :content "Two."}
+              {:role "user" :content [{:type "text" :text "Then."} (ref-part 23)]}
+              {:role "assistant" :content "One."}
+              {:role "user" :content [(ref-part 24)]}]})
+
+(defn- content-of [request i] (get-in request [:messages i :content]))
+
+(deftest the-limit-names-the-proxys-limit
+  (is (= (* 45 1024 1024) assistant/max-request-body-bytes))
+  (is (str/includes? (:doc (meta #'assistant/max-request-body-bytes)) "50 MiB")))
+
+(deftest an-oversized-request-omits-its-oldest-images-first
+  (let [logs (atom [])]
+    (with-redefs [db/get-media (fn [id] (get big-media id))
+                  assistant/max-request-body-bytes 10000
+                  assistant/log-images-omitted! (fn [m] (swap! logs conj m))]
+      (let [stored (guarded-request)
+            before (pr-str stored)
+            sent (assistant/outgoing-request 7 stored "run-1")
+            omitted {:type "text" :text "[image omitted]"}]
+        (is (= [{:type "text" :text "First."} omitted omitted] (content-of sent 1))
+          "the two earliest images go first")
+        (is (str/starts-with? (get-in (content-of sent 3) [1 :image_url :url])
+              "data:image/png;base64,")
+          "a newer image is kept")
+        (is (str/starts-with? (get-in (content-of sent 5) [0 :image_url :url])
+              "data:image/png;base64,"))
+        (is (<= (body-bytes sent) 10000) "the body fits")
+        (is (= before (pr-str stored)) "the stored request is unchanged")
+        (is (not (str/includes? before "[image omitted]")))
+        (is (= 1 (count @logs)))
+        (let [{:keys [run-id omitted bytes-before bytes-after]} (first @logs)]
+          (is (= ["run-1" 2] [run-id omitted]))
+          (is (> bytes-before 10000))
+          (is (= (body-bytes sent) bytes-after)))))))
+
+(deftest a-request-under-the-limit-is-unchanged
+  (let [logs (atom [])]
+    (with-redefs [db/get-media (fn [id] (get big-media id))
+                  assistant/log-images-omitted! (fn [m] (swap! logs conj m))]
+      (let [sent (assistant/outgoing-request 7 (guarded-request) "run-1")]
+        (is (= 4 (count (image-urls (:messages sent)))))
+        (is (every? #(str/starts-with? % "data:") (image-urls (:messages sent))))
+        (is (empty? @logs) "the guard did not act, so it logs nothing")))))
+
+(deftest an-answer-run-stores-no-omitted-text-from-the-guard
+  (with-redefs [assistant/max-request-body-bytes 5000]
+    (with-transport {:messages {128 [(row 1 "user" "Look.") (row 2 "assistant" "A cat.")]}
+                     :images {1 [21]}}
+      (fn [sent stored]
+        (with-redefs [db/get-media (fn [id] (get big-media id))]
+          (is (:ok (assistant/start-answer-run! 7 128 42 "And this?" [] "client-1" nil [22])))
+          (is (= ["/api/media/21" "/api/media/22"] (image-urls (:messages @stored))))
+          (is (not (str/includes? (pr-str @stored) "[image omitted]")))
+          (is (str/includes? (pr-str (:messages @sent)) "[image omitted]")))))))

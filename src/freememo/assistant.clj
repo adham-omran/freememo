@@ -7,6 +7,7 @@
    partial text, provider facts, and terminal state. Stop closes the local text
    boundary while the provider stream drains for final usage data."
   (:require
+   [cheshire.core :as json]
    [clojure.java.io :as io]
    [clojure.string :as str]
    [freememo.openrouter :as openrouter]
@@ -43,6 +44,7 @@
    [missionary.core :as m]
    [taoensso.telemere :as tel])
   (:import
+   [java.nio.charset StandardCharsets]
    [java.util Base64]
    [java.util.concurrent Executors]))
 
@@ -690,36 +692,127 @@
     (when (and bytes (= owner user-id))
       (str "data:" mime_type ";base64," (.encodeToString (Base64/getEncoder) ^bytes bytes)))))
 
+(def max-request-body-bytes
+  "The largest serialized body, in bytes, an assistant request may leave the
+   server with: 45 MiB. A Local Install sends every AI request through the
+   freememo.net AI proxy, whose body limit is 50 MiB, and every turn after the
+   checkpoint sends its images again (D7, D14). The 5 MiB under it is room for
+   the proxy's own fields and for `:stream`, which transport adds."
+  (* 45 1024 1024))
+
+(defn- json-bytes
+  "The UTF-8 byte count of `x` serialized as JSON, as transport sends it."
+  ^long [x]
+  (alength (.getBytes ^String (json/generate-string x) StandardCharsets/UTF_8)))
+
+(defn- data-url-part?
+  "True when `part` is an `image_url` part that holds a data URL."
+  [part]
+  (and (= "image_url" (:type part))
+    (str/starts-with? (str (get-in part [:image_url :url])) "data:")))
+
+(defn- request-body-bytes
+  "The serialized size of `request` in bytes, without building its whole JSON:
+   the request with each data URL blanked, plus each data URL's own JSON size.
+   A data URL is ASCII and JSON escapes none of its characters."
+  ^long [request]
+  (let [urls (volatile! [])
+        blank (update request :messages
+                (fn [messages]
+                  (mapv (fn [{:keys [content] :as message}]
+                          (if (sequential? content)
+                            (assoc message :content
+                              (mapv (fn [p]
+                                      (if (data-url-part? p)
+                                        (do (vswap! urls conj (get-in p [:image_url :url]))
+                                            (assoc-in p [:image_url :url] ""))
+                                        p))
+                                content))
+                            message))
+                    messages)))]
+    (reduce (fn [^long n ^String url] (+ n (.length url))) (json-bytes blank) @urls)))
+
+(defn log-images-omitted!
+  "Log that the request guard omitted images from run `run-id`'s outgoing
+   request. A var so a test can watch it."
+  [{:keys [run-id omitted bytes-before bytes-after]}]
+  (tel/log! {:level :warn :id ::request-images-omitted
+             :data {:run-id run-id :omitted omitted
+                    :bytes-before bytes-before :bytes-after bytes-after}}
+    "Assistant request too large for the AI proxy: oldest images omitted"))
+
+(defn- omit-oldest-images
+  "`request` with its oldest data-URL image parts, earliest in message order,
+   replaced by the text part `images/omitted-image-text`, until its body is at
+   most `max-request-body-bytes`. `request` itself when it already fits. Logs
+   each time it omits for run `run-id` (D14)."
+  [run-id request]
+  (let [limit (long max-request-body-bytes)
+        before (request-body-bytes request)]
+    (if (<= before limit)
+      request
+      (let [omitted-part {:type "text" :text images/omitted-image-text}
+            omitted-bytes (json-bytes omitted-part)
+            positions (into [] (comp (map-indexed
+                                       (fn [i {:keys [content]}]
+                                         (when (sequential? content)
+                                           (keep-indexed (fn [j p] (when (data-url-part? p) [i j]))
+                                             content))))
+                                 cat)
+                        (:messages request))
+            [request after n]
+            (loop [request request
+                   size before
+                   [pos & more :as left] positions
+                   n 0]
+              (if (or (<= size limit) (empty? left))
+                [request size n]
+                (let [path [:messages (first pos) :content (second pos)]
+                      part (get-in request path)
+                      part-bytes (+ (json-bytes (assoc-in part [:image_url :url] ""))
+                                   (.length ^String (get-in part [:image_url :url])))]
+                  (recur (assoc-in request path omitted-part)
+                    (+ (- size part-bytes) omitted-bytes)
+                    more
+                    (inc n)))))]
+        (log-images-omitted! {:run-id run-id :omitted n
+                              :bytes-before before :bytes-after after})
+        request))))
+
 (defn outgoing-request
-  "The copy of `provider-request` that leaves the server for `user-id`. Each
-   `image_url` part that names a media row (`images/part-media-id`) holds that
-   row's bytes as a data URL instead, because the provider cannot fetch
-   `/api/media/<id>`. A row that is gone, or not the user's, becomes the text
-   part `images/omitted-image-text`. Each row is read once.
+  "The copy of `provider-request` that leaves the server for `user-id`, for
+   run `run-id`. Each `image_url` part that names a media row
+   (`images/part-media-id`) holds that row's bytes as a data URL instead,
+   because the provider cannot fetch `/api/media/<id>`. A row that is gone, or
+   not the user's, becomes the text part `images/omitted-image-text`. Each row
+   is read once. When the body would pass `max-request-body-bytes`, the oldest
+   images become that text too, until it fits (`omit-oldest-images`, D14).
    The stored snapshot is never rewritten: only this copy holds bytes (D4).
    Every assistant transport passes through it: an answer, a compaction, a
    retry's replayed snapshot and a side question."
-  [user-id provider-request]
-  (let [urls (volatile! {})
-        url-of (fn [media-id]
-                 (if (contains? @urls media-id)
-                   (get @urls media-id)
-                   (let [url (media-data-url user-id media-id)]
-                     (vswap! urls assoc media-id url)
-                     url)))
-        part (fn [p]
-               (if-let [media-id (images/part-media-id p)]
-                 (if-let [url (url-of media-id)]
-                   (assoc-in p [:image_url :url] url)
-                   {:type "text" :text images/omitted-image-text})
-                 p))]
-    (update provider-request :messages
-      (fn [messages]
-        (mapv (fn [{:keys [content] :as message}]
-                (if (sequential? content)
-                  (assoc message :content (mapv part content))
-                  message))
-          messages)))))
+  ([user-id provider-request] (outgoing-request user-id provider-request nil))
+  ([user-id provider-request run-id]
+   (let [urls (volatile! {})
+         url-of (fn [media-id]
+                  (if (contains? @urls media-id)
+                    (get @urls media-id)
+                    (let [url (media-data-url user-id media-id)]
+                      (vswap! urls assoc media-id url)
+                      url)))
+         part (fn [p]
+                (if-let [media-id (images/part-media-id p)]
+                  (if-let [url (url-of media-id)]
+                    (assoc-in p [:image_url :url] url)
+                    {:type "text" :text images/omitted-image-text})
+                  p))]
+     (omit-oldest-images run-id
+       (update provider-request :messages
+         (fn [messages]
+           (mapv (fn [{:keys [content] :as message}]
+                   (if (sequential? content)
+                     (assoc message :content (mapv part content))
+                     message))
+             messages)))))))
 
 (defn- chat-node
   "A chat row as freememo.assistant-chat-tree reads it."
@@ -1359,7 +1452,7 @@
                        (bump-stream! user-id))))]
     (try
       (let [result (openrouter/chat-completion-stream!
-                     api-key (outgoing-request user-id provider-request)
+                     api-key (outgoing-request user-id provider-request run-uuid)
                      {:feature (if (= "compact" run-kind)
                                  :assistant-compact :assistant)
                       :user-id user-id}
@@ -2434,7 +2527,7 @@
                          (update-side-answer! !thread answer-id #(assoc % :content text))))))]
     (try
       (let [result (openrouter/chat-completion-stream!
-                     api-key (outgoing-request user-id provider-request)
+                     api-key (outgoing-request user-id provider-request answer-id)
                      {:feature :assistant-side :user-id user-id}
                      (fn [delta]
                        (vswap! text* str delta)
