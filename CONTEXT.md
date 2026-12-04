@@ -183,6 +183,20 @@ looks in Anki, and a push copies it into each FreeMemo Note Type that the push
 writes a card of.
 _Avoid_: Anki CSS, theme, template
 
+## Reading Assistant
+
+**Reading Assistant**:
+The AI chat beside a topic that answers the reader's questions about what they
+read. Each chat keeps its messages, and a reader can fork a chat from any
+message.
+_Avoid_: Chatbot, AI chat, AI pane
+
+**Attached Image**:
+An image that a reader adds to one of their own messages to the Reading
+Assistant. The model sees it together with that message's text. It belongs to
+that one message, so a fork that keeps the message keeps the image.
+_Avoid_: Upload, file, screenshot, attachment (alone)
+
 ## Navigation
 
 **Not Found Page**:
