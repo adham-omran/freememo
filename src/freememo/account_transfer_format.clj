@@ -213,6 +213,9 @@
    :desktop_tokens "desktop sign-in tokens of the source deployment"
    :desktop_auth_codes "single-use sign-in codes that live 60 seconds"
    :desktop_accounts "the source deployment's sync epoch and trial start"
+   :media_orphan_marks "the source deployment's media sweep bookkeeping: which of
+                        its media rows nothing referred to, and since when. The
+                        target's own sweep marks the imported rows afresh"
    :desktop_licenses "billing of the source deployment. A row has no version
                        columns: it covers every Release (ADR 0002)"
    :availability_months "operator data: the closed months of the public
@@ -270,7 +273,7 @@
    :account_imports 7 :account_import_ids 7 :anki_note_tombstones 7
    :activities 7 :sync_graves 7 :sync_conflicts 7 :sync_state 7 :id_blocks 7
    :local_id_blocks 7 :desktop_tokens 7 :desktop_auth_codes 7
-   :desktop_accounts 7 :desktop_licenses 7 :availability_months 7
+   :desktop_accounts 7 :desktop_licenses 7 :media_orphan_marks 7 :availability_months 7
    :availability_outages 7})
 
 (def synced-tables
