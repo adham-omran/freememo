@@ -122,6 +122,7 @@
    :assistant_evidence {:run_id :assistant_runs
                         :document_topic_id :topics :page_topic_id :topics
                         :walkthrough_id :walkthroughs}
+   :assistant_message_images {:message_id :assistant_messages :media_id :media}
    :video_transcripts {:topic_id :topics}
    :video_segments {:topic_id :topics}
    :kg_facts {:subject_entity_id :kg_entities :predicate_id :kg_predicates
@@ -173,6 +174,8 @@
    :assistant_checkpoints #{:chat_id :run_id :covered_from_message_id
                             :covered_through_message_id}
    :assistant_evidence #{:run_id}
+   ;; An Attached Image with no message or no image is no attachment.
+   :assistant_message_images #{:message_id :media_id}
    :video_transcripts #{:topic_id}
    :video_segments #{:topic_id}
    :neoreader_highlights #{:root_topic_id}
@@ -628,6 +631,16 @@
           (when (pos? n) (.update md buf 0 n) (recur)))))
     (str/join (map #(format "%02x" %) (.digest md)))))
 
+(defn- reuse-media!
+  "`freememo.db/reuse-media!`, restated because this namespace takes its
+   connectable and does not load `freememo.db`. A dedupe hit is about to gain
+   references, so it loses its media-sweep mark (`freememo.media-sweep`).
+   Post: `id`, or nil when a sweep deleted the row meanwhile."
+  [ds id]
+  (jdbc/execute! ds ["DELETE FROM media_orphan_marks WHERE media_id = ?" id])
+  (when (jdbc/execute-one! ds ["SELECT 1 FROM media WHERE id = ?" id])
+    id))
+
 (defn- import-media!
   "Phase 0. Insert media rows with their bytes, deduping against what the user
    already holds.
@@ -648,12 +661,13 @@
         (if-not (.exists blob)
           (update acc :skipped conj {:media source-id :reason "blob entry absent"})
           (let [sha (sha256-hex blob)
-                existing (jdbc/execute-one! ds
-                           ["SELECT id FROM media WHERE user_id = ? AND sha256 = ?"
-                            user-id sha]
-                           {:builder-fn rs/as-unqualified-maps})]
-            (if existing
-              (assoc-in acc [:media-map source-id] (:id existing))
+                reused (some->> (jdbc/execute-one! ds
+                                  ["SELECT id FROM media WHERE user_id = ? AND sha256 = ?"
+                                   user-id sha]
+                                  {:builder-fn rs/as-unqualified-maps})
+                         :id (reuse-media! ds))]
+            (if reused
+              (assoc-in acc [:media-map source-id] reused)
               (let [size (.length blob)
                     new-id (jdbc/with-transaction [tx ds]
                              ;; reserve-bytes!, not check-and-bump!: the
@@ -701,13 +715,18 @@
 (def jsonb-html-columns
   "JSONB columns whose payload holds HTML with media URLs (§5.4.7).
    `io_fields` is a map of six HTML fields; `overlapping` holds `:items` of HTML
-   and a materialized `:fields` map."
+   and a materialized `:fields` map. `request_snapshot` is a run's whole
+   provider request, whose `image_url` parts name each Attached Image by its
+   `/api/media/<id>` URL, so a retry of an imported run sends the imported
+   image (plans/assistant-enable-attaching-images.md D4). Sync rewrites the
+   same columns when it merges a duplicate media row."
   ;; `poem_packages.notes` holds HTML and is deliberately absent (poem-reader-spec
   ;; row 2.3.4). Poem notes are quoted from Shamela pages and carry no
   ;; `/api/media/` URL — the package format forbids one (format doc V7) and the
   ;; importer rejects a package that breaks it, so there is no URL here to rewrite.
   {:flashcards [:io_fields :overlapping]
-   :card_versions [:io_fields :overlapping]})
+   :card_versions [:io_fields :overlapping]
+   :assistant_runs [:request_snapshot]})
 
 (defn- topic-depth
   "Depth of `id` in the ARCHIVE's tree, by walking `parent-of`.

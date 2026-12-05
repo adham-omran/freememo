@@ -34,13 +34,41 @@
   [chars]
   (long (Math/ceil (/ (double chars) chars-per-token))))
 
+(def image-tokens
+  "The estimated tokens of one `image_url` part, whatever its size or URL
+   (plans/assistant-enable-attaching-images.md D8). The largest image cost
+   measured on a preset model, rounded up. Measured 2026-12-05 with one
+   2048 x 1536 px PNG, the largest the composer sends (D13), by
+   `scripts/measure-image-tokens.clj` (ticket 10 of that plan). The image cost
+   is `prompt_tokens` with the image minus `prompt_tokens` without it:
+
+     glm-5.3-flash     5972 - 1900 = 4072
+     gemini-3.8-flash  2833 - 1769 = 1064
+     gpt-6.2-sol       5504 - 1817 = 3687
+
+   GLM counts the image at full resolution, about one token per 28 x 28 px,
+   so a smaller image costs it less. The estimate covers the largest image on
+   every preset, and overcounts a smaller one. The context meter needs no copy
+   of it, because it shows the provider's own count
+   (`freememo.assistant-context-usage`)."
+  4100)
+
+(defn- part-chars
+  "The characters one content part counts as. An `image_url` part counts
+   `image-tokens` in characters, so a data URL's length never counts."
+  [part]
+  (if (= "image_url" (:type part))
+    (* image-tokens chars-per-token)
+    (count (str (:text part)))))
+
 (defn content-chars
-  "The characters of one message's content: a string, or a vector of text
-   parts as `with-cache-breakpoint` makes."
+  "The characters of one message's content: a string, or a vector of parts,
+   each a text part (as `with-cache-breakpoint` makes) or an `image_url` part.
+   An image part counts as `image-tokens` tokens."
   [content]
   (if (string? content)
     (count content)
-    (reduce + 0 (map #(count (str (:text %))) content))))
+    (reduce + 0 (map part-chars content))))
 
 (defn request-tokens
   "The estimated tokens of a provider request's `messages`."

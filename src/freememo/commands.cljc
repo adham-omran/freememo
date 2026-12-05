@@ -547,6 +547,12 @@
      :include-assistant-branch {:label "Include this fork in its parent chat"
                                 :class :nav :exec :client
                                 :when #{:viewer} :views #{}}
+     ;; Opens the open Reading Assistant composer's image file picker
+     ;; (plans/assistant-enable-attaching-images.md D9). No chord. The composer
+     ;; publishes the picker while it is mounted, which is while the pane is
+     ;; open, and the preparer hides the entry otherwise.
+     :attach-assistant-image {:label "Attach image" :class :nav :exec :client
+                              :when #{:viewer} :views #{}}
      :toggle-left-pane {:label "Toggle Left pane" :class :query :exec :client
                         :when #{:viewer} :views #{}}
      :show-hierarchy {:label "Show Hierarchy" :class :query :exec :client
