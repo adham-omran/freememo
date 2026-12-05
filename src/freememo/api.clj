@@ -49,6 +49,8 @@
    [freememo.epub-http :as epub-http]
    [freememo.upload-http :as upload-http]
    [freememo.video-http :as video-http]
+   ;; Loaded for its hourly-sweep job: the daily delete of unreferenced media.
+   [freememo.media-sweep]
    [freememo.reading-position-http :as reading-position-http]
    [freememo.web-import :as web-import]
    [taoensso.telemere :as tel]

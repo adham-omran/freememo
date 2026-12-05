@@ -643,6 +643,14 @@
     )"])
   (jdbc/execute! ds ["CREATE UNIQUE INDEX IF NOT EXISTS idx_media_user_sha
                       ON media(user_id, sha256)"])
+  ;; A media row that the last sweep found no reference to, and since when
+  ;; (freememo.media-sweep). A later sweep deletes it once the mark is older
+  ;; than the grace period. Server-only bookkeeping: never synced or exported.
+  (jdbc/execute! ds ["
+    CREATE TABLE IF NOT EXISTS media_orphan_marks (
+      media_id BIGINT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+      marked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )"])
 
   ;; Topic pins — up to 2 image references per topic with front/back placement.
   ;; K1 cap enforced in the insert layer (set-pin!). EC-snapshot: extract creation
@@ -928,8 +936,9 @@
   ;; Attached Images (plans/assistant-enable-attaching-images.md D1). One row
   ;; per image of a user message, in `ord` order. The message text stays
   ;; plain text. A fork reads its parent's messages, so it inherits these rows
-  ;; with no copy. Deleting a chat cascades to these rows and keeps the media
-  ;; rows (D19). `media` exists already: `setup-schema-activity!` runs first.
+  ;; with no copy. Deleting a chat cascades to these rows. The media rows stay
+  ;; until `freememo.media-sweep` finds nothing else refers to them (D19).
+  ;; `media` exists already: `setup-schema-activity!` runs first.
   (jdbc/execute! ds ["
     CREATE TABLE IF NOT EXISTS assistant_message_images (
       id BIGSERIAL PRIMARY KEY,
@@ -10333,6 +10342,17 @@
                              [:= :id [:any [:lift (long-array ids)]]]]})
         {:builder-fn rs/as-unqualified-maps}))))
 
+(defn- reuse-media!
+  "Take the orphan mark off media row `id` and return `id`, or nil when the row
+   is gone. A dedupe hit hands out an id that the caller will refer to next, so
+   `freememo.media-sweep` must not delete it. The DELETE waits for a sweep that
+   holds the mark locked, and the SELECT after it is a new statement, so it sees
+   that sweep's delete."
+  [connectable id]
+  (jdbc/execute! connectable ["DELETE FROM media_orphan_marks WHERE media_id = ?" id])
+  (when (jdbc/execute-one! connectable ["SELECT 1 FROM media WHERE id = ?" id])
+    id))
+
 (defn upsert-media-row!
   "Insert media, or return the existing row's id if the same bytes are already
    stored for this user. Charges quota only on actual insert.
@@ -10356,6 +10376,9 @@
    The quota charge follows the insert in the same transaction, so a loser is
    never charged and a cap violation rolls the insert back.
 
+   A reused row loses its `media_orphan_marks` mark (`reuse-media!`), so the
+   media sweep never deletes an id this call returns.
+
    Pre : `bytes` is non-nil; `user-id` owns the write.
    Post: {:media/id N :media/inserted? bool}. `:media/inserted?` is true only
          when this call created the row, i.e. only then is the row this
@@ -10364,8 +10387,8 @@
     :or {meter-quota? true}}]
   (let [sha256 (bytes-sha256 bytes)
         byte-size (alength bytes)]
-    (if-let [existing (find-media-by-sha user-id sha256)]
-      {:media/id (:media/id existing) :media/inserted? false}
+    (if-let [id (some->> (find-media-by-sha user-id sha256) :media/id (reuse-media! ds))]
+      {:media/id id :media/inserted? false}
       (jdbc/with-transaction [tx ds]
         ;; A concurrent insert of the same key makes this one wait for it, then
         ;; return no row. The SELECT after is a new statement, so under READ
@@ -10385,11 +10408,12 @@
           (do (when meter-quota?
                 (quota/check-and-bump! tx user-id byte-size))
               {:media/id id :media/inserted? true})
-          {:media/id (or (:media/id (jdbc/execute-one! tx
-                                      (sql/format {:select [:id]
-                                                   :from [:media]
-                                                   :where [:and [:= :user_id user-id]
-                                                           [:= :sha256 sha256]]})))
+          {:media/id (or (some->> (jdbc/execute-one! tx
+                                    (sql/format {:select [:id]
+                                                 :from [:media]
+                                                 :where [:and [:= :user_id user-id]
+                                                         [:= :sha256 sha256]]}))
+                           :media/id (reuse-media! tx))
                          (throw (ex-info "Media row vanished after a conflicting insert"
                                   {:user-id user-id :sha256 sha256})))
            :media/inserted? false})))))
