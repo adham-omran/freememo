@@ -12,7 +12,8 @@
 
    **Every column, from the catalog.** `reference-scans` turns the catalog into
    one query per column that can hold a reference: each integer column whose
-   name ends in `media_id`, and each text or JSON column of every table. The
+   name ends in `media_id`, each array column whose name ends in `media_ids`,
+   and each text, JSON or other array column of every table. The
    text scan finds `/api/media/<id>` URLs and ids under a JSON key that ends in
    `media-id`, `media_id` or `media-ids` (score geometry, undo snapshots,
    Activity data). A table added later is scanned with no edit here, and a
@@ -34,7 +35,11 @@
    LOCKED` before its scan. A writer that adds a foreign key to the row holds
    `FOR KEY SHARE` on it, which conflicts: the sweep skips the row, or the
    writer waits and then fails on the foreign key. Neither deletes the new
-   reference through `ON DELETE CASCADE`.
+   reference through `ON DELETE CASCADE`. An `/api/media/<id>` URL takes no
+   lock on the row, so a URL written back into HTML while a delete pass runs,
+   after its scan of that table, can still lose its row. That needs a row
+   unreferenced for the whole grace period, and a write inside the seconds of
+   that pass.
 
    **Local Installs are skipped.** A desktop can hold a reference the server
    has not seen yet: a card written offline that uses an image the server
@@ -67,7 +72,9 @@
 (def ^:private id-types #{"smallint" "integer" "bigint"})
 
 (def ^:private text-types
-  #{"text" "character varying" "character" "json" "jsonb"})
+  "Scanned as text for the pattern. `ARRAY` is any array column: a `text[]`
+   cast to text keeps each element's URLs."
+  #{"text" "character varying" "character" "json" "jsonb" "ARRAY"})
 
 (defn- quote-ident [s]
   (str \" (str/replace s "\"" "\"\"") \"))
@@ -85,6 +92,12 @@
             (let [t (quote-ident table_name) c (quote-ident column_name)]
               (when-not (skipped-tables table_name)
                 (cond
+                  (and (= "ARRAY" data_type) (str/ends-with? column_name "media_ids"))
+                  {:table table_name :column column_name
+                   :sql [(format (str "SELECT DISTINCT x::bigint AS media_id FROM %s t,"
+                                   " LATERAL unnest(t.%s) AS x WHERE x IS NOT NULL")
+                           t c)]}
+
                   (and (id-types data_type) (str/ends-with? column_name "media_id"))
                   {:table table_name :column column_name
                    :sql [(format "SELECT DISTINCT %s::bigint AS media_id FROM %s WHERE %s IS NOT NULL"
@@ -153,7 +166,7 @@
         (when user-ids " AND m.user_id = ANY(?)"))
    (when user-ids [(long-array user-ids)])])
 
-(def ^:private opts {:builder-fn rs/as-unqualified-lower-maps})
+(def ^:private row-opts {:builder-fn rs/as-unqualified-lower-maps})
 
 (defn delete-pass!
   "Delete each marked media row whose mark is older than `grace-days` and that
@@ -174,7 +187,7 @@
                                  " FOR UPDATE OF k, m SKIP LOCKED")
                             (int grace-days)]
                        params)
-                     opts)]
+                     row-opts)]
         (if (empty? locked)
           {:deleted 0 :bytes 0 :kept 0}
           (let [refs (referenced-ids tx)
@@ -185,19 +198,20 @@
                                         " RETURNING m.user_id, m.byte_size")
                                    (long-array gone)]
                               params)
-                            opts)
+                            row-opts)
                           [])]
             (when (seq kept)
               (jdbc/execute! tx ["DELETE FROM media_orphan_marks WHERE media_id = ANY(?)"
                                  (long-array kept)]))
-            (doseq [[user-id rows] (group-by :user_id deleted)
-                    :let [b (transduce (map :byte_size) + 0 rows)]
-                    :when (pos? b)]
-              (jdbc/execute! tx ["UPDATE users SET usage_bytes = GREATEST(0, usage_bytes - ?) WHERE id = ?"
-                                 (long b) user-id]))
-            {:deleted (count deleted)
-             :bytes (transduce (map :byte_size) + 0 deleted)
-             :kept (count kept)}))))))
+            (let [bytes-by-user (update-vals (group-by :user_id deleted)
+                                  #(transduce (map :byte_size) + 0 %))]
+              (doseq [[user-id b] bytes-by-user
+                      :when (pos? b)]
+                (jdbc/execute! tx ["UPDATE users SET usage_bytes = GREATEST(0, usage_bytes - ?) WHERE id = ?"
+                                   (long b) user-id]))
+              {:deleted (count deleted)
+               :bytes (reduce + 0 (vals bytes-by-user))
+               :kept (count kept)})))))))
 
 (defn mark-pass!
   "Mark each media row that nothing refers to, and unmark each that something
@@ -247,7 +261,10 @@
 
 (defn- sweep-job!
   "The hourly sweep's entry: runs `sweep!` at most once a day, and never on a
-   desktop peer, whose rows the server owns through sync."
+   desktop peer, whose rows the server owns through sync. The first hourly
+   tick after a boot runs it, which only re-marks: a mark keeps its first time.
+   The run time is taken before the sweep, so a failed sweep waits a day too,
+   rather than repeating a full scan every hour."
   []
   (when (and (not (peer/desktop?))
              (> (- (System/currentTimeMillis) @!last-run) interval-ms))
