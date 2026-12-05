@@ -230,7 +230,8 @@
     "a cached text part counts by its text"))
 
 (deftest an-image-part-counts-the-per-image-estimate
-  (is (= 1500 budget/image-tokens) "the first guess of D8")
+  (is (= 4100 budget/image-tokens)
+    "the largest image cost measured on a preset model, rounded up (ticket 10 of D8)")
   (is (= (+ 10 (* 2 budget/image-tokens budget/chars-per-token))
         (budget/content-chars [{:type "text" :text "abcdefghij"}
                                {:type "image_url" :image_url {:url "/api/media/1"}}
