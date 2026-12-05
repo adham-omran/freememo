@@ -4,12 +4,13 @@
 
    The browser check is `playwright/learn-session-run.mjs`. These tests hold
    the order and the failure rule of the server step, and the test that picks
-   the edit to save, with no database and no browser."
+   the edit to save, with no database and no browser. The steps live in
+   `freememo.save-first` (plans/fix-open-risks.md, D6)."
   (:require
    [clojure.test :refer [deftest is testing use-fixtures]]
    [freememo.activity :as activity]
    [freememo.editor-pane :as editor-pane]
-   [freememo.learn-session :as learn-session]
+   [freememo.save-first :as save-first]
    [freememo.rich-text-editor :as editor]))
 
 (use-fixtures :each
@@ -29,39 +30,39 @@
 (deftest pending-edit-is-the-edit-no-save-acknowledged
   (testing "no edit gives nil, so a Next with no edit sends no body"
     (reset! editor/!dirty-html nil)
-    (is (nil? (learn-session/pending-edit 7))))
+    (is (nil? (save-first/pending-edit 7))))
   (testing "an unsaved edit gives its body, its save scope and its id"
     (reset! editor/!dirty-html edit)
     (reset! editor/!saved-edit-id nil)
     (is (= {:html "<p>edit</p>" :save-scope scope :edit-id "e1"}
-           (learn-session/pending-edit 7))))
+           (save-first/pending-edit 7))))
   (testing "an edit whose auto-save landed gives nil"
     (reset! editor/!dirty-html edit)
     (reset! editor/!saved-edit-id "e1")
-    (is (nil? (learn-session/pending-edit 7))))
+    (is (nil? (save-first/pending-edit 7))))
   (testing "an edit by another user gives nil"
     (reset! editor/!dirty-html edit)
     (reset! editor/!saved-edit-id nil)
-    (is (nil? (learn-session/pending-edit 8)))))
+    (is (nil? (save-first/pending-edit 8)))))
 
 (deftest mark-edit-saved-never-moves-the-ack-back
   (testing "the editor still holds the saved edit: it is acknowledged"
     (reset! editor/!dirty-html edit)
     (reset! editor/!saved-edit-id nil)
-    (is (= :marked (learn-session/mark-edit-saved! "e1")))
+    (is (= :marked (save-first/mark-edit-saved! "e1")))
     (is (= "e1" @editor/!saved-edit-id)))
   (testing "a newer edit is in the editor: the auto-save owns it"
     (reset! editor/!dirty-html (assoc edit :edit-id "e2"))
     (reset! editor/!saved-edit-id nil)
-    (learn-session/mark-edit-saved! "e1")
+    (save-first/mark-edit-saved! "e1")
     (is (nil? @editor/!saved-edit-id)))
   (testing "no edit was saved: nothing changes"
     (reset! editor/!saved-edit-id "e0")
-    (learn-session/mark-edit-saved! nil)
+    (save-first/mark-edit-saved! nil)
     (is (= "e0" @editor/!saved-edit-id))))
 
 (defn- run-finish
-  "Calls finish-topic!* with stubbed writes. Returns the result and the calls,
+  "Calls save-then-act!* with stubbed writes. Returns the result and the calls,
    in order."
   [pending {:keys [save-result schedule-throws?]}]
   (let [calls (atom [])]
@@ -69,13 +70,13 @@
                   (fn [m] (swap! calls conj [:save m]) save-result)
                   activity/record-failure!
                   (fn [user-id m] (swap! calls conj [:failure user-id m]) 1)]
-      (let [result (learn-session/finish-topic!* 7 41 pending "Next"
+      (let [result (save-first/save-then-act!* 7 41 pending "Next"
                      (fn []
                        (swap! calls conj [:schedule])
                        (when schedule-throws? (throw (ex-info "db down" {})))))]
         {:result result :calls @calls}))))
 
-(deftest finish-topic-saves-before-it-schedules
+(deftest save-then-act-saves-before-it-acts
   (testing "no pending edit: no save, then the schedule write"
     (let [{:keys [result calls]} (run-finish nil {})]
       (is (= [[:schedule]] calls))
@@ -110,25 +111,25 @@
   (reset! editor/!held-topic-id nil)
   (testing "a tap that counts holds the editor for the tapped topic"
     (let [!gate (atom nil)]
-      (is (some? (learn-session/tap-next! !gate 41 true 7 1000)))
+      (is (some? (save-first/tap-next! !gate 41 true 7 1000)))
       (is (= 41 @editor/!held-topic-id))))
   (testing "a tap that does not count leaves the hold as it is"
     (reset! editor/!held-topic-id nil)
     (let [!gate (atom {:id "g" :from 41 :at 1000})]
-      (is (nil? (learn-session/tap-next! !gate 41 true 7 1050)))
+      (is (nil? (save-first/tap-next! !gate 41 true 7 1050)))
       (is (nil? @editor/!held-topic-id))))
   (testing "a tap on a kind with no editor body holds nothing"
     (reset! editor/!held-topic-id nil)
     (let [!gate (atom nil)]
-      (is (some? (learn-session/tap-next! !gate 41 false 7 1000)))
+      (is (some? (save-first/tap-next! !gate 41 false 7 1000)))
       (is (nil? @editor/!held-topic-id))))
   (testing "Postpone holds the editor only for a kind with an editor body"
     (reset! editor/!held-topic-id nil)
-    (learn-session/hold-editor! 41 false)
+    (save-first/hold-editor! 41 false)
     (is (nil? @editor/!held-topic-id))
-    (learn-session/hold-editor! 41 true)
+    (save-first/hold-editor! 41 true)
     (is (= 41 @editor/!held-topic-id)))
   (testing "a failed save releases the editor"
     (reset! editor/!held-topic-id 41)
-    (is (= :released (learn-session/release-editor!)))
+    (is (= :released (save-first/release-editor!)))
     (is (nil? @editor/!held-topic-id))))

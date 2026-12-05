@@ -18,6 +18,7 @@
    [freememo.logging :as log]
    [freememo.navigation :as nav]
    [freememo.tooltip :as tooltip]
+   [freememo.save-first :as save-first]
    #?(:clj [freememo.db :as db])
    #?(:clj [freememo.staged-delete :as staged-delete])
    #?(:clj [freememo.user-state :as us])))
@@ -45,23 +46,26 @@
               {:success false :error "Failed to delete"}))
      :cljs nil))
 
-(defn- done-topic!*
-  "Mark topic-id done and bump :done. Returns {:success true} or
-   {:success false :error _} — a throw from the DB write no longer strands
-   the caller's token."
-  [user-id topic-id]
-  #?(:clj (try
-            (db/done-topic! user-id topic-id)
-            (commands/bump! user-id :done)
-            {:success true}
-            (catch Exception e
-              (tel/error! {:id ::done-topic!} e)
-              {:success false :error "Failed to mark as done"}))
+(defn done-topic!*
+  "Done: save the Pending Edit, then mark topic-id done and bump :done
+   (plans/fix-open-risks/issues/03-done-saves-pending-edit-first.md, D2).
+
+   Pre : `pending` is nil or a `save-first/pending-edit` value captured at the
+         click.
+   Post: `save-first/save-then-act!*`'s result. With no Pending Edit no body is
+         sent. A failed save does not mark the topic done and puts \"Save
+         before Done failed: …\" in the banner strip through one
+         `action-failure` row. Never throws across `e/server`."
+  [user-id topic-id pending]
+  #?(:clj (save-first/save-then-act!* user-id topic-id pending "Done"
+            (fn []
+              (db/done-topic! user-id topic-id)
+              (commands/bump! user-id :done)))
      :cljs nil))
 
 (defn- restore-topic!*
-  "Restore topic-id to active and bump :restore. Same failure contract as
-   done-topic!*."
+  "Restore topic-id to active and bump :restore. Returns {:success true} or
+   {:success false :error _}, so a throw never strands the caller's token."
   [user-id topic-id]
   #?(:clj (try
             (db/restore-topic! user-id topic-id)
@@ -76,6 +80,7 @@
   (e/client
     (let [user-id dctx/user-id topic-id dctx/topic-id root-topic-id dctx/root-topic-id
           extract-status dctx/extract-status navigate! dctx/navigate! origin dctx/origin on-done! dctx/on-done!
+          kind dctx/kind
           ;; Local modal state — CLJS-side atom flipped by the History button
           ;; and the modal's own dismiss handlers (backdrop click / Escape / X).
           !history-open? (atom false)
@@ -149,24 +154,36 @@
                 (e/on-unmount (fn [] (bus/retract-invoker! :done))))
               ;; A click while the button shows its done look would mark the
               ;; same topic again and skip the next one.
+              ;; The click captures the topic and its Pending Edit, so the
+              ;; Offload thunk below never changes while it runs. In a queue
+              ;; it also holds the editor until the next body is in; in the
+              ;; Library nothing would clear a hold (save-first/tap-done!).
               (dom/On "click" (fn [e]
                                 (when-not (motion/held? (.-currentTarget e))
-                                  (reset! !done-click (str (random-uuid)))))
+                                  (reset! !done-click
+                                    (save-first/tap-done! topic-id (some? on-done!)
+                                      (save-first/editor-body-kind? kind) user-id))))
                 nil))
+            ;; One Offload saves the Pending Edit, then marks the topic done.
             ;; on-done! (queue contexts /learn, subset-review) advances !queue-idx
             ;; and unmounts this component, so it rides an e/on-unmount in the
             ;; SUCCESS arm — it fires only after done-topic! commits and (t)
             ;; unmounts the frame, never on failure.
             (when t
-              (let [r (e/server (e/Offload #(done-topic!* user-id topic-id)))]
+              (let [r (e/server (e/Offload #(done-topic!* user-id (:topic-id done-click)
+                                               (:pending done-click))))]
                 (case r
                   (if (:success r)
                     ;; The button shows its done look for a moment before the
                     ;; queue moves on, so the reader sees the Done land.
                     (do (when on-done!
                           (e/on-unmount (fn [] (motion/press-then! @!done-button on-done!))))
-                        (t))
-                    (t (:error r)))))))
+                        (case (save-first/mark-edit-saved! (:saved-edit-id r))
+                          (t)))
+                    ;; The banner strip shows "Save before Done failed: …".
+                    ;; Stay on the topic; the editor takes typing again.
+                    (case (save-first/release-editor!)
+                      (t (:error r))))))))
 
           ;; Done status: the same toggle, pressed. It stays a separate branch
           ;; with its own token, :restore invoker and navigation — only the look
