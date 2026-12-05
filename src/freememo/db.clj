@@ -15,6 +15,7 @@
    [clojure.walk :as walk]
    [freememo.ai-tiers :as ai-tiers]
    [freememo.anki-digest :as digest]
+   [freememo.assistant-images :as assistant-images]
    [freememo.bytea-stream :as bytea-stream]
    [freememo.cloze :as cloze]
    [freememo.csl-util :as csl]
@@ -642,6 +643,14 @@
     )"])
   (jdbc/execute! ds ["CREATE UNIQUE INDEX IF NOT EXISTS idx_media_user_sha
                       ON media(user_id, sha256)"])
+  ;; A media row that the last sweep found no reference to, and since when
+  ;; (freememo.media-sweep). A later sweep deletes it once the mark is older
+  ;; than the grace period. Server-only bookkeeping: never synced or exported.
+  (jdbc/execute! ds ["
+    CREATE TABLE IF NOT EXISTS media_orphan_marks (
+      media_id BIGINT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+      marked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )"])
 
   ;; Topic pins — up to 2 image references per topic with front/back placement.
   ;; K1 cap enforced in the insert layer (set-pin!). EC-snapshot: extract creation
@@ -924,6 +933,22 @@
                       ADD COLUMN IF NOT EXISTS quoted_html TEXT"])
   (jdbc/execute! ds ["CREATE INDEX IF NOT EXISTS idx_assistant_evidence_run
                       ON assistant_evidence(run_id, citation_key)"])
+  ;; Attached Images (plans/assistant-enable-attaching-images.md D1). One row
+  ;; per image of a user message, in `ord` order. The message text stays
+  ;; plain text. A fork reads its parent's messages, so it inherits these rows
+  ;; with no copy. Deleting a chat cascades to these rows. The media rows stay
+  ;; until `freememo.media-sweep` finds nothing else refers to them (D19).
+  ;; `media` exists already: `setup-schema-activity!` runs first.
+  (jdbc/execute! ds ["
+    CREATE TABLE IF NOT EXISTS assistant_message_images (
+      id BIGSERIAL PRIMARY KEY,
+      message_id INTEGER NOT NULL REFERENCES assistant_messages(id) ON DELETE CASCADE,
+      media_id BIGINT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+      ord SMALLINT NOT NULL,
+      UNIQUE (message_id, ord)
+    )"])
+  (jdbc/execute! ds ["CREATE INDEX IF NOT EXISTS idx_assistant_message_images_media
+                      ON assistant_message_images(media_id)"])
   ;; No provider worker survives a JVM restart. Close runs that the previous
   ;; process owned, preserve their last stored text, and make them retryable.
   (jdbc/with-transaction [tx ds]
@@ -4377,6 +4402,57 @@
         ORDER BY m.ord, m.id"
       chat-id through-id])))
 
+(defn get-assistant-message-images
+  "message id → the media ids of its Attached Images, in position order, for
+   those of `message-ids` that have any. One query for every id.
+   The order is `ord`, never id: the table is synced
+   (`.claude/rules/synced-ids.md`). Pre: the caller owns the messages."
+  [message-ids]
+  (if (empty? message-ids)
+    {}
+    (reduce (fn [acc {:keys [message_id media_id]}]
+              (update acc message_id (fnil conj []) media_id))
+      {}
+      (jdbc/execute! ds
+        ["SELECT message_id, media_id FROM assistant_message_images
+           WHERE message_id = ANY (?)
+           ORDER BY message_id, ord, id"
+         (long-array message-ids)]
+        {:builder-fn rs/as-unqualified-maps}))))
+
+(defn attachable-media-for-user
+  "The rows of `user-id`'s media among `ids`, each {:id :kind :mime_type}.
+   An id the user does not own, or that does not exist, is absent. The send of
+   an Attached Image checks these rows (`assistant-images/refusal`)."
+  [user-id ids]
+  (if (empty? ids)
+    []
+    (jdbc/execute! ds
+      (sql/format {:select [:id :kind :mime_type]
+                   :from [:media]
+                   :where [:and [:= :user_id user-id]
+                           [:= :id [:any [:lift (long-array ids)]]]]})
+      {:builder-fn rs/as-unqualified-maps})))
+
+(defn- insert-assistant-message-images!
+  "Hang `media-ids` off the user message `message-id`, at positions 0, 1, …
+   inside the run's creation transaction. Only image media of the chat's own
+   user, of an accepted type, is written.
+   Post: true when every id was written, false when one was refused. The
+         caller then rolls the whole transaction back."
+  [tx chat-id message-id media-ids]
+  (or (empty? media-ids)
+    (let [written (jdbc/execute-one! tx
+                    ["INSERT INTO assistant_message_images (message_id, media_id, ord)
+                      SELECT ?, m.id, a.ord - 1
+                        FROM unnest(?::bigint[]) WITH ORDINALITY AS a(media_id, ord)
+                        JOIN media m ON m.id = a.media_id
+                        JOIN assistant_chats c ON c.id = ? AND c.user_id = m.user_id
+                       WHERE m.kind = 'image' AND lower(m.mime_type) = ANY (?)"
+                     message-id (long-array media-ids) chat-id
+                     (into-array String (sort assistant-images/accepted-mime-types))])]
+      (= (count media-ids) (:next.jdbc/update-count written)))))
+
 (defn get-assistant-message
   "One message IFF its chat belongs to user-id, else nil."
   [user-id message-id]
@@ -4416,6 +4492,8 @@
                           :walkthrough_id walkthrough-id})
                    evidence)}))))
 
+(declare ^:private create-assistant-answer-run!*)
+
 (defn create-assistant-answer-run!
   "Create one user turn, its assistant placeholder, and its durable run.
 
@@ -4426,12 +4504,33 @@
    :assistant-message-id}, {:created false :active-run-uuid}, or
    {:created false :chat-missing? true} when the chat is gone or staged.
    A created run names :question-map-id when the chat's user owns that map
-   (plans/idea-trail.md §3.1).
+   (plans/idea-trail.md §3.1). :image-media-ids, the turn's Attached Images in
+   order, are written with the user message. When one is not image media of
+   the chat's user with an accepted type, nothing is written and the result
+   is {:created false :images-refused? true}.
    Invariant: one chat has at most one active answer or compaction run. This
    transaction owns the chat lock that enforces the invariant."
   [chat-id user-text client-id
    {:keys [run-uuid retry-of-run-uuid provider-session-id requested-model
-           request-snapshot source-snapshot evidence question-map-id]}]
+           request-snapshot source-snapshot evidence question-map-id image-media-ids]}]
+  (try
+    (create-assistant-answer-run!* chat-id user-text client-id
+      {:run-uuid run-uuid :retry-of-run-uuid retry-of-run-uuid
+       :provider-session-id provider-session-id :requested-model requested-model
+       :request-snapshot request-snapshot :source-snapshot source-snapshot
+       :evidence evidence :question-map-id question-map-id
+       :image-media-ids image-media-ids})
+    (catch clojure.lang.ExceptionInfo e
+      (if (::images-refused? (ex-data e))
+        {:created false :images-refused? true}
+        (throw e)))))
+
+(defn- create-assistant-answer-run!*
+  "The transaction of `create-assistant-answer-run!`. A refused Attached Image
+   throws ::images-refused? from inside it, so it rolls back."
+  [chat-id user-text client-id
+   {:keys [run-uuid retry-of-run-uuid provider-session-id requested-model
+           request-snapshot source-snapshot evidence question-map-id image-media-ids]}]
   (jdbc/with-transaction [tx ds]
     (if-not (jdbc/execute-one! tx [(str "SELECT id FROM assistant_chats WHERE id = ? "
                                        "AND staged_delete_id IS NULL FOR UPDATE")
@@ -4450,6 +4549,9 @@
                                :values [{:chat_id chat-id :role "user" :content user-text
                                          :client_id client-id}]
                                :returning [:id]})))
+              _ (when-not (insert-assistant-message-images! tx chat-id user-message-id
+                            image-media-ids)
+                  (throw (ex-info "Attached image refused" {::images-refused? true})))
               assistant-message-id
               (:assistant_messages/id
                 (jdbc/execute-one! tx
@@ -10240,6 +10342,17 @@
                              [:= :id [:any [:lift (long-array ids)]]]]})
         {:builder-fn rs/as-unqualified-maps}))))
 
+(defn- reuse-media!
+  "Take the orphan mark off media row `id` and return `id`, or nil when the row
+   is gone. A dedupe hit hands out an id that the caller will refer to next, so
+   `freememo.media-sweep` must not delete it. The DELETE waits for a sweep that
+   holds the mark locked, and the SELECT after it is a new statement, so it sees
+   that sweep's delete."
+  [connectable id]
+  (jdbc/execute! connectable ["DELETE FROM media_orphan_marks WHERE media_id = ?" id])
+  (when (jdbc/execute-one! connectable ["SELECT 1 FROM media WHERE id = ?" id])
+    id))
+
 (defn upsert-media-row!
   "Insert media, or return the existing row's id if the same bytes are already
    stored for this user. Charges quota only on actual insert.
@@ -10263,6 +10376,9 @@
    The quota charge follows the insert in the same transaction, so a loser is
    never charged and a cap violation rolls the insert back.
 
+   A reused row loses its `media_orphan_marks` mark (`reuse-media!`), so the
+   media sweep never deletes an id this call returns.
+
    Pre : `bytes` is non-nil; `user-id` owns the write.
    Post: {:media/id N :media/inserted? bool}. `:media/inserted?` is true only
          when this call created the row, i.e. only then is the row this
@@ -10271,8 +10387,8 @@
     :or {meter-quota? true}}]
   (let [sha256 (bytes-sha256 bytes)
         byte-size (alength bytes)]
-    (if-let [existing (find-media-by-sha user-id sha256)]
-      {:media/id (:media/id existing) :media/inserted? false}
+    (if-let [id (some->> (find-media-by-sha user-id sha256) :media/id (reuse-media! ds))]
+      {:media/id id :media/inserted? false}
       (jdbc/with-transaction [tx ds]
         ;; A concurrent insert of the same key makes this one wait for it, then
         ;; return no row. The SELECT after is a new statement, so under READ
@@ -10292,11 +10408,12 @@
           (do (when meter-quota?
                 (quota/check-and-bump! tx user-id byte-size))
               {:media/id id :media/inserted? true})
-          {:media/id (or (:media/id (jdbc/execute-one! tx
-                                      (sql/format {:select [:id]
-                                                   :from [:media]
-                                                   :where [:and [:= :user_id user-id]
-                                                           [:= :sha256 sha256]]})))
+          {:media/id (or (some->> (jdbc/execute-one! tx
+                                    (sql/format {:select [:id]
+                                                 :from [:media]
+                                                 :where [:and [:= :user_id user-id]
+                                                         [:= :sha256 sha256]]}))
+                           :media/id (reuse-media! tx))
                          (throw (ex-info "Media row vanished after a conflicting insert"
                                   {:user-id user-id :sha256 sha256})))
            :media/inserted? false})))))

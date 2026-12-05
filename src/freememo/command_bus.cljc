@@ -502,6 +502,19 @@
     (when-let [set-excluded! (:set-assistant-chat-excluded! ctx)]
       (set-excluded! (:chat-id payload) false))))
 
+;; Attach image (plans/assistant-enable-attaching-images.md D9). The main
+;; composer publishes :open-assistant-image-picker! while it is mounted, which
+;; is while the assistant pane is open, so the palette lists the entry only
+;; then. The handler runs in the palette's own key or click event, so the
+;; browser lets the file input open.
+(register-preparer! :attach-assistant-image
+  (fn [ctx] (when (some? (:open-assistant-image-picker! ctx)) {})))
+
+(register-handler! :attach-assistant-image
+  (fn [ctx _payload]
+    (when-let [open-picker! (:open-assistant-image-picker! ctx)]
+      (open-picker!))))
+
 (register-handler! :toggle-left-pane
   (fn [ctx _payload]
     (when-let [toggle! (:toggle-left-pane! ctx)]

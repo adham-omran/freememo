@@ -77,6 +77,7 @@
                                          :title (:title chat)})
                         (:parent-id chat))
                       rows)))
+                db/get-assistant-message-images (fn [_] {})
                 db/get-assistant-messages
                 (fn
                   ([chat-id] (mapv messages (own-ids chat-id)))
@@ -174,6 +175,7 @@
                             :excluded false :activity_ms 20}])
                 db/get-assistant-message
                 (fn [_ id] {:id id :content (str "Fork point " id " [evidence:E1].")})
+                db/get-assistant-message-images (fn [_] {})
                 db/get-assistant-messages
                 (fn [chat-id] (mapv messages (own-ids chat-id)))]
     (f)))
@@ -226,6 +228,26 @@
   (is (budget/fits? [{:content (apply str (repeat 10000 "x"))}] nil))
   (is (= 3 (budget/request-tokens [{:content [{:type "text" :text "abcdefghij"}]}]))
     "a cached text part counts by its text"))
+
+(deftest an-image-part-counts-the-per-image-estimate
+  (is (= 4100 budget/image-tokens)
+    "the largest image cost measured on a preset model, rounded up (ticket 10 of D8)")
+  (is (= (+ 10 (* 2 budget/image-tokens budget/chars-per-token))
+        (budget/content-chars [{:type "text" :text "abcdefghij"}
+                               {:type "image_url" :image_url {:url "/api/media/1"}}
+                               {:type "image_url" :image_url {:url "/api/media/2"}}]))
+    "the text plus two estimates, in characters")
+  (is (= (+ 3 (* 2 budget/image-tokens))
+        (budget/request-tokens
+          [{:role "user"
+            :content [{:type "text" :text "abcdefghij"}
+                      {:type "image_url" :image_url {:url "data:image/png;base64,AAAA"}}
+                      {:type "image_url" :image_url {:url "data:image/png;base64,AAAA"}}]}]))
+    "a data URL counts the estimate, not its length")
+  (is (= 10 (budget/content-chars "abcdefghij")) "a string counts as before")
+  (is (= 10 (budget/content-chars [{:type "text" :text "abcde"}
+                                   {:type "text" :text "fghij"}]))
+    "text parts count as before"))
 
 (deftest the-model-catalog-gives-the-top-providers-length
   (is (= {"a/one" 200000 "b/two" 64000}

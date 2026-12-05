@@ -4,6 +4,7 @@
    [hyperfiddle.electric3 :as e]
    [clojure.string :as str]
    [freememo.assistant-annotations :as annotations]
+   [freememo.assistant-attachments :as attachments]
    [freememo.assistant-answer-selection :as answer-selection]
    [freememo.assistant-composer :as composer]
    [freememo.assistant-diagnostics :as diagnostics]
@@ -30,13 +31,18 @@
   "Send one composer submit and settle the panel.
    Post: on success the panel shows the chat the server names, which is the
    new fork for a fork, and a pending fork the send consumed is cleared. On an
-   error the draft, references and annotations come back."
+   error the draft, references, annotations and Attached Images come back
+   (plans/assistant-enable-attaching-images.md D16)."
   [{:keys [submit refs annotation-state user-id root-topic-id page-topic-id]}
-   token !draft !refs !echo !active !error !annotations !pending-fork]
+   token !draft !refs !echo !active !error !annotations !pending-fork !attachments]
   (e/client
+    ;; Here, not in AssistantPanel, which sits at the 64KB bytecode limit.
+    (attachments/ObjectUrlRelease (e/watch !attachments) (e/watch !echo))
     (when token
       (let [{:keys [id text chat mode web-search? question-pins? pin-id fork] ref-ids :refs
-             wire-annotations :annotations} submit
+             wire-annotations :annotations image-ids :images sent-images :attachments} submit
+            image-ids (vec image-ids)
+            sent-images (vec sent-images)
             refs-snapshot (e/snapshot refs)
             annotation-snapshot (e/snapshot annotation-state)
             annotated? (boolean (seq wire-annotations))
@@ -47,7 +53,8 @@
             question-pins? (or (boolean question-pins?) (some? pin-id))
             echo (echo-text text wire-annotations question-pins? pin-id)
             compact? (and (nil? echo) (not question-pins?))]
-        (if (and (str/blank? text) (not annotated?) (not question-pins?))
+        (if (and (str/blank? text) (not annotated?) (not question-pins?)
+              (empty? image-ids))
           (token)
           (case
             (trail/record! :assistant
@@ -55,6 +62,7 @@
                :client-id id :chat-id chat :topic-id root-topic-id
                :page-topic-id page-topic-id :reference-count (count ref-ids)
                :annotation-count (count wire-annotations)
+               :image-count (count image-ids)
                :question-pins? question-pins?})
             (do
               (when-not question-pins?
@@ -62,8 +70,15 @@
                 (reset! !refs [])
                 (reset! !annotations answer-selection/empty-annotations))
               ;; The echo is the text the server stores, so the row that
-              ;; retires it shows the same words.
-              (reset! !echo (when echo {:id id :text echo}))
+              ;; retires it shows the same words. It shows the sent images
+              ;; from their local URLs, so it is set before the strip clears:
+              ;; no URL is ever shown by neither.
+              (reset! !echo (when echo {:id id :text echo
+                                        :images (attachments/echo-images sent-images)}))
+              (when (seq sent-images)
+                (swap! !attachments
+                  (fn [items] (reduce attachments/remove-attachment items
+                                (map :client-id sent-images)))))
               (let [result
                     (e/server
                       (e/Offload
@@ -77,7 +92,7 @@
                            :else
                            (assistant/submit-chat-input!
                              user-id root-topic-id page-topic-id chat mode web-search?
-                             text ref-ids id wire-annotations fork))))]
+                             text ref-ids id wire-annotations fork image-ids))))]
                 (case result
                   (case
                     (diagnostics/replace-state!
@@ -100,5 +115,8 @@
                             (composer/replace-composer-draft! !draft text)
                             (reset! !refs refs-snapshot)
                             (reset! !annotations annotation-snapshot))
+                          ;; Before the echo goes, so no URL is shown by neither.
+                          (when (seq sent-images)
+                            (swap! !attachments attachments/restore sent-images))
                           (reset! !echo nil)))
                       (token))))))))))))

@@ -283,6 +283,29 @@
   [id]
   (boolean (resolve-model id)))
 
+(def image-input-model-ids
+  "Models that read images, the only models the Reading Assistant offers
+   (ADR 0008, docs/adr/0008-every-reading-assistant-model-accepts-images.md).
+   A chat can hold an Attached Image, and a text-only model would break it.
+   Source: each slug lists `image` in `architecture.input_modalities` of
+   OpenRouter's GET /api/v1/models, fetched 2026-12-04. That list is per model,
+   not per provider. Add a new registry id here only after checking its slug
+   there. Card generation, quiz and knowledge-graph lanes ignore this set."
+  #{"gpt-6.2-sol"
+    "gpt-6-luna"
+    "gemini-3.8-flash"
+    "gemini-3.5-flash-lite"
+    "claude-sonnet-5"
+    "deepseek-v4.1-flash"
+    "glm-5.3-flash"})
+
+(defn image-input?
+  "True when the effective model reads images.
+   Pre: `id` is a stored model id or nil. Post: false for an unknown id; a
+   retired id answers for its successor."
+  [id]
+  (some-> id resolve-model :id image-input-model-ids boolean))
+
 (def ^:private exa-web-search-model-ids
   "Models that must search with Exa, not with OpenRouter's \"auto\" engine.
    For Gemini, \"auto\" picks Google's native search. With tool_choice

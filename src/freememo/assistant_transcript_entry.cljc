@@ -3,6 +3,7 @@
   (:require
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
+   [freememo.assistant-attachments :as attachments]
    [freememo.assistant-message-actions :as message-actions]
    [freememo.assistant-message-content :as message-content]))
 
@@ -53,4 +54,7 @@
              (:assistant_messages/role message)
              (when (:assistant_messages/inherited? message)
                " assistant-msg--inherited"))})
-        (dom/text (:assistant_messages/content message))))))
+        (dom/text (:assistant_messages/content message))
+        ;; A user turn's Attached Images, from the media ids its row carries
+        ;; (plans/assistant-enable-attaching-images.md D11). Mounted always.
+        (attachments/MessageImages (:assistant_messages/image_media_ids message))))))

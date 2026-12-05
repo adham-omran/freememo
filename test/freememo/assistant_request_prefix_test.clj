@@ -60,7 +60,9 @@
                   db/latest-assistant-checkpoint (fn [& _] checkpoint)
                   db/get-assistant-chat-descendants (fn [& _] [])
                   db/question-doc-ref (fn [& _] nil)
-                  db/get-assistant-messages (fn [_] @!messages)]
+                  db/question-document-topic (fn [& _] nil)
+                  db/get-assistant-messages (fn [_] @!messages)
+                  db/get-assistant-message-images (fn [_] {})]
       (f request! say!))))
 
 (defn- prefix? [shorter longer]
@@ -206,6 +208,8 @@
                             db/latest-assistant-checkpoint (fn [& _] nil)
                             db/get-assistant-chat-descendants (fn [& _] [])
                             db/question-doc-ref (fn [& _] nil)
-                            db/get-assistant-messages (fn [_] [])]
+                            db/question-document-topic (fn [& _] nil)
+                            db/get-assistant-messages (fn [_] [])
+                            db/get-assistant-message-images (fn [_] {})]
                 (answer-request 7 chat 42 "Q?" nil {:model "m"} false true))]
         (is (not-any? breakpoint? (get-in r [:provider-request :messages])))))))

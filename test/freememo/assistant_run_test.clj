@@ -290,6 +290,7 @@
                      :user_message_id 8 :requested_model "model-id"
                      :request_snapshot request :source_snapshot [source]})
                   db/get-assistant-message (fn [_ _] {:content "Try this"})
+                  db/get-assistant-message-images (fn [ids] {(first ids) [13 11]})
                   db/get-assistant-run-evidence
                   (fn [_ _]
                     [{:citation_key "E1" :document_topic_id 7
@@ -301,4 +302,6 @@
       (is (= request (nth @started 7)))
       (is (= "failed" (nth @started 6)))
       (is (= "model-id" (nth @started 9)))
-      (is (= "Retained text" (:snapshot-content (first (nth @started 8))))))))
+      (is (= "Retained text" (:snapshot-content (first (nth @started 8)))))
+      (is (= [13 11] (nth @started 10))
+        "the new turn has the failed turn's Attached Images, in order"))))

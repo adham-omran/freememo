@@ -13,9 +13,12 @@
             [clojure.test :refer [deftest is testing]]
             [freememo.ai-tiers :as ai-tiers]
             [freememo.card-models :as card-models]
+            [freememo.config :as config]
+            [freememo.db :as db]
             [freememo.llm-json :as llm-json]
             [freememo.ocr-models :as ocr-models]
-            [freememo.openrouter :as openrouter])
+            [freememo.openrouter :as openrouter]
+            [freememo.settings :as settings])
   (:import [java.io ByteArrayInputStream]))
 
 (defn- body
@@ -494,3 +497,33 @@
       (is (= 401 (:status data)))
       (is (not (contains? data :rate-limit)))
       (is (not (contains? data :retry-after-s))))))
+
+(deftest the-assistant-offers-only-models-that-read-images
+  ;; ADR 0008, spec plans/assistant-enable-attaching-images.md D5 and D6.
+  (testing "the seven models that list image input on OpenRouter (2026-12-04)"
+    (is (= #{"gpt-6.2-sol" "gpt-6-luna" "gemini-3.8-flash" "gemini-3.5-flash-lite"
+             "claude-sonnet-5" "deepseek-v4.1-flash" "glm-5.3-flash"}
+           card-models/image-input-model-ids)))
+  (testing "a retired id resolves to its successor before the check"
+    (is (card-models/image-input? "gpt-6.1-sol"))
+    (is (not (card-models/image-input? "no-such-model")))
+    (is (not (card-models/image-input? nil))))
+  (with-redefs [config/credits-enabled? (constantly false)
+                db/get-setting (constantly nil)
+                db/get-settings (constantly {})]
+    (testing "every id the assistant offers reads images"
+      (is (seq (settings/assistant-model-ids)))
+      (is (every? card-models/image-input? (settings/assistant-model-ids))))
+    (testing "a text-only model that joins the registry stays out of the assistant"
+      (with-redefs [card-models/image-input-model-ids
+                    (disj card-models/image-input-model-ids "claude-sonnet-5")]
+        (is (some #{"claude-sonnet-5"} (settings/card-model-ids)))
+        (is (not (some #{"claude-sonnet-5"} (settings/assistant-model-ids))))))))
+
+(deftest a-saved-assistant-model-that-cannot-read-images-falls-to-the-default
+  (with-redefs [config/credits-enabled? (constantly false)
+                card-models/image-input-model-ids
+                (disj card-models/image-input-model-ids "claude-sonnet-5")
+                db/get-settings (constantly {settings/ASSISTANT_MODEL "claude-sonnet-5"})
+                db/get-setting (fn [_ k] (get {settings/ASSISTANT_MODEL "claude-sonnet-5"} k))]
+    (is (= settings/assistant-default-model-id (settings/get-assistant-model 1)))))

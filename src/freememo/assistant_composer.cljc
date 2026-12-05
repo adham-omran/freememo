@@ -6,6 +6,7 @@
    [hyperfiddle.electric-forms5 :as forms]
    [clojure.string :as str]
    [freememo.assistant-annotations :as annotations]
+   [freememo.assistant-attachments :as attachments]
    [freememo.assistant-answer-selection :as answer-selection]
    [freememo.assistant-context-usage :as context-usage]
    [freememo.assistant-panel-data :as panel-data]
@@ -24,17 +25,24 @@
 
 (defn- submit-edit
   "The submit payload, or nil when there is nothing to send. Annotations make a
-   send with a blank draft valid: their message is the turn. A pending fork of
-   the open chat rides along as :fork, so the send creates that fork
-   (plans/assistant-chat-forks.md §4.3.3)."
-  [draft-atom active-atom refs-atom annotation-items mode-id web-search? pending-fork-atom]
+   send with a blank draft valid: their message is the turn, and so does an
+   Attached Image (plans/assistant-enable-attaching-images.md D15). Nothing
+   goes while an image uploads. A pending fork of the open chat rides along as
+   :fork, so the send creates that fork (plans/assistant-chat-forks.md §4.3.3).
+   :images is the ordered media ids, and :attachments the strip itself, which
+   the echo shows and a failed send restores."
+  [draft-atom active-atom refs-atom annotation-items mode-id web-search? pending-fork-atom
+   attachments-atom]
   (let [text (str/trim @draft-atom)
-        fork (active-pending-fork @pending-fork-atom @active-atom)]
-    (when (or (not (str/blank? text)) (seq annotation-items))
+        fork (active-pending-fork @pending-fork-atom @active-atom)
+        items @attachments-atom]
+    (when (attachments/sendable? text annotation-items items)
       {:id (str (random-uuid)) :text text :chat @active-atom
        :refs (mapv :id @refs-atom) :mode mode-id :web-search? web-search?
        :annotations (annotations/wire-annotations annotation-items)
-       :fork (when fork {:message-id (:message-id fork)})})))
+       :fork (when fork {:message-id (:message-id fork)})
+       :images (attachments/media-ids items)
+       :attachments items})))
 
 (defn- annotation-preview
   "One line of an annotation for the composer's list."
@@ -111,9 +119,13 @@
            sending? mode-entry web-search? web-search-supported? draft user-id active root-topic-id
            annotations context-usage]}
    reference-documents !picked !refs !mention-index !at-open? !draft !active !submit !pending-mode
-   !pending-web-search? !error !annotations !pending-fork]
+   !pending-web-search? !error !annotations !pending-fork !attachments]
   (e/client
-    (let [;; The slash menu's selection counter, and the draft Escape closed
+    ;; Add one selected document as a chip. Called here, not in
+    ;; AssistantPanel, which sits at the 64KB bytecode limit.
+    (ReferencePickEffect (e/watch !picked) !refs !draft !mention-index !at-open? !picked)
+    (let [attachments (e/watch !attachments)
+          ;; The slash menu's selection counter, and the draft Escape closed
           ;; it on. Browser state only, so no token.
           !slash-index (atom 0)
           !slash-dismissed (atom nil)
@@ -124,6 +136,13 @@
                         (replace-composer-draft! !draft (:completion command)))]
       (dom/div
         (dom/props {:class "assistant-panel__composer-shell"})
+        ;; A pasted or dropped image attaches as the button's does
+        ;; (plans/assistant-enable-attaching-images.md D9). Listeners only,
+        ;; no DOM, on the whole composer.
+        (attachments/PasteAndDrop !attachments !error)
+        ;; The palette's "Attach image" opens the picker while this composer
+        ;; is mounted. No DOM.
+        (attachments/PalettePicker)
         ;; Outside the Input! `e/amb` below, for the prop-loss reason recorded
         ;; there. Cancelling is browser state only, so it needs no token.
         (when-let [fork (active-pending-fork (e/watch !pending-fork) active)]
@@ -168,6 +187,10 @@
                           (case (sync-composer-draft-value! next-draft)
                             (case (reset! !draft next-draft)
                               (remove-token))))))))))))
+        ;; Attached Images waiting for the next send, beside the chips
+        ;; (plans/assistant-enable-attaching-images.md D10). Outside the
+        ;; Input! `e/amb` below, for the prop-loss reason recorded there.
+        (attachments/AttachmentStrip attachments !attachments)
         ;; Annotations waiting for the next send (plans/assistant-answer-
         ;; selection-actions.md §5.4.4). Outside the Input! `e/amb` below, for
         ;; the prop-loss reason recorded there. Removing one is browser state
@@ -255,7 +278,8 @@
                     (.preventDefault event)
                     (when-let [edit
                                (submit-edit !draft !active !refs annotations
-                                 (:id mode-entry) web-search? !pending-fork)]
+                                 (:id mode-entry) web-search? !pending-fork
+                                 !attachments)]
                       (reset! !submit edit)))
 
                   (= (.-key event) "@")
@@ -325,13 +349,18 @@
                     ;;
                     ;; Same rule as the ReferenceMenu above, which stays mounted
                     ;; for exactly this reason.
+                    ;; Always mounted, with constant props, so it is safe in
+                    ;; this `e/amb`. Not last: the footer's value stays the
+                    ;; Button! command below.
+                    (attachments/AttachButton !attachments !error)
                     (forms/Button! (if sending? [::stop] [::submit])
                       :class (str "btn assistant-panel__send "
                                (if sending? "btn-secondary" "btn-primary"))
                       :label (if sending? "Stop" "↑")
                       :aria-label (if sending? "Stop response" "Send")
-                      :disabled (and (not sending?) (str/blank? draft)
-                                  (empty? annotations)))))]
+                      :disabled (and (not sending?)
+                                  (not (attachments/sendable? draft annotations
+                                         attachments))))))]
             (e/for [[command-token command] (e/diff-by first (e/as-vec commands))]
               (cond
                 (map? command)
@@ -342,7 +371,8 @@
                 (case
                   (when-let [edit
                              (submit-edit !draft !active !refs annotations
-                               (:id mode-entry) web-search? !pending-fork)]
+                               (:id mode-entry) web-search? !pending-fork
+                                 !attachments)]
                     (reset! !submit edit))
                   (command-token))
 

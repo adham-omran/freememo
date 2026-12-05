@@ -49,6 +49,8 @@
    [freememo.epub-http :as epub-http]
    [freememo.upload-http :as upload-http]
    [freememo.video-http :as video-http]
+   ;; Loaded for its hourly-sweep job: the daily delete of unreferenced media.
+   [freememo.media-sweep]
    [freememo.reading-position-http :as reading-position-http]
    [freememo.web-import :as web-import]
    [taoensso.telemere :as tel]
@@ -735,6 +737,17 @@
                                         :mime-type mime-type})]
               (json-response 200 {:success true :id id}))))
         (json-response 400 {:success false :error "No file provided"}))
+      ;; A full storage quota is the reader's to fix, not a server fault: it
+      ;; answers 507 "over-quota", which the assistant composer names
+      ;; (plans/assistant-enable-attaching-images.md D16).
+      (catch clojure.lang.ExceptionInfo e
+        (let [data (ex-data e)]
+          (cond
+            (quota/quota-error? data) (quota-info->response data)
+            (quota/user-not-found? data) (upload-http/stale-session-response)
+            :else (do (tel/error! {:id ::upload-media-handler} e)
+                      (json-response 500 {:success false
+                                          :error "Upload failed. Please try again."})))))
       (catch Exception e
         (tel/error! {:id ::upload-media-handler} e)
         (json-response 500 {:success false :error "Upload failed. Please try again."})))
