@@ -631,6 +631,16 @@
           (when (pos? n) (.update md buf 0 n) (recur)))))
     (str/join (map #(format "%02x" %) (.digest md)))))
 
+(defn- reuse-media!
+  "`freememo.db/reuse-media!`, restated because this namespace takes its
+   connectable and does not load `freememo.db`. A dedupe hit is about to gain
+   references, so it loses its media-sweep mark (`freememo.media-sweep`).
+   Post: `id`, or nil when a sweep deleted the row meanwhile."
+  [ds id]
+  (jdbc/execute! ds ["DELETE FROM media_orphan_marks WHERE media_id = ?" id])
+  (when (jdbc/execute-one! ds ["SELECT 1 FROM media WHERE id = ?" id])
+    id))
+
 (defn- import-media!
   "Phase 0. Insert media rows with their bytes, deduping against what the user
    already holds.
@@ -651,12 +661,13 @@
         (if-not (.exists blob)
           (update acc :skipped conj {:media source-id :reason "blob entry absent"})
           (let [sha (sha256-hex blob)
-                existing (jdbc/execute-one! ds
-                           ["SELECT id FROM media WHERE user_id = ? AND sha256 = ?"
-                            user-id sha]
-                           {:builder-fn rs/as-unqualified-maps})]
-            (if existing
-              (assoc-in acc [:media-map source-id] (:id existing))
+                reused (some->> (jdbc/execute-one! ds
+                                  ["SELECT id FROM media WHERE user_id = ? AND sha256 = ?"
+                                   user-id sha]
+                                  {:builder-fn rs/as-unqualified-maps})
+                         :id (reuse-media! ds))]
+            (if reused
+              (assoc-in acc [:media-map source-id] reused)
               (let [size (.length blob)
                     new-id (jdbc/with-transaction [tx ds]
                              ;; reserve-bytes!, not check-and-bump!: the
