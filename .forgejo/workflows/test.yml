@@ -8,6 +8,13 @@ name: test
 # failure is red.
 on:
   push:
+    # A spec branch changes only plans/, CONTEXT.md and docs/adr/. A push of
+    # one, such as a merge of unstable into it, tests code that unstable
+    # tested already. A push to unstable with only those paths, such as the
+    # merge of a spec, changes no code either. deploy-truenas.yml skips the
+    # same paths.
+    branches-ignore: ["spec/**"]
+    paths-ignore: ["plans/**", "CONTEXT.md", "docs/adr/**"]
   workflow_dispatch:
 
 concurrency:

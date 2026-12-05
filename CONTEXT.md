@@ -142,10 +142,33 @@ The run of due topics that a user reads one after the other, started from the
 Learn page. The queue is fixed when the session starts.
 _Avoid_: Review session, study session, Learn page
 
+**Subset Review**:
+A run of the topics of one subtree of the Library, read one after the other
+like a Learn Session. Topics that are done or were reviewed today are left out.
+A due topic has its schedule advanced. A topic that is not due is only touched.
+_Avoid_: Subtree review, branch review
+
 **Next**:
-The action that ends the current topic in a Learn Session, schedules its next
-review, and shows the next topic in the queue.
+The action that ends the current topic in a Learn Session or a **Subset
+Review**, writes its schedule, and shows the next topic in the queue. It
+writes the **Pending Edit** first.
 _Avoid_: Advance, skip
+
+**Done**:
+The action that marks an extract as fully processed. In a Learn Session and
+in a **Subset Review** it also ends the topic and shows the next one, like
+**Next**, but it does not schedule a review.
+_Avoid_: Complete, finish, auto-advance (for the action)
+
+**Pending Edit**:
+The newest change to a topic's body that no save has written yet. **Next**,
+Postpone and **Done** write it before the session leaves the topic.
+_Avoid_: Dirty HTML, unsaved changes, draft
+
+**Auto-save**:
+The save that writes each edit to its topic while the reader types, with no
+action from the reader. A save of an older edit never replaces a newer one.
+_Avoid_: Background save, autosync
 
 **Topic View**:
 The part of the Learn Session screen that shows one topic: its body, its
@@ -189,6 +212,20 @@ The one stylesheet that every FreeMemo Note Type shares. It decides how a card
 looks in Anki, and a push copies it into each FreeMemo Note Type that the push
 writes a card of.
 _Avoid_: Anki CSS, theme, template
+
+## Reading Assistant
+
+**Reading Assistant**:
+The AI chat beside a topic that answers the reader's questions about what they
+read. Each chat keeps its messages, and a reader can fork a chat from any
+message.
+_Avoid_: Chatbot, AI chat, AI pane
+
+**Attached Image**:
+An image that a reader adds to one of their own messages to the Reading
+Assistant. The model sees it together with that message's text. It belongs to
+that one message, so a fork that keeps the message keeps the image.
+_Avoid_: Upload, file, screenshot, attachment (alone)
 
 ## Navigation
 
