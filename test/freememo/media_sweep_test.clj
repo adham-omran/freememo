@@ -31,6 +31,13 @@
                     (column "assistant_runs" "request_snapshot" "json")
                     (column "kg_questions" "prompt" "character varying")
                     (column "comprehension_scans" "note" "character")]))))
+  (testing "an array of ids under a media_ids name, and any array as text"
+    (let [scans (sweep/reference-scans [(column "notes" "image_media_ids" "ARRAY")
+                                        (column "topics" "aliases" "ARRAY")])]
+      (is (= #{["notes" "image_media_ids"] ["topics" "aliases"]}
+            (set (map (juxt :table :column) scans))))
+      (is (str/includes? (first (:sql (first scans))) "unnest(t.\"image_media_ids\")"))
+      (is (str/includes? (first (:sql (second scans))) "regexp_matches"))))
   (testing "not bytes, timestamps or the media table itself"
     (is (= #{}
           (scanned [(column "topic_files" "file_data" "bytea")
