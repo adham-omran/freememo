@@ -4,6 +4,7 @@
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
    [freememo.assistant-answer-selection :as answer-selection]
+   [freememo.assistant-attachments :as attachments]
    [freememo.assistant-panel-rows :as rows]
    [freememo.assistant-transcript-entry :as transcript-entry]
    [freememo.measured-list :as measured]
@@ -98,10 +99,14 @@
                 (dom/div
                   (dom/props {:class "assistant-panel__thinking"})
                   (dom/text "Starting…"))))
+            ;; The echo shows its Attached Images from their local URLs until
+            ;; the stored row retires it (plans/assistant-enable-attaching-
+            ;; images.md D11). An image-only send has blank text.
             (when-let [echo-text (:text echo)]
               (dom/div
                 (dom/props {:class "assistant-msg assistant-msg--user"})
-                (dom/text echo-text)))
+                (dom/text echo-text)
+                (attachments/EchoImages (:images echo))))
             (when (and sending? (= "compact" (:kind active-run)))
               (dom/div
                 (dom/props {:class "assistant-panel__thinking"})

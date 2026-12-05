@@ -7,6 +7,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [freememo.command-bus :as bus]
             [freememo.commands :as commands]
             [freememo.user-state :as user-state]))
 
@@ -120,3 +121,33 @@
   (testing "no other command shares the chord"
     (is (= [:add-cloze] (keep (fn [[id b]] (when (= "meta+shift+x" b) id))
                               (commands/bindings))))))
+
+;; ── Attach image ────────────────────────────────────────────────────────────
+;; plans/assistant-enable-attaching-images.md D9: the palette opens the open
+;; Reading Assistant composer's file picker, and lists the entry only while the
+;; pane is open, which is while the composer publishes its picker.
+
+(deftest attach-image-is-listed-only-while-the-assistant-pane-is-open
+  (let [entry (commands/command :attach-assistant-image)]
+    (testing "a viewer client command with no chord"
+      (is (= "Attach image" (:label entry)))
+      (is (= :client (:exec entry)))
+      (is (= #{:viewer} (:when entry)))
+      (is (nil? (:bind entry)))
+      (is (not (:palette-hidden entry)))
+      (is (empty? (:views entry)))))
+  (testing "the pane is closed: no composer publishes its picker"
+    (is (not (bus/available? :attach-assistant-image {:active-tab :viewer}))))
+  (testing "the pane is open: the composer publishes its picker"
+    (is (bus/available? :attach-assistant-image
+          {:active-tab :viewer :open-assistant-image-picker! (fn [] true)})))
+  (testing "the open pane on another surface"
+    (is (not (bus/available? :attach-assistant-image
+               {:active-tab :library :open-assistant-image-picker! (fn [] true)}))))
+  (testing "the palette runs the published picker"
+    (let [opened (atom 0)
+          handler (get @bus/!handlers :attach-assistant-image)]
+      (is (some? handler))
+      (when handler
+        (handler {:open-assistant-image-picker! #(swap! opened inc)} {}))
+      (is (= 1 @opened)))))
