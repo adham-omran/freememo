@@ -71,10 +71,18 @@
 (defn install-allowed? [dirty saved-edit-id]
   (or (nil? dirty) (and (:edit-id dirty) (= (:edit-id dirty) saved-edit-id))))
 
-(defn edit-entry [editor-state html edit-id]
-  (let [scope (:save-scope editor-state)]
-    {:html html :topic-id (or (:editor-doc-id scope) (:topic-id editor-state))
-     :save-scope scope :edit-id edit-id}))
+(defn edit-entry
+  "The `!dirty-html` value of one edit. With `edit-seq` and `client-id`, the
+   edit carries its order in the page load, and its save scope the page load's
+   id (ADR-0007)."
+  ([editor-state html edit-id]
+   (let [scope (:save-scope editor-state)]
+     {:html html :topic-id (or (:editor-doc-id scope) (:topic-id editor-state))
+      :save-scope scope :edit-id edit-id}))
+  ([editor-state html edit-id edit-seq client-id]
+   (-> (edit-entry editor-state html edit-id)
+       (assoc :edit-seq edit-seq)
+       (update :save-scope assoc :client-id client-id))))
 
 (defn save-needed? [dirty user-id saved-edit-id local-saved-id]
   (and (some? dirty)

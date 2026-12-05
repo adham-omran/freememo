@@ -3138,6 +3138,19 @@ body .ql-editor pre.ql-syntax {
 .ql-snow .ql-editor a,
 .ql-bubble .ql-editor a { color: var(--color-primary-text); }
 
+/* Table cells inside an editor. Quill 2.0.3 ships
+   `.ql-editor td{border:1px solid #000;padding:2px 5px}` (0,1,1) with no dark
+   variant, and its stylesheets load AFTER this file, so a bare
+   `.ql-editor td` loses at equal specificity. The bubble prefix takes this to
+   (0,2,1) and wins; both editors use the bubble theme. Only the colour
+   changes: Quill keeps width, style, padding and table layout.
+   Contrast on the card background: #000 is 1.43:1 on dark, so the grid
+   vanished. --color-border-strong is 3.32:1 light and 3.52:1 dark (WCAG
+   1.4.11 asks 3:1); --color-border would be 1.32:1 and 1.42:1 and fails both.
+   The token's light-dark() value follows Light, Dark and Auto with no reload.
+   table_border_css_test pins this rule. */
+.ql-bubble .ql-editor td { border-color: var(--color-border-strong); }
+
 /* ── highlight.js Token Palette (in-editor) ──────────────────── */
 /* Quill snow.css keeps `.ql-code-block-container` on a dark olive
    background in both light and dark themes, so we use an
@@ -3525,6 +3538,25 @@ textarea:hover {
     .fm-rich li[data-list].ql-indent-7 { counter-reset: list-8; }
 }
 /* fm-rich-lists:end */
+
+/* Table cells outside an editor: the read-only card views (quiz turn, card
+   history, card compare) carry .fm-rich. Quill's cell rule is scoped under
+   .ql-editor, and a stored <table> carries no style, so without these rules a
+   table there drew no grid in either theme. --color-border-strong is 3.32:1
+   light and 3.52:1 dark on --color-bg-card. freememo-anki.css holds the same
+   block without the `.fm-rich ` prefix, where the token is undefined and the
+   #808080 fallback paints; rich_table_css_test fails when the two differ. */
+/* fm-rich-tables:start */
+.fm-rich table {
+    border-collapse: collapse;
+}
+
+.fm-rich td,
+.fm-rich th {
+    border: 1px solid var(--color-border-strong, #808080);
+    padding: 0.25em 0.6em;
+}
+/* fm-rich-tables:end */
 
 /* The bubble editor's native tooltip is replaced by our own floating card
    (freememo.format-menu). Hide Quill's — we keep the bubble theme only for its
@@ -7495,6 +7527,40 @@ body[data-theme="dark"] .ql-editor [style*="color:"]:not([style*="background-col
     color: var(--color-text-primary) !important;
 }
 
+/* Imported table-cell colours glare on the dark page: Wikipedia's pastels
+   (#BBF3BB win, #FFBBBB loss, 120 times in one World Cup article) reach Quill
+   as a highlight span around the cell's text. Dark mode only, dim that span
+   with a filter. The stored colour is never rewritten, the hue (the meaning)
+   stays, and light mode keeps every authored colour, like the text-colour rule
+   above.
+
+   brightness(0.65) leaves at most 40% of each colour's luminance, and keeps
+   the forced dark text at 4.5:1 or more on every Wikipedia cell colour (#111
+   on #FFBBBB is 5.3:1 after dimming, the lowest). Inverting, as Wikipedia's
+   night mode does, turns #BBF3BB into #002C00, which cannot be told from the
+   dark card. Scope: cells only; a highlight in running text keeps its colour.
+
+   A link inside such a span (World Cup team names) would keep the dark-theme
+   link blue #60a5fa, 2.02:1 on #BBF3BB and 1.82:1 once dimmed. It takes the
+   span's #111 instead and keeps its underline. When the link is the cell's
+   only content, Quill writes the colours on the `<a>` itself, hence the second
+   selector. Both beat the `.ql-bubble .ql-editor a` link colour, at (0,3,4)
+   and (0,3,3) against (0,2,1).
+   table_cell_colour_css_test pins both shapes and the contrast. See
+   plans/tables-are-boken-in-dark-mode-in-viewer/issues/04-pale-imported-cell-colours-in-dark-mode.md. */
+@media (prefers-color-scheme: dark) {
+    body:not([data-theme="light"]) .ql-editor td [style*="background-color"] {
+        filter: brightness(0.65);
+    }
+    body:not([data-theme="light"]) .ql-editor td [style*="background-color"] a,
+    body:not([data-theme="light"]) .ql-editor td a[style*="background-color"] { color: #111; }
+}
+body[data-theme="dark"] .ql-editor td [style*="background-color"] {
+    filter: brightness(0.65);
+}
+body[data-theme="dark"] .ql-editor td [style*="background-color"] a,
+body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111; }
+
 /* Reference-list links in imported documents: give the anchor a ≥24px hit box
    (WCAG 2.5.8) — list rows of stacked short citation links measured 18.5px. */
 .ql-editor li > a {
@@ -9464,7 +9530,7 @@ body[data-theme="dark"] .ql-editor [style*="color:"]:not([style*="background-col
     border-collapse: collapse; font-size: 14px; overflow-wrap: normal;
 }
 .code-pane-rendered :is(th, td) {
-    padding: 6px 12px; border: 1px solid var(--color-border);
+    padding: 6px 12px; border: 1px solid var(--color-border-strong);
     text-align: left; vertical-align: top;
 }
 .code-pane-rendered th { background: var(--color-bg-subtle); font-weight: 600; }
