@@ -12,11 +12,8 @@
    See `plans/chrome-capture-extension.md`."
   (:require
    [hyperfiddle.electric3 :as e]
-   [hyperfiddle.electric-dom3 :as dom]))
-
-(def ^:private extension-download-url
-  "The prebuilt Chrome extension ZIP in the public GitHub repository."
-  "https://github.com/adham-omran/freememo/raw/refs/heads/main/extensions/chrome/dist/freememo-web-capture-0.1.0.zip")
+   [hyperfiddle.electric-dom3 :as dom]
+   [freememo.addon-downloads :as addon-downloads]))
 
 (def ^:private capability-lines
   ["Captures the page as your browser rendered it, including content behind a login."
@@ -58,7 +55,7 @@
       (dom/div
         (dom/props {:style {:display "flex" :align-items "center" :gap "10px"}})
         (dom/a
-          (dom/props {:href extension-download-url
+          (dom/props {:href addon-downloads/web-capture-url
                       :target "_blank"
                       :rel "noopener noreferrer"
                       :class "btn btn-secondary"

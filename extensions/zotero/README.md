@@ -66,7 +66,9 @@ node test/compatibility.test.mjs
 
 ## Install — release flow
 
-1. Download the `.xpi` from the latest GitHub Release.
+1. Download the `.xpi` from FreeMemo: Settings → Zotero → **Download FreeMemo for Zotero (.xpi)**.
+   The same file is on GitHub `unstable`:
+   <https://github.com/adham-omran/freememo/raw/refs/heads/unstable/extensions/zotero/dist/freememo-zotero-plugin-0.1.2.xpi>.
 2. Zotero → Tools → Plugins → gear icon → "Install Plugin From File…".
 3. Select the `.xpi`. Restart Zotero if prompted.
 
@@ -104,7 +106,7 @@ From a tab at `https://freememo.net` (production) or
 fetch("http://127.0.0.1:23119/freememo/probe")
   .then(r => r.json())
   .then(console.log);
-// → { ok: true, plugin_version: "0.1.1", zotero_version: "10.0.0", library_id: 1 }
+// → { ok: true, plugin_version: "0.1.2", zotero_version: "10.0.0", library_id: 1 }
 ```
 
 If CORS blocks the response:
