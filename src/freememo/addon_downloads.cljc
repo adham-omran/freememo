@@ -19,15 +19,21 @@
 
    Plain public defs, so both peers and the test read them.")
 
-(def ^:private repo-raw-base
-  "https://github.com/adham-omran/freememo/raw/refs/heads")
+(def ^:private repo
+  "The public GitHub repository that serves the add-on files."
+  "adham-omran/freememo")
 
-(def branch
-  "The GitHub branch that the download links name."
+(def ^:private branch
+  "The GitHub branch that the download links and the Update Feed name."
   "unstable")
 
+(defn- dist-path
+  "The path of an add-on file in the repository."
+  [dir file-name]
+  (str "extensions/" dir "/dist/" file-name))
+
 (defn- dist-url [dir file-name]
-  (str repo-raw-base "/" branch "/extensions/" dir "/dist/" file-name))
+  (str "https://github.com/" repo "/raw/refs/heads/" branch "/" (dist-path dir file-name)))
 
 (def web-capture-version "0.1.0")
 
@@ -53,13 +59,13 @@
 ;; download button uses. `addon_downloads_test` checks the manifest and
 ;; `extensions/zotero/updates.json` against these.
 
-(def ^:private zotero-feed-base
-  (str "https://raw.githubusercontent.com/adham-omran/freememo/" branch "/extensions/zotero/"))
+(def ^:private raw-content-base
+  (str "https://raw.githubusercontent.com/" repo "/" branch "/"))
 
 (def zotero-update-feed-url
   "The manifest's `update_url`: the Update Feed on `unstable`."
-  (str zotero-feed-base "updates.json"))
+  (str raw-content-base "extensions/zotero/updates.json"))
 
 (def zotero-update-link
   "The feed's `update_link` for the current version: the same `.xpi` as `zotero-url`."
-  (str zotero-feed-base "dist/" zotero-file-name))
+  (str raw-content-base (dist-path "zotero" zotero-file-name)))
