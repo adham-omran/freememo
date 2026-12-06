@@ -27,7 +27,7 @@ nothing.
 
 ## Install
 
-1. [Download the prebuilt ZIP](https://github.com/adham-omran/freememo/raw/refs/heads/main/extensions/chrome/dist/freememo-web-capture-0.1.0.zip).
+1. [Download the prebuilt ZIP](https://github.com/adham-omran/freememo/raw/refs/heads/unstable/extensions/chrome/dist/freememo-web-capture-0.1.0.zip).
 2. Extract the ZIP into a folder you will keep.
 3. Open `chrome://extensions`.
 4. Turn on Developer mode.
