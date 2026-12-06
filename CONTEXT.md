@@ -318,3 +318,23 @@ student signs it out on freememo.net, and after that it stays on the account as
 signed out. A computer that signs in again gets a new Computer Sign-in, so one
 computer can have one signed-in and several signed-out Computer Sign-ins.
 _Avoid_: Device, token, session, signed-in computer (for one row)
+
+## Add-ons
+
+**FreeMemo for Zotero**:
+The plugin that a user installs in their own Zotero, so that FreeMemo can
+import from their local Zotero library. It is a different add-on from
+**FreeMemo Web Capture**.
+_Avoid_: Zotero extension, Zotero connector, the extension (alone)
+
+**FreeMemo Web Capture**:
+The browser extension that saves the page the user is looking at into their
+library, with the user's own browser session. It is a different add-on from
+**FreeMemo for Zotero**.
+_Avoid_: Chrome extension (alone), Zotero extension, the plugin (alone)
+
+**Update Feed**:
+The `extensions/zotero/updates.json` file on the GitHub `unstable` branch.
+An installed FreeMemo for Zotero reads it to find a newer version
+(ADR-0009). Plugins up to 0.1.1 read the copy on GitHub `main`.
+_Avoid_: update manifest, updates file
