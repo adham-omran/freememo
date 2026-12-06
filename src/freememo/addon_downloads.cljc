@@ -38,7 +38,7 @@
   "The FreeMemo Web Capture `.zip` for Chrome."
   (dist-url "chrome" web-capture-file-name))
 
-(def zotero-version "0.1.1")
+(def zotero-version "0.1.2")
 
 (def zotero-file-name
   (str "freememo-zotero-plugin-" zotero-version ".xpi"))
@@ -46,3 +46,20 @@
 (def zotero-url
   "The FreeMemo for Zotero `.xpi`."
   (dist-url "zotero" zotero-file-name))
+
+;; The Update Feed of FreeMemo for Zotero (ADR-0009). Zotero fetches it from the
+;; manifest's `update_url`, and installs the highest `version` that the feed lists.
+;; Zotero reads it from `raw.githubusercontent.com`, not the `/raw/` redirect the
+;; download button uses. `addon_downloads_test` checks the manifest and
+;; `extensions/zotero/updates.json` against these.
+
+(def ^:private zotero-feed-base
+  (str "https://raw.githubusercontent.com/adham-omran/freememo/" branch "/extensions/zotero/"))
+
+(def zotero-update-feed-url
+  "The manifest's `update_url`: the Update Feed on `unstable`."
+  (str zotero-feed-base "updates.json"))
+
+(def zotero-update-link
+  "The feed's `update_link` for the current version: the same `.xpi` as `zotero-url`."
+  (str zotero-feed-base "dist/" zotero-file-name))

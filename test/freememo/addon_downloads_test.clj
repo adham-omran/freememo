@@ -43,3 +43,39 @@
   (doseq [{:keys [name dir file-name]} addons]
     (testing name
       (is (.isFile (io/file "extensions" dir "dist" file-name))))))
+
+;; The Update Feed of FreeMemo for Zotero (D8, D17, ADR-0009). An installed plugin
+;; reads the manifest's `update_url`, and installs the highest `version` in the feed.
+
+(def zotero-manifest
+  (-> (io/file "extensions/zotero/manifest.json") slurp (json/parse-string true)))
+
+(def zotero-feed-updates
+  (-> (io/file "extensions/zotero/updates.json") slurp (json/parse-string false)
+      (get-in ["addons" "freememo@freememo.net" "updates"])))
+
+(defn version-parts [v] (mapv parse-long (str/split v #"\.")))
+
+(def unstable-raw-base
+  "https://raw.githubusercontent.com/adham-omran/freememo/unstable/extensions/zotero/")
+
+(deftest the-manifest-update-url-is-the-feed-on-unstable
+  (is (= (str unstable-raw-base "updates.json")
+         (get-in zotero-manifest [:applications :zotero :update_url])
+         ad/zotero-update-feed-url)))
+
+(deftest the-feed-highest-version-is-the-manifest-version
+  (let [highest (last (sort-by (comp version-parts #(get % "version")) zotero-feed-updates))]
+    (is (= (:version zotero-manifest) (get highest "version")))
+    (testing "its update_link names the file the Settings button downloads, on unstable"
+      (is (= ad/zotero-update-link (get highest "update_link")))
+      (is (= (str unstable-raw-base "dist/" ad/zotero-file-name) ad/zotero-update-link))
+      (is (= (last-segment ad/zotero-url) (last-segment (get highest "update_link")))))))
+
+(deftest every-feed-update-link-is-on-unstable-and-names-a-file-in-dist
+  (is (seq zotero-feed-updates))
+  (doseq [{:strs [version update_link]} zotero-feed-updates]
+    (testing version
+      (is (str/starts-with? update_link (str unstable-raw-base "dist/")))
+      (is (= (str "freememo-zotero-plugin-" version ".xpi") (last-segment update_link)))
+      (is (.isFile (io/file "extensions/zotero/dist" (last-segment update_link)))))))

@@ -89,7 +89,7 @@ test("the plugin update manifest publishes the current package", async () => {
 
   assert.equal(
     manifest.applications.zotero.update_url,
-    "https://raw.githubusercontent.com/adham-omran/freememo/main/extensions/zotero/updates.json"
+    "https://raw.githubusercontent.com/adham-omran/freememo/unstable/extensions/zotero/updates.json"
   );
   assert.ok(release, `updates.json must publish version ${manifest.version}`);
   assert.equal(
