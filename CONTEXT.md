@@ -332,3 +332,9 @@ The browser extension that saves the page the user is looking at into their
 library, with the user's own browser session. It is a different add-on from
 **FreeMemo for Zotero**.
 _Avoid_: Chrome extension (alone), Zotero extension, the plugin (alone)
+
+**Update Feed**:
+The `extensions/zotero/updates.json` file on the GitHub `unstable` branch.
+An installed FreeMemo for Zotero reads it to find a newer version
+(ADR-0009). Plugins up to 0.1.1 read the copy on GitHub `main`.
+_Avoid_: update manifest, updates file
