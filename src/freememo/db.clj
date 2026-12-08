@@ -3715,11 +3715,14 @@
   "The causes an outage can have, as stored, each with the label that the page
    shows. The table's CHECK constraint is built from these keys.
    `government-internet-shutdown` is the internet shutdown that the government
-   of Iraq orders on national school exam days."
+   of Iraq orders on national school exam days. `power-cut` is a loss of
+   electric power at the server."
   {"server-internet-provider" "Server internet provider"
    "network-tunnel" "Network tunnel"
    "freememo-server" "FreeMemo server"
    "government-internet-shutdown" "Iraq's exam-day internet shutdown"
+   "maintenance" "Maintenance"
+   "power-cut" "Power cut"
    "not-yet-known" "Not yet known"})
 
 (def outage-causes
@@ -3795,6 +3798,18 @@
            ["UPDATE availability_outages SET cause = ?
              WHERE started_at = ? AND cause = 'not-yet-known'"
             cause (java.sql.Timestamp/from started-at)]))))
+
+(defn set-availability-outage-minutes!
+  "Set the length of the outage that started at `started-at` to `minutes`, the
+   length found after the outage. `store-availability-outage!` never shrinks a
+   length, so this is the only way to make one shorter. Returns true when a row
+   changed."
+  [started-at minutes]
+  (pos? (:next.jdbc/update-count
+         (jdbc/execute-one! ds
+           ["UPDATE availability_outages SET minutes = ?
+             WHERE started_at = ? AND minutes <> ?"
+            (int minutes) (java.sql.Timestamp/from started-at) (int minutes)]))))
 
 (defn setup-schema []
   (tel/log! :info "Setting up database schema")
