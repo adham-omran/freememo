@@ -32,7 +32,9 @@
   (:require
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
+   [freememo.file-selection :as sel]
    [freememo.import-batch :as batch]
+   [freememo.import-types :as itypes]
    #?(:cljs [freememo.chunked-upload :as cu])
    [freememo.modal-shell :as modal]
    [freememo.navigation :as nav]
@@ -166,12 +168,25 @@
      :clj (do ev nil)))
 
 (defn open-draft!
-  "Make a draft batch of `entries` unless a batch is running.
+  "Make a draft batch of the `:batch` plan of `batch/plan-drop` (its accepted
+   files, its excluded rows and its duplicates) unless a batch is running.
    Post: true when the draft is in `!batch`, false when a batch runs."
-  [entries]
+  [plan]
   (if (batch/running? @!batch)
     false
-    (do (reset! !batch (batch/new-batch entries)) true)))
+    (do (reset! !batch (batch/new-batch (:entries plan) plan)) true)))
+
+(defn draft?
+  "Whether `!batch` holds a draft, which takes more files."
+  []
+  (= :draft (:phase @!batch)))
+
+(defn add-files!
+  "Merge the selection `entries` into the draft under the planner's rules
+   (`batch/add-files`). The draft's `:notice` says what it left out."
+  [entries ceilings]
+  (swap! !batch (fn [b] (when b (batch/add-files b ceilings entries))))
+  nil)
 
 (defn start-batch!
   "The reader confirmed the draft: start it and upload its first file."
@@ -300,6 +315,78 @@
       (e/for [[i row] (e/diff-by row-key (map-indexed vector rows))]
         (BatchRow i row phase remove! open!)))))
 
+(e/defn ExcludedRow
+  "A file the batch leaves out (D7): its name and the reason, with a remove
+   button in the draft. It never uploads."
+  [i row phase remove!]
+  (e/client
+    (let [{:keys [id reason]} row
+          nm (:name row)]
+      (dom/li
+        (dom/props {:class "import-batch__row is-excluded" :data-position (inc i)})
+        (dom/span
+          (dom/props {:class "import-batch__name"})
+          (tooltip/Tooltip! nm)
+          (dom/text nm))
+        (dom/span
+          (dom/props {:class "import-batch__status"})
+          (dom/text (str "Not imported: " reason)))
+        (when (= :draft phase)
+          (dom/button
+            (dom/props {:type "button" :class "btn btn-sm btn-secondary"
+                        :aria-label (str "Remove " nm)})
+            (dom/text "Remove")
+            (dom/On "click" (fn [_] (remove! id)) nil)))))))
+
+(e/defn ExcludedList
+  "The files the batch leaves out, each with its reason. Mounted always, in
+   a list of its own, and hidden while it holds no row."
+  [rows phase remove!]
+  (e/client
+    (dom/ul
+      (dom/props {:class "import-batch__list import-batch__excluded"
+                  :aria-label "Files left out of this import"
+                  :style {:display (if (seq rows) "" "none")}})
+      (e/for [[i row] (e/diff-by row-key (map-indexed vector rows))]
+        (ExcludedRow i row phase remove!)))))
+
+#?(:cljs
+   (defn- picked-entries
+     "The files of a file input's change event, as selection entries that
+      carry their `File`."
+     [^js e]
+     (mapv sel/file->entry (array-seq (or (some-> e .-target .-files) #js []))))
+   :clj
+   (defn- picked-entries [_e] []))
+
+(e/defn AddFiles
+  "The draft's Add files button and its hidden multi-file input. A drop on
+   the dialog takes the same path, through the Import page's drop listener.
+   The notice beside it says what the last add or drop left out."
+  [notice !ceilings]
+  (e/client
+    (let [!input (atom nil)]
+      (dom/div
+        (dom/props {:class "import-batch__add"})
+        (dom/input
+          (dom/props {:type "file" :multiple true :style {:display "none"}
+                      :aria-hidden "true" :tabindex "-1"
+                      :accept (itypes/accept-attr batch/batch-kinds)})
+          (reset! !input dom/node)
+          (dom/On "change"
+            (fn [^js e]
+              (add-files! (picked-entries e) @!ceilings)
+              ;; Clear the value so picking the same file again fires again.
+              (set! (-> e .-target .-value) ""))
+            nil))
+        (dom/button
+          (dom/props {:type "button" :class "btn btn-sm btn-secondary"})
+          (dom/text "Add files")
+          (dom/On "click" (fn [_] (when-some [el @!input] (.click el))) nil))
+        (dom/span
+          (dom/props {:class "import-batch__notice" :role "status"})
+          (dom/text (or notice "")))))))
+
 (e/defn BatchProgress
   "File k of n, the file name and its percentage, with a bar."
   [{:keys [index count name percent]}]
@@ -397,14 +484,16 @@
    running view, and the results (D5, D6, D11).
 
    Pre : `!batch` holds a batch. `!open-source` is the Import page's open-modal
-         atom, which this writes `false` to close.
+         atom, which this writes `false` to close. `!ceilings` holds the
+         `itypes/ceilings*` result or nil, for Add files.
    Post: closing a draft or a finished batch forgets it. Closing a running one
          leaves it running, and the Import page says so."
-  [!open-source navigate!]
+  [!open-source navigate! !ceilings]
   (e/client
     (let [b (e/watch !batch)
           phase (:phase b)
           rows (:entries b)
+          excluded (:excluded b)
           close! (fn []
                    (discard!)
                    (reset! !open-source false))
@@ -432,12 +521,15 @@
           (when (= :running phase)
             (BatchProgress (batch/summary b)))
           (BatchList (or rows []) phase remove-row! open!)
+          (ExcludedList (or excluded []) phase remove-row!)
+          (when (= :draft phase)
+            (AddFiles (:notice b) !ceilings))
           (when (and (= :draft phase) (batch/holds-epub? b))
             (BatchImageChoice (:image-mode b)))
           (case phase
             :running (BatchRunningActions close!)
             :finished (BatchResults (batch/summary b) open-library! close!)
-            (BatchDraftActions (count rows) (batch/total-size b) close!)))))))
+            (BatchDraftActions (batch/import-count b) (batch/total-size b) close!)))))))
 
 (e/defn BatchStatusLine
   "On the intake area: a running batch, or the results of the last one, with a

@@ -1,7 +1,7 @@
 (ns freememo.import-batch-test
   "The Import Batch's pure parts: what a drop means (`plan-drop`) and how the
    state of a running batch moves on each event (`step`). Database-free.
-   plans/add-ability-to-upload-multiple-files.md, ticket 02."
+   plans/add-ability-to-upload-multiple-files.md, tickets 02 to 04."
   (:require
    [clojure.test :refer [deftest is testing]]
    [freememo.file-selection :as sel]
@@ -54,8 +54,8 @@
     (is (re-find #"PDF" (:message plan)))
     (is (re-find #"Video" (:message plan)))))
 
-(deftest an-unreadable-file-refuses-the-drop
-  (let [plan (batch/plan-drop [(f "a.pdf") (f "b.docx")])]
+(deftest one-unreadable-file-alone-keeps-todays-message
+  (let [plan (batch/plan-drop [(f "b.docx")])]
     (is (= :message (:action plan)))
     (is (re-find #"\.docx" (:message plan)))))
 
@@ -297,3 +297,128 @@
     (is (= :strip (:image-mode (batch/set-image-mode d :strip))))
     (is (= :reduce (:image-mode (batch/set-image-mode d :bogus))) "an unknown mode is ignored")
     (is (= :reduce (:image-mode (batch/set-image-mode (batch/start d) :strip))))))
+
+;; ── Exclusions, duplicates and limits (ticket 04) ─────────────────
+
+(def ^:private ceilings
+  "A `ceilings*` result: 25 MB for a document, 4 GB for an EPUB."
+  {:document (* 25 1024 1024) :audio (* 25 1024 1024) :video 0 :archive 0
+   :epub (* 4 1024 1024 1024)})
+
+(defn- sized
+  "An entry for `nm` of `size` bytes."
+  [nm size]
+  (sel/entry nm size 1))
+
+(deftest pdf-with-a-docx-is-a-batch-with-one-excluded-row
+  (let [plan (batch/plan-drop [(f "b.docx") (f "a.pdf")] ceilings)]
+    (is (= :batch (:action plan)))
+    (is (= ["a.pdf"] (names (:entries plan))))
+    (is (= ["b.docx"] (names (:excluded plan))))
+    (is (re-find #"cannot read" (:reason (first (:excluded plan)))))
+    (is (re-find #"\.docx" (:reason (first (:excluded plan)))))
+    (testing "Import N files counts only the accepted files"
+      (let [d (batch/new-batch (:entries plan) plan)]
+        (is (= 1 (batch/import-count d)))
+        (is (= ["b.docx"] (names (:excluded d))))))))
+
+(deftest a-pdf-over-its-ceiling-is-an-excluded-row-that-names-the-limit
+  (let [big (sized "big.pdf" (* 30 1024 1024))
+        plan (batch/plan-drop [big (f "small.pdf")] ceilings)]
+    (is (= :batch (:action plan)))
+    (is (= ["small.pdf"] (names (:entries plan))))
+    (is (= ["big.pdf"] (names (:excluded plan))))
+    (is (re-find #"25 MB" (:reason (first (:excluded plan)))))))
+
+(deftest with-no-ceilings-yet-no-file-is-over-a-limit
+  (let [plan (batch/plan-drop [(sized "big.pdf" (* 30 1024 1024)) (f "small.pdf")])]
+    (is (= ["big.pdf" "small.pdf"] (names (:entries plan))))
+    (is (empty? (:excluded plan)))))
+
+(deftest a-drop-with-no-accepted-file-imports-nothing
+  (let [plan (batch/plan-drop [(f "a.docx") (f "b.xlsx")] ceilings)]
+    (is (= :message (:action plan)))
+    (is (re-find #"\.docx" (:message plan)))))
+
+(deftest an-archive-with-a-pdf-is-refused-with-a-message
+  (doseq [drop [[(f "collection.zip") (f "notes.pdf")]
+                [(f "a.zip") (f "b.7z")]]]
+    (let [plan (batch/plan-drop drop ceilings)]
+      (is (= :message (:action plan)))
+      (is (re-find #"one archive at a time" (:message plan))))))
+
+(defn- many [n] (mapv #(f (str "file " % ".pdf")) (range n)))
+
+(deftest fifty-files-are-one-batch
+  (is (= :batch (:action (batch/plan-drop (many 50) ceilings)))))
+
+(deftest fifty-one-files-are-refused-with-a-message-that-names-50
+  (let [plan (batch/plan-drop (many 51) ceilings)]
+    (is (= :message (:action plan)))
+    (is (re-find #"\b50\b" (:message plan)))
+    (is (= (batch/limit-message 51) (:message plan)))))
+
+(deftest a-duplicate-is-reported-not-listed
+  (let [a (f "a.pdf")
+        plan (batch/plan-drop [a (f "b.pdf") a] ceilings)]
+    (is (= :batch (:action plan)))
+    (is (= ["a.pdf" "b.pdf"] (names (:entries plan))))
+    (is (= ["a.pdf"] (:duplicates plan)))
+    (testing "the dialog says which file it left out"
+      (is (re-find #"a\.pdf" (:notice (batch/new-batch (:entries plan) plan)))))))
+
+(deftest a-same-named-file-with-another-size-is-not-a-duplicate
+  (let [plan (batch/plan-drop [(sized "a.pdf" 10) (sized "a.pdf" 20)] ceilings)]
+    (is (= 2 (count (:entries plan))))
+    (is (empty? (:duplicates plan)))))
+
+;; ── Add files in the dialog ────────────────────────────────────────
+
+(defn- draft [entries]
+  (let [plan (batch/plan-drop entries ceilings)]
+    (batch/new-batch (:entries plan) plan)))
+
+(deftest added-files-merge-in-natural-order
+  (let [d (batch/add-files (draft [(f "Lecture 1.pdf") (f "Lecture 10.pdf")]) ceilings
+            [(f "Lecture 2.pdf")])]
+    (is (= ["Lecture 1.pdf" "Lecture 2.pdf" "Lecture 10.pdf"] (names (:entries d))))
+    (is (nil? (:notice d)))))
+
+(deftest added-files-take-the-exclusion-and-duplicate-rules
+  (let [listed (f "a.pdf")
+        d (batch/add-files (draft [listed (f "b.pdf")]) ceilings
+            [listed (f "c.docx") (sized "d.pdf" (* 30 1024 1024)) (f "e.md")])]
+    (is (= ["a.pdf" "b.pdf" "e.md"] (names (:entries d))))
+    (is (= ["c.docx" "d.pdf"] (names (:excluded d))))
+    (is (re-find #"a\.pdf" (:notice d)))
+    (testing "an excluded file added again is a duplicate too"
+      (let [d2 (batch/add-files d ceilings [(f "c.docx")])]
+        (is (= ["c.docx" "d.pdf"] (names (:excluded d2))))
+        (is (re-find #"c\.docx" (:notice d2)))))))
+
+(deftest adding-files-past-50-is-refused-with-the-same-message
+  (let [d (draft (many 48))
+        d2 (batch/add-files d ceilings [(f "x.pdf") (f "y.pdf") (f "z.pdf")])]
+    (is (= (:entries d) (:entries d2)) "nothing is added")
+    (is (= (batch/limit-message 51) (:notice d2)))
+    (testing "up to 50 is taken"
+      (is (= 50 (count (:entries (batch/add-files d ceilings [(f "x.pdf") (f "y.pdf")]))))))))
+
+(deftest adding-a-video-or-an-archive-is-refused
+  (let [d (draft [(f "a.pdf") (f "b.pdf")])]
+    (doseq [extra [(f "clip.mp4") (f "site.zip")]]
+      (let [d2 (batch/add-files d ceilings [extra (f "c.pdf")])]
+        (is (= (:entries d) (:entries d2)))
+        (is (string? (:notice d2)))))))
+
+(deftest a-running-batch-takes-no-files
+  (let [s (batch/start (draft [(f "a.pdf") (f "b.pdf")]))]
+    (is (= s (batch/add-files s ceilings [(f "c.pdf")])))))
+
+(deftest an-excluded-row-is-never-uploaded-and-can-be-removed
+  (let [doc (f "b.docx")
+        d (draft [(f "a.pdf") doc])
+        s (batch/start d)]
+    (is (= [:uploading] (statuses s)))
+    (is (= 1 (:count (batch/summary s))))
+    (is (empty? (:excluded (batch/remove-entry d (id doc)))))))

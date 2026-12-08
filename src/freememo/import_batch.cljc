@@ -6,9 +6,14 @@
    them and the reactive layer only applies them:
 
    - `plan-drop`: what a dropped or picked set of files means. It takes selection
-     entries (`freememo.file-selection/entry`), never browser `File`s. Extra keys
-     on an entry, such as the `File` under `:file`, ride along untouched, which
-     is how the page maps the plan back to Files.
+     entries (`freememo.file-selection/entry`), never browser `File`s, and the
+     ceilings map. Extra keys on an entry, such as the `File` under `:file`,
+     ride along untouched, which is how the page maps the plan back to Files.
+     A file FreeMemo cannot read, or over its ceiling, is an excluded row with
+     its reason (D7). A duplicate is reported, not listed (D17). A video or an
+     archive with other files, and more than `max-files` files, import nothing
+     (D13, D14, D16). `add-files` applies the same rules to the dialog's Add
+     files and to a drop on it.
    - The batch state and its `step` function. A batch is
      `{:phase :draft|:running|:finished :entries [entry …]}`, one entry per file
      in natural filename order, each with a `:status`:
@@ -20,6 +25,11 @@
                    `:text` for an HTML or Markdown file
        :done       a root Source Document, with `:topic-id`
        :failed     with `:error`
+
+   The files the batch leaves out sit apart, under `:excluded`, each with
+   `:status :excluded` and its `:reason`. They never upload, and `File k of n`
+   and `Import N files` count only `:entries`. `:notice` holds what the dialog
+   says about the files the last drop or add left out, or nil.
 
    The batch also holds `:image-mode` (`:reduce` or `:strip`), the one EPUB
    image choice that every EPUB commit of the batch takes (D15).
@@ -33,7 +43,8 @@
   (:require
    [clojure.string :as str]
    [freememo.file-selection :as sel]
-   [freememo.import-types :as itypes]))
+   [freememo.import-types :as itypes]
+   [freememo.video-format :refer [format-bytes]]))
 
 ;; ── Drop planner ───────────────────────────────────────────────────
 
@@ -66,92 +77,220 @@
     {:transport (:transport (first (filter #(= kind (:label %)) itypes/groups)))
      :commit c}))
 
-(defn- first-file-plan
-  "Today's rule for several files of one transport that cannot be a batch: the
-   first file imports, and the message names the rest."
-  [entries]
-  (let [skipped (mapv :name (rest entries))]
-    (cond-> {:action :single :entry (first entries)}
-      (seq skipped)
-      (assoc :message (str "Imported the first file. FreeMemo did not use "
-                        (str/join ", " skipped)
-                        " — drop one file at a time for these.")))))
+;; ── Exclusions, duplicates and limits ─────────────────────────────
+
+(def max-files
+  "The most files one Import Batch takes (D16). A larger selection imports
+   nothing, and adding past it in the dialog adds nothing."
+  50)
+
+(defn limit-message
+  "The message for a selection of `n` files, over `max-files` (D16). The drop
+   and the dialog's Add files say the same words."
+  [n]
+  (str "An import takes at most " max-files " files at a time, and this selection holds "
+    n " files. Pick fewer files."))
+
+(def ^:private archive-message
+  "D14: an archive becomes one of several kinds, each with its own confirm, so
+   it never joins other files."
+  "Import one archive at a time, with no other files. Drop the archive by itself.")
+
+(defn- mixed-message
+  "§6.9.3: naming the groups tells the user to drop them separately."
+  [labels]
+  (str "Drop one kind of file at a time. This selection holds "
+    (str/join " and " (sort labels))
+    "."))
+
+(defn exclusion-reason
+  "Why `entry` cannot be in a batch, or nil when it can (D7).
+
+   Pre : `ceilings` is a `itypes/ceilings*` result, or nil before it arrives
+         (then no file is over a limit, and the server's check still holds).
+   Post: a sentence for a file of a type FreeMemo cannot read, or for a file
+         over the ceiling of its type, which names that ceiling."
+  [ceilings {:keys [size] :as entry}]
+  (let [nm (:name entry)
+        group (itypes/group-for nm)]
+    (cond
+      (nil? group)
+      (str "FreeMemo cannot read this file type"
+        (when-some [ext (itypes/extension-of nm)] (str " (" ext ")"))
+        ".")
+
+      (when-some [cap (itypes/ceiling-for ceilings nm)] (> (or size 0) cap))
+      (str "Over the " (format-bytes (itypes/ceiling-for ceilings nm))
+        " limit for " (:label group) " files.")
+
+      :else nil)))
+
+(defn- refusal
+  "The message that imports nothing for a set of files that cannot be one
+   batch, or nil. `labels` are the registry groups of the files, and `n` how
+   many files the list would hold."
+  [labels n]
+  (cond
+    ;; D13: videos keep their own import, and never mix with documents.
+    (labels "Video")
+    (if (> (count labels) 1)
+      (mixed-message labels)
+      "Drop videos on the Import page by themselves, so that they open the video import.")
+    ;; D14
+    (labels "ZIP/7z") archive-message
+    ;; D16
+    (> n max-files) (limit-message n)
+    :else nil))
+
+(defn- sort-out
+  "Split `incoming` against the rows already `listed`: the fresh entries (no
+   duplicate of a listed row or of each other) and the duplicate names. The
+   selection rules of `freememo.file-selection` (D17)."
+  [listed incoming]
+  (let [{:keys [accepted duplicates]} (sel/add-to-selection (constantly true) listed incoming)]
+    {:fresh (subvec accepted (count listed)) :duplicates duplicates}))
+
+(defn- split-excluded
+  "The `fresh` entries as {:accepted [e …] :excluded [e+reason …]}, each in
+   natural order."
+  [ceilings fresh]
+  (let [reasons (map #(exclusion-reason ceilings %) fresh)]
+    {:accepted (sel/natural-order (keep (fn [[e r]] (when-not r e)) (map vector fresh reasons)))
+     :excluded (sel/natural-order (keep (fn [[e r]] (when r (assoc e :reason r)))
+                                    (map vector fresh reasons)))}))
 
 (defn plan-drop
   "What a dropped or picked set of files means.
 
    Pre : `entries` is a vector of selection entries (possibly empty).
+         `ceilings` is a `itypes/ceilings*` result, or nil before it arrives.
    Post: exactly one of
            {:action :none}
            {:action :video   :entries [e …]}           the video import (§6.9.1)
-           {:action :single  :entry e :message S?}     today's single-file path
-           {:action :batch   :entries [e …]}           an Import Batch, natural order
-           {:action :message :message S}               import nothing (§6.8, §6.9.3)
+           {:action :single  :entry e}                 today's single-file path
+           {:action :batch   :entries [e …]            an Import Batch, natural order
+                             :excluded [e+:reason …]   listed, never imported (D7)
+                             :duplicates [name …]}     reported, not listed (D17)
+           {:action :message :message S}               import nothing
    Invariant: `:video` carries only videos, `:batch` only `batch-kinds` in any
-         mix, and any other mix of transports is a `:message`, because no flow
-         takes it.
-         One accepted file alone is `:single` with no message (D25)."
-  [entries]
-  (let [unknown (remove (comp itypes/group-for :name) entries)
-        transports (into #{} (map (comp itypes/transport-for :name)) entries)
-        labels (into #{} (map (comp :label itypes/group-for :name)) entries)]
-    (cond
-      (empty? entries)
-      {:action :none}
+         mix in `:entries`, with at least one of them. A video with any other
+         file (D13), an archive with any other file (D14) and more than
+         `max-files` files (D16) are a `:message`.
+         One file alone is `:single` with no message (D25), or today's
+         rejection when FreeMemo cannot read it."
+  ([entries] (plan-drop entries nil))
+  ([entries ceilings]
+   (let [{:keys [fresh duplicates]} (sort-out [] entries)
+         known (filter (comp itypes/group-for :name) fresh)
+         unknown (remove (comp itypes/group-for :name) fresh)
+         labels (into #{} (map (comp :label itypes/group-for :name)) known)]
+     (cond
+       (empty? fresh)
+       {:action :none}
 
-      ;; §6.8: one unreadable file refuses the whole drop. Ticket 04 turns this
-      ;; into an excluded row for a batch.
-      (seq unknown)
-      {:action :message :message (itypes/rejection-message (:name (first unknown)))}
+       (and (= 1 (count fresh)) (seq unknown))
+       {:action :message :message (itypes/rejection-message (:name (first unknown)))}
 
-      ;; §6.9.1: every video stages together, for a playlist or separate videos.
-      (= #{:video-session} transports)
-      {:action :video :entries (vec entries)}
+       (= 1 (count fresh))
+       {:action :single :entry (first fresh)}
 
-      (= 1 (count entries))
-      {:action :single :entry (first entries)}
+       ;; §6.9.1: every video stages together, for a playlist or separate
+       ;; videos. A video with an unreadable file keeps today's rejection.
+       (= #{"Video"} labels)
+       (if (seq unknown)
+         {:action :message :message (itypes/rejection-message (:name (first unknown)))}
+         {:action :video :entries (vec fresh)})
 
-      ;; Before the transport check: a batch carries files of two transports
-      ;; (PDF over multipart, EPUB over its session), one at a time.
-      (every? batch-kinds labels)
-      {:action :batch :entries (sel/natural-order entries)}
-
-      ;; §6.9.3: mixed transports. Naming the groups tells the user to drop them
-      ;; separately.
-      (> (count transports) 1)
-      {:action :message
-       :message (str "Drop one kind of file at a time. This selection holds "
-                  (str/join " and " (sort labels))
-                  ".")}
-
-      :else
-      (first-file-plan entries))))
+       :else
+       (if-some [m (refusal labels (count fresh))]
+         {:action :message :message m}
+         (let [{:keys [accepted excluded]} (split-excluded ceilings fresh)]
+           (if (empty? accepted)
+             {:action :message
+              :message (if (seq unknown)
+                         (itypes/rejection-message (:name (first unknown)))
+                         (str (:name (first excluded)) ": " (:reason (first excluded))))}
+             {:action :batch :entries accepted :excluded excluded
+              :duplicates duplicates})))))))
 
 ;; ── Batch state ────────────────────────────────────────────────────
 
 (def ^:private in-flight #{:uploading :staged})
 
+(defn- as-row
+  "An entry as a batch row: `:id` (its `file-identity`, the key of its row
+   everywhere) and `:kind` (the registry label the dialog shows)."
+  [e status]
+  (assoc e
+    :id (sel/file-identity e)
+    :kind (:label (itypes/group-for (:name e)))
+    :status status))
+
+(defn duplicates-notice
+  "What the dialog says about the files it left out as duplicates (D17), or
+   nil for none."
+  [names]
+  (when (seq names)
+    (str "Already in the list, so not added again: " (str/join ", " (distinct names)) ".")))
+
 (defn new-batch
   "A draft batch over `entries`, in natural filename order, every row waiting.
 
-   Each row gains `:id` (its `file-identity`, the key of its row everywhere) and
-   `:kind` (the registry label the dialog shows)."
-  [entries]
-  {:phase :draft
-   :image-mode :reduce
-   :entries (mapv (fn [e]
-                    (assoc e
-                      :id (sel/file-identity e)
-                      :kind (:label (itypes/group-for (:name e)))
-                      :status :waiting))
-              (sel/natural-order entries))})
+   `plan` is the `plan-drop` result the entries came from, or absent: its
+   `:excluded` files become rows with `:status :excluded` and their `:reason`
+   under `:excluded`, never uploaded (D7), and its `:duplicates` become the
+   dialog's `:notice` (D17)."
+  ([entries] (new-batch entries nil))
+  ([entries {:keys [excluded duplicates]}]
+   {:phase :draft
+    :image-mode :reduce
+    :entries (mapv #(as-row % :waiting) (sel/natural-order entries))
+    :excluded (mapv #(as-row % :excluded) (sel/natural-order excluded))
+    :notice (duplicates-notice duplicates)}))
+
+(defn import-count
+  "How many files `Import N files` imports: the accepted rows only."
+  [batch]
+  (count (:entries batch)))
+
+(defn- listed
+  "Every row the list shows, accepted and excluded, as selection entries."
+  [batch]
+  (into (vec (:entries batch)) (:excluded batch)))
+
+(defn add-files
+  "The draft with the selection entries `incoming` merged in (Add files, or a
+   drop on the dialog), under the planner's rules.
+
+   Pre : `ceilings` as for `plan-drop`.
+   Post: a duplicate of a listed row (accepted or excluded) or of another
+         incoming file is not added, and `:notice` names it (D17). A file
+         FreeMemo cannot read, or over its ceiling, joins `:excluded` with its
+         reason (D7). The rest join `:entries`, and both stay in natural order.
+         A video, an archive, or a list past `max-files` adds nothing, and
+         `:notice` holds the message the drop would give (D13, D14, D16).
+         A batch that is not a draft is unchanged."
+  [batch ceilings incoming]
+  (if-not (= :draft (:phase batch))
+    batch
+    (let [rows (listed batch)
+          {:keys [fresh duplicates]} (sort-out rows incoming)
+          labels (into #{} (keep (comp :label itypes/group-for :name)) (concat rows fresh))]
+      (if-some [m (when (seq fresh) (refusal labels (+ (count rows) (count fresh))))]
+        (assoc batch :notice m)
+        (let [{:keys [accepted excluded]} (split-excluded ceilings fresh)]
+          (-> batch
+            (update :entries #(sel/natural-order (into % (map (fn [e] (as-row e :waiting))) accepted)))
+            (update :excluded #(sel/natural-order (into (vec %) (map (fn [e] (as-row e :excluded))) excluded)))
+            (assoc :notice (duplicates-notice duplicates))))))))
 
 (defn remove-entry
-  "The draft without the row whose id is `id`. A running batch is unchanged:
-   its rows are what the reader confirmed."
+  "The draft without the row whose id is `id`, accepted or excluded. A running
+   batch is unchanged: its rows are what the reader confirmed."
   [batch id]
   (if (= :draft (:phase batch))
-    (update batch :entries (fn [es] (filterv #(not= id (:id %)) es)))
+    (let [keep-row (fn [es] (filterv #(not= id (:id %)) es))]
+      (-> batch (update :entries keep-row) (update :excluded keep-row)))
     batch))
 
 (def image-modes
