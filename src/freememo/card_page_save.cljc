@@ -1,7 +1,18 @@
 (ns freememo.card-page-save
   "Card Page edits save themselves (plans/supermemo-like-view-of-cards.md D4,
-   D5, D25, D26, D27; ticket 05 of that spec). The Basic and Cloze fields of
-   freememo.card-page-fields call `note-edit!`, and `CardEditSaver` writes.
+   D5, D25, D26, D27; tickets 05 and 06 of that spec). The Basic and Cloze
+   fields of freememo.card-page-fields and the Overlapping fields of
+   freememo.card-page-overlapping call `note-edit!` (or `note-item!`), and
+   `CardEditSaver` writes.
+
+   Fields by kind (`fields-of`). Basic and Cloze: :question :answer :cloze.
+   Overlapping: :ol-question, :ol-items (the stored item vector), :ol-before
+   and :ol-reveal. The Overlapping list shows each item as its own field; the
+   entry's `:items` holds what each item field shows (Quill HTML, blanks too),
+   and the Pending Edit of :ol-items is that list read as items
+   (`slots->items`). An empty list is not sent, and its message shows beside
+   the list. `write-fields` turns the fields into what
+   card-modals/save-card-edit!* takes for the card's kind.
 
    One entry per card in `!cards`, a client atom, holds the card's state on
    this page load:
@@ -15,6 +26,7 @@
      :edit    map or nil    the save to send: {:card-id :kind :client-id
                             :edit-seq :edit-id :field :fields :end-visit?}
      :mounted? bool         whether the card's page is open
+     :items   [html]        Overlapping only: what each item field shows
 
    Saving. Each edit becomes the card's Pending Edit and its save. A field the
    rules refuse (`save-decision`, card-modals/field-validation-error) is not
@@ -48,6 +60,7 @@
    [hyperfiddle.electric-dom3 :as dom]
    [freememo.card-modals :as card-modals]
    [freememo.logging :as log]
+   [freememo.overlapping :as overlap]
    [freememo.rich-text-editor :as editor]
    #?(:clj [freememo.card-visit :as card-visit])
    #?(:clj [freememo.commands :as commands])
@@ -57,12 +70,66 @@
   "The card columns a Basic or Cloze Card Page edits."
   [:question :answer :cloze])
 
+(def ol-fields
+  "The fields an Overlapping Card Page edits: the question, the item vector
+   and the two settings (items before, reveal all)."
+  [:ol-question :ol-items :ol-before :ol-reveal])
+
+(defn fields-of
+  "The fields a `kind` card's Card Page edits, in order."
+  [kind]
+  (if (= kind "overlapping") ol-fields text-fields))
+
 (defn stored-fields
   "The Basic and Cloze text of a flashcard row, each \"\" when empty."
   [card]
   {:question (or (:flashcards/question card) "")
    :answer (or (:flashcards/answer card) "")
    :cloze (or (:flashcards/cloze card) "")})
+
+(defn card-stored-fields
+  "The stored value of each field a card's Card Page edits (`fields-of`).
+   Overlapping: the question (\"\" when none), the item vector and the
+   settings, with overlapping/default-settings under them. Other kinds:
+   stored-fields."
+  [card]
+  (if (= "overlapping" (:flashcards/kind card))
+    (let [{:keys [question items settings]} (:flashcards/overlapping card)
+          settings (merge overlap/default-settings settings)]
+      {:ol-question (or question "")
+       :ol-items (vec items)
+       :ol-before (:before settings)
+       :ol-reveal (boolean (:reveal-all? settings))})
+    (stored-fields card)))
+
+(defn write-fields
+  "The fields of a save as card-modals/save-card-edit!* takes them for a
+   `kind` card. Overlapping: an :ol map with the settings, :after 0 as the
+   Edit Card modal writes. Other kinds: `fields` as they are."
+  [kind fields]
+  (if (= kind "overlapping")
+    {:ol {:question (:ol-question fields)
+          :items (vec (:ol-items fields))
+          :settings {:before (:ol-before fields) :after 0
+                     :reveal-all? (boolean (:ol-reveal fields))}}}
+    fields))
+
+;; ---------------------------------------------------------------------------
+;; The Overlapping list: one field per item
+;; ---------------------------------------------------------------------------
+
+(defn item->slot
+  "The Quill HTML an item field mounts with for a stored item."
+  [item]
+  (str "<p>" item "</p>"))
+
+(defn slots->items
+  "The stored item vector that the item fields' HTML reads as: each block
+   line of each field, blank lines dropped (card-modals/passage-items, which
+   reads Quill's form as the Edit Card modal's list does). So a line break in
+   an item field makes two items, and an empty field makes none."
+  [slots]
+  (into [] (mapcat card-modals/passage-items) slots))
 
 ;; ---------------------------------------------------------------------------
 ;; The field-save decision
@@ -87,7 +154,7 @@
         sendable (apply dissoc edited (keys errors))]
     {:errors errors
      :send (when (seq sendable)
-             (merge (select-keys stored text-fields) sendable))}))
+             (merge (select-keys stored (fields-of kind)) sendable))}))
 
 ;; ---------------------------------------------------------------------------
 ;; One card's entry: pure steps, so a JVM test drives them
@@ -97,17 +164,29 @@
   "The entry of a card whose page mounts with `view` (card-page-fields/card-view).
    A save still in flight is kept, and its text seeds the fields."
   [entry view]
-  (let [stored (select-keys view text-fields)
-        shown (merge stored (select-keys (get-in entry [:edit :fields]) text-fields))]
-    (-> entry
-        (select-keys [:edit])
-        (assoc :card-id (:id view) :mounted? true :basis stored :seen stored :display shown
-               :loads {} :edited {} :errors {}))))
+  (let [fields (fields-of (:kind view))
+        stored (select-keys view fields)
+        shown (merge stored (select-keys (get-in entry [:edit :fields]) fields))]
+    (cond-> (-> entry
+                (select-keys [:edit])
+                (assoc :card-id (:id view) :mounted? true :basis stored :seen stored
+                       :display shown :loads {} :edited {} :errors {}))
+      (= "overlapping" (:kind view)) (assoc :items (mapv item->slot (:ol-items shown))))))
 
 (defn pending?
   "Does `field` hold a Pending Edit?"
   [entry field]
   (contains? (:edited entry) field))
+
+(defn field-value
+  "The value `field` shows now: its Pending Edit, else the save in flight,
+   else what the server stored. The Overlapping settings read it."
+  [entry field]
+  (let [sent (get-in entry [:edit :fields])]
+    (cond
+      (pending? entry field) (get-in entry [:edited field])
+      (contains? sent field) (get sent field)
+      :else (get-in entry [:basis field]))))
 
 (defn note-edit
   "The entry after the reader typed `html` into `field`.
@@ -182,17 +261,56 @@
     (= server-value (get-in entry [:seen field])) entry
     (or (pending? entry field) (= server-value (get-in entry [:basis field])))
     (assoc-in entry [:seen field] server-value)
-    :else (-> entry
-              (assoc-in [:seen field] server-value)
-              (assoc-in [:basis field] server-value)
-              (assoc-in [:display field] server-value)
-              (update-in [:loads field] (fnil inc 0)))))
+    :else (cond-> (-> entry
+                      (assoc-in [:seen field] server-value)
+                      (assoc-in [:basis field] server-value)
+                      (assoc-in [:display field] server-value)
+                      (update-in [:loads field] (fnil inc 0)))
+            (= field :ol-items) (assoc :items (mapv item->slot server-value)))))
 
 (defn field-load
   "What the field's Quill mounts with: {:n load count :html seed}."
   [entry field]
   {:n (get-in entry [:loads field] 0)
    :html (get-in entry [:display field] "")})
+
+(defn item-slots
+  "What each item field of an Overlapping card shows, in order."
+  [entry]
+  (vec (:items entry)))
+
+(defn can-add-item?
+  "May the list get another item field? Not past overlapping/max-items."
+  [entry]
+  (< (count (item-slots entry)) overlap/max-items))
+
+(defn add-item
+  "The entry with an empty item field at the end of the list. It sends
+   nothing until it is typed in. A full list is returned unchanged."
+  [entry]
+  (cond-> entry
+    (can-add-item? entry) (assoc :items (conj (item-slots entry) ""))))
+
+(defn note-item
+  "The entry after the reader typed `html` into item field `idx`: the
+   list's Pending Edit, as note-edit of :ol-items. `args` as note-edit's,
+   less :field and :html."
+  [entry idx html args]
+  (let [slots (assoc (item-slots entry) idx html)]
+    (-> entry
+        (assoc :items slots)
+        (note-edit (assoc args :field :ol-items :html (slots->items slots))))))
+
+(defn remove-item
+  "The entry after the reader removed item field `idx`. The item fields
+   remount from the list left, and the list is the Pending Edit."
+  [entry idx args]
+  (let [slots (item-slots entry)
+        slots (into (subvec slots 0 idx) (subvec slots (inc idx)))]
+    (-> entry
+        (assoc :items slots)
+        (update-in [:loads :ol-items] (fnil inc 0))
+        (note-edit (assoc args :field :ol-items :html (slots->items slots))))))
 
 (defn pending-edits
   "The saves to send, one per card, from `!cards`'s value."
@@ -218,12 +336,36 @@
     (swap! !cards update card-id open-card view)
     card-id))
 
+(defn- edit-args
+  "The page load's facts of a new edit of card `card-id`."
+  [card-id kind]
+  {:card-id card-id :kind kind :client-id editor/client-id
+   :edit-seq (swap! !edit-seq inc) :edit-id (str (random-uuid))})
+
 (defn note-edit!
-  "The reader typed `html` into `field` of card `card-id`."
+  "The reader typed `html` into `field` of card `card-id`. `html` is the
+   value of a setting field (:ol-before, :ol-reveal)."
   [card-id kind field html]
   (swap! !cards update card-id note-edit
-    {:card-id card-id :kind kind :field field :html html :client-id editor/client-id
-     :edit-seq (swap! !edit-seq inc) :edit-id (str (random-uuid))})
+    (assoc (edit-args card-id kind) :field field :html html))
+  nil)
+
+(defn note-item!
+  "The reader typed `html` into item field `idx` of Overlapping card `card-id`."
+  [card-id idx html]
+  (swap! !cards update card-id note-item idx html (edit-args card-id "overlapping"))
+  nil)
+
+(defn add-item!
+  "The reader asked for another item field on Overlapping card `card-id`."
+  [card-id]
+  (swap! !cards update card-id add-item)
+  nil)
+
+(defn remove-item!
+  "The reader removed item field `idx` of Overlapping card `card-id`."
+  [card-id idx]
+  (swap! !cards update card-id remove-item idx (edit-args card-id "overlapping"))
   nil)
 
 (defn leave!
@@ -282,7 +424,8 @@
                             {:client-id client-id :card-id card-id :edit-seq edit-seq}
                             (fn [write-version?]
                               (card-modals/save-card-edit!* user-id card-id
-                                (:flashcards/kind card) fields
+                                (:flashcards/kind card)
+                                (write-fields (:flashcards/kind card) fields)
                                 {:write-version? write-version?}))))]
        (when (and card end-visit?)
          (card-visit/end-visit! client-id card-id))
@@ -290,7 +433,7 @@
          :card-id card-id :edit-id edit-id
          :bump? (boolean (and fields (:success result) (not (:superseded result))))
          :stored (when (:success result)
-                   (some-> (db/get-card-for-user user-id card-id) stored-fields))))
+                   (some-> (db/get-card-for-user user-id card-id) card-stored-fields))))
      :cljs nil))
 
 (defn bump-edit-card!*
