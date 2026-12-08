@@ -1,7 +1,8 @@
 (ns freememo.icon-paths
   "Lucide-derived SVG path data, and a string renderer for plain-DOM callers.
    All Lucide paths are copied verbatim from lucide.dev (ISC license). Entries
-   added for the format menu come from lucide-static 1.52.0; earlier entries
+   added for the format menu, and later entries that name the version in their
+   comment (such as `:brain`), come from lucide-static 1.52.0. Earlier entries
    predate that pin.
 
    Two renderers read `paths`, which is why this namespace has no requires:
