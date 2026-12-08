@@ -8,6 +8,7 @@
    [clojure.test :refer [deftest is testing]]
    [freememo.commands :as commands]
    [freememo.help-content :as help]
+   [freememo.import-batch :as import-batch]
    [freememo.page-title-format :as page-title-format]
    [freememo.topic-kinds :as topic-kinds]))
 
@@ -118,3 +119,20 @@
     (is (str/includes?
           (:detail step)
           "Dismiss takes the topic and its extracts out of Learn, and Undismiss brings them back."))))
+
+(deftest drop-several-files-describes-the-import-batch
+  ;; plans/add-ability-to-upload-multiple-files.md D22 and user story 37.
+  (let [step (some #(when (= "Drop several files" (:label %)) %) (mapcat :steps help/sections))
+        detail (:detail step)]
+    (is (some? step))
+    (testing "documents and audio files import together, each as its own document"
+      (is (str/includes? detail "documents and audio files import together"))
+      (is (str/includes? detail "separate document")))
+    (testing "videos, archives and a mix keep their own rules"
+      (is (str/includes? detail "playlist"))
+      (is (str/includes? detail "archive imports alone"))
+      (is (str/includes? detail "refused")))
+    (testing "the batch limit is named"
+      (is (str/includes? detail (str import-batch/max-files " files"))))
+    (testing "the old first-file rule is gone"
+      (is (not (str/includes? detail "only the first"))))))

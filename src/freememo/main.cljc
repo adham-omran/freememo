@@ -50,6 +50,7 @@
             [freememo.anki-note-deletion-client :as manual-deletion]
             [freememo.video-import-modal :refer [VideoUploadActivity]]
             [freememo.import-modal :refer [StagingUploadActivity]]
+            [freememo.import-batch-dialog :refer [ImportBatchRunner ImportBatchActivity]]
             [freememo.command-bus :as bus]
             [freememo.context-menu-surface :as menu-surface]
             [freememo.command-palette :refer [CommandPalette]]
@@ -559,6 +560,11 @@
                 ;; started them — that is the whole point of hoisting their state.
                 (VideoUploadActivity user-id)
                 (StagingUploadActivity user-id)
+                ;; Commits each file of an Import Batch, so the batch goes on
+                ;; when its dialog closes or the tab changes.
+                (ImportBatchRunner user-id)
+                ;; The batch's one Activity row, whose Cancel stops it.
+                (ImportBatchActivity user-id)
 
                 ;; Client→server error trail pump (headless; renders nothing)
                 (ClientErrorForwarder user-id)

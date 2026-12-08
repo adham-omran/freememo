@@ -7697,6 +7697,129 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
     text-align: center;
 }
 
+/* Import Batch (plans/add-ability-to-upload-multiple-files.md) */
+.import-batch-status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-subtle);
+    font-size: 13px;
+}
+.import-batch__title { margin: 0 0 16px 0; font-size: 16px; }
+.import-batch__list {
+    list-style: none;
+    margin: 0 0 var(--sp-3) 0;
+    padding: 0;
+    max-height: 320px;
+    overflow-y: auto;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+}
+.import-batch__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    font-size: 13px;
+    border-bottom: 1px solid var(--color-bg-subtle);
+}
+.import-batch__row:last-child { border-bottom: none; }
+.import-batch__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.import-batch__meta,
+.import-batch__status {
+    color: var(--color-text-secondary);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.import-batch__row.is-done .import-batch__status { color: var(--color-success, inherit); }
+.import-batch__row.is-failed .import-batch__status {
+    color: var(--color-danger-dark);
+    white-space: normal;
+}
+.import-batch__row.is-not-imported .import-batch__name,
+.import-batch__row.is-not-imported .import-batch__status { color: var(--color-text-secondary); }
+.import-batch__row.is-excluded .import-batch__name { color: var(--color-text-secondary); }
+.import-batch__row.is-excluded .import-batch__status { white-space: normal; }
+.import-batch__add {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0 0 var(--sp-3) 0;
+}
+.import-batch__notice {
+    font-size: 13px;
+    color: var(--color-text-secondary);
+}
+.import-batch__progress { margin-bottom: var(--sp-3); }
+.import-batch__progress-text {
+    font-size: 13px;
+    margin-bottom: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.import-batch__bar {
+    height: 6px;
+    background: var(--color-bg-subtle);
+    border-radius: 3px;
+    overflow: hidden;
+}
+.import-batch__bar-fill {
+    height: 100%;
+    background: var(--color-primary);
+    transition: width 0.2s linear;
+}
+.import-batch__actions {
+    display: flex;
+    gap: var(--sp-2);
+    justify-content: flex-end;
+}
+.import-batch__total,
+.import-batch__note {
+    margin: 0 0 var(--sp-3) 0;
+    font-size: 13px;
+    color: var(--color-text-secondary);
+}
+.import-batch__advanced {
+    margin: 0 0 var(--sp-3) 0;
+    font-size: 13px;
+}
+.import-batch__advanced > summary {
+    cursor: pointer;
+    color: var(--color-text-secondary);
+}
+.import-batch__choice {
+    margin: 8px 0 0 0;
+    padding: 10px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.import-batch__choice > legend {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--color-text-label);
+}
+.import-batch__choice > label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+}
+
 /* ── Card grids (§7.3) ────────────────────────────────────────── */
 /* Three columns for both groups: 3 primary cards and 6 secondary ones both
    divide by three, so no row is short. Four columns would leave the primary row

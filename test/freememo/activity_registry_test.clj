@@ -87,3 +87,14 @@
                 "read-state must find the member that live-work named")
               (is (= (:subject-id sample) subject-id)))))
         (finally (reset! a (empty @a)))))))
+
+(deftest an-import-batch-is-one-pushed-row-per-batch
+  (let [t (registry/activity-type "import-batch")]
+    (is (= :pushed (:tier t)) "the browser drives the batch, so its tab reports it")
+    (is (= :none (:subject t)) "a batch makes several topics, so the row has none")
+    (is (= "run-1" ((:work-key t) "run-1")) "the work key is the run id minted per batch")
+    (is (nil? (:state-key t)) "no server atom describes a pushed row")
+    (is (= :bytes (registry/progress-unit "import-batch")))
+    (is (true? (registry/phase-with-progress? "import-batch")))
+    (is (false? (registry/phase-with-progress? "epub-upload")))
+    (is (not (contains? (registry/server-tier-types) "import-batch")))))
