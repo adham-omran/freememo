@@ -60,7 +60,7 @@
     {:tab :library :label "Library" :icon :library}]
    [{:tab :learn :label "Learn" :icon :graduation-cap}
     {:tab :quiz :label "Quiz" :icon :clipboard}
-    {:tab :comprehension :label "Comprehension" :icon :route}]
+    {:tab :comprehension :label "Comprehension" :icon :brain}]
    [{:tab :schedule :label "Schedule" :icon :clock}
     {:tab :curriculum :label "Curriculum" :icon :route}]
    [{:tab :search :label "Search" :icon :search}
