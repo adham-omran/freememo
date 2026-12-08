@@ -120,3 +120,108 @@
   (let [cards {7 (edit (save/open-card nil basic-view) :answer "<p>x</p>" 1)
                8 (save/open-card nil (assoc basic-view :id 8))}]
     (is (= ["e1"] (mapv :edit-id (save/pending-edits cards))))))
+
+;; --- an Overlapping card (ticket 06) ---------------------------------------
+
+(def ^:private ol-row
+  {:flashcards/id 9 :flashcards/kind "overlapping"
+   :flashcards/overlapping {:question "<p>Steps</p>" :items ["one" "two"]
+                            :settings {:before 1 :after 0 :reveal-all? true}}})
+
+(def ^:private ol-stored (save/card-stored-fields ol-row))
+
+(def ^:private ol-view (assoc ol-stored :id 9 :kind "overlapping"))
+
+(defn- ol-args
+  [seq]
+  {:card-id 9 :kind "overlapping" :client-id "c" :edit-seq seq :edit-id (str "e" seq)})
+
+(deftest an-overlapping-card-stores-its-question-items-and-settings
+  (is (= {:ol-question "<p>Steps</p>" :ol-items ["one" "two"] :ol-before 1 :ol-reveal true}
+         ol-stored))
+  (is (= [:ol-question :ol-items :ol-before :ol-reveal] (save/fields-of "overlapping")))
+  (is (= [:question :answer :cloze] (save/fields-of "basic"))))
+
+(deftest an-empty-list-gives-its-message-and-no-save
+  (doseq [items [[] ["" "<p><br></p>"]]]
+    (is (= {:errors {:ol-items "Add at least one list item"} :send nil}
+           (save/save-decision "overlapping" ol-stored {:ol-items (save/slots->items items)}))
+        (pr-str items)))
+  (testing "on the Card Page: removing the last items leaves the message beside the list"
+    (let [emptied (-> (save/open-card nil ol-view)
+                      (save/remove-item 1 (ol-args 1))
+                      (save/remove-item 0 (ol-args 2)))]
+      (is (= [] (save/item-slots emptied)))
+      (is (= "Add at least one list item" (get-in emptied [:errors :ol-items])))
+      (is (= "e1" (get-in emptied [:edit :edit-id]))
+          "the save of one item left stays; the empty list sends nothing"))))
+
+(deftest a-list-of-one-item-saves
+  (let [typed (-> (save/open-card nil ol-view)
+                  (save/remove-item 1 (ol-args 1))
+                  (save/note-item 0 "<p>only <b>one</b></p>" (ol-args 2)))]
+    (is (= {} (:errors typed)))
+    (is (= ["only <b>one</b>"] (get-in typed [:edit :fields :ol-items])))
+    (is (= {:ol {:question "<p>Steps</p>" :items ["only <b>one</b>"]
+                 :settings {:before 1 :after 0 :reveal-all? true}}}
+           (save/write-fields "overlapping" (get-in typed [:edit :fields]))))))
+
+(deftest the-settings-reach-the-saved-value
+  (let [typed (-> (save/open-card nil ol-view)
+                  (save/note-edit (assoc (ol-args 1) :field :ol-before :html 3))
+                  (save/note-edit (assoc (ol-args 2) :field :ol-reveal :html false)))]
+    (is (= {:ol {:question "<p>Steps</p>" :items ["one" "two"]
+                 :settings {:before 3 :after 0 :reveal-all? false}}}
+           (save/write-fields "overlapping" (get-in typed [:edit :fields]))))
+    (is (= 3 (save/field-value typed :ol-before)))
+    (is (false? (save/field-value typed :ol-reveal)))
+    (testing "after its save is in, the field shows what the server stored"
+      (let [saved (save/ack typed {:edit-id "e2" :success true
+                                   :stored (assoc ol-stored :ol-before 3 :ol-reveal false)})]
+        (is (= 3 (save/field-value saved :ol-before)))
+        (is (false? (save/field-value saved :ol-reveal)))))))
+
+(deftest each-list-item-is-its-own-field
+  (let [opened (save/open-card nil ol-view)]
+    (is (= ["<p>one</p>" "<p>two</p>"] (save/item-slots opened)))
+    (testing "an added item is an empty field and sends nothing until it is typed in"
+      (let [added (save/add-item opened)]
+        (is (= ["<p>one</p>" "<p>two</p>" ""] (save/item-slots added)))
+        (is (nil? (:edit added)))
+        (let [typed (save/note-item added 2 "<p>three</p>" (ol-args 1))]
+          (is (= ["one" "two" "three"] (get-in typed [:edit :fields :ol-items])))
+          (testing "its saved echo keeps the field list as the reader sees it"
+            (let [saved (save/ack typed {:edit-id "e1" :success true
+                                         :stored (assoc ol-stored :ol-items ["one" "two" "three"])})]
+              (is (= ["<p>one</p>" "<p>two</p>" "<p>three</p>"] (save/item-slots saved)))
+              (is (not (save/pending? saved :ol-items)))
+              (let [echoed (save/observe saved :ol-items ["one" "two" "three"])]
+                (is (= (save/item-slots saved) (save/item-slots echoed)))
+                (is (= 0 (:n (save/field-load echoed :ol-items))) "the echo remounts no field")))))))
+    (testing "a line break in an item field makes two items"
+      (is (= ["one" "a" "b"]
+             (get-in (save/note-item opened 1 "<p>a</p><p>b</p>" (ol-args 1))
+                     [:edit :fields :ol-items]))))
+    (testing "removing an item remounts the item fields from the list left"
+      (let [removed (save/remove-item opened 0 (ol-args 1))]
+        (is (= ["<p>two</p>"] (save/item-slots removed)))
+        (is (= 1 (:n (save/field-load removed :ol-items))))
+        (is (= ["two"] (get-in removed [:edit :fields :ol-items])))))
+    (testing "a change made elsewhere reloads the item fields"
+      (let [other (save/observe opened :ol-items ["x"])]
+        (is (= ["<p>x</p>"] (save/item-slots other)))
+        (is (= 1 (:n (save/field-load other :ol-items))))))))
+
+(deftest the-list-stays-within-the-item-limit
+  (let [full (reduce (fn [e i] (save/note-item (save/add-item e) i (str "<p>i" i "</p>") (ol-args i)))
+                     (save/open-card nil ol-view)
+                     (range 2 20))]
+    (is (= 20 (count (save/item-slots full))))
+    (is (not (save/can-add-item? full)))
+    (is (= full (save/add-item full)) "a full list adds no field")
+    (is (save/can-add-item? (save/open-card nil ol-view))))
+  (testing "more items than the limit, as from line breaks, give a message and no save"
+    (let [{:keys [errors send]} (save/save-decision "overlapping" ol-stored
+                                  {:ol-items (vec (repeat 21 "x"))})]
+      (is (nil? send))
+      (is (= "An Overlapping card holds at most 20 list items" (:ol-items errors))))))

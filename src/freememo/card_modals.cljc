@@ -16,6 +16,7 @@
    [freememo.commands :as commands]
    [freememo.command-bus :as bus]
    [freememo.cloze :as cloze]
+   [freememo.overlapping :as overlap]
    [freememo.icons :as icons]
    [freememo.tooltip :as tooltip]
    [freememo.optimistic :as opt]
@@ -506,9 +507,15 @@
    Post: Basic: a blank Question or Answer gives its message, the words of
          cards/update-card. Cloze: a blank Cloze text gives its message, and
          any other text gets cloze/validate. The Back Extra (:answer of a
-         cloze) is never refused. nil for every other kind and field."
+         cloze) is never refused. Overlapping: `html` of :ol-items is the
+         item vector, refused when empty or past overlapping/max-items. nil
+         for every other kind and field."
   [kind field html]
   (case [kind field]
+    ["overlapping" :ol-items]
+    (cond (empty? html) "Add at least one list item"
+          (> (count html) overlap/max-items)
+          (str "An Overlapping card holds at most " overlap/max-items " list items"))
     ["basic" :question] (when (blank-html? html) "Question cannot be empty")
     ["basic" :answer] (when (blank-html? html) "Answer cannot be empty")
     ["cloze" :cloze] (if (blank-html? html) "Cloze text cannot be empty" (cloze/validate html))
@@ -523,7 +530,7 @@
          in the order Question, Answer, Cloze text."
   [kind fields items]
   (if (= kind "overlapping")
-    (when (empty? items) "Add at least one list item")
+    (field-validation-error kind :ol-items items)
     (some #(field-validation-error kind % (get fields %)) [:question :answer :cloze])))
 
 (defn edit-fields

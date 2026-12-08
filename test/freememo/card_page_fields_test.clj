@@ -32,8 +32,18 @@
   (is (= [true false] (mapv :cloze? (fields/field-specs "cloze")))
       "the cloze text gets the cloze buttons, as in the Edit Card modal")
   (testing "the other kinds show their fields in a later ticket"
-    (doseq [k ["overlapping" "occlusion" "score"]]
+    (doseq [k ["occlusion" "score"]]
       (is (nil? (fields/field-specs k)) k))))
+
+(deftest an-overlapping-card-shows-its-question-items-and-settings
+  (is (= [[:ol-question "Question"]] (mapv (juxt :field :label) (fields/field-specs "overlapping")))
+      "the question is a text field; the list and settings are OverlappingList")
+  (is (= {:ol-question "<p>Steps</p>" :ol-items ["one" "two"] :ol-before 2 :ol-reveal false}
+         (select-keys (fields/card-view
+                        (assoc basic-row :flashcards/kind "overlapping"
+                               :flashcards/overlapping {:question "<p>Steps</p>" :items ["one" "two"]
+                                                        :settings {:before 2 :after 0 :reveal-all? false}}))
+                      [:ol-question :ol-items :ol-before :ol-reveal]))))
 
 (deftest a-route-id-that-is-not-an-integer-reads-no-card
   (is (nil? (fields/card-view* 0 1 nil)))

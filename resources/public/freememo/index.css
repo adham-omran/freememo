@@ -10740,6 +10740,36 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
     font-weight: 600;
     color: var(--color-text-secondary);
 }
+/* An Overlapping card's list: one field per item, Remove beside each
+   (freememo.card-page-overlapping). */
+.card-page__items {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+}
+.card-page__item {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+}
+.card-page__item-editor {
+    flex: 1;
+    min-width: 0;
+}
+.card-page__add-item { align-self: flex-start; }
+.card-page__settings {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-4);
+    font-size: 13px;
+}
+.card-page__setting {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+}
+.card-page__before { width: 4.5em; }
 .card-page__later {
     margin: 0;
     color: var(--color-text-secondary);
