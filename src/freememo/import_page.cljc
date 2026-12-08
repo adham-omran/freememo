@@ -416,6 +416,10 @@
           !message (atom nil)
           !file-input (atom nil)
           ceilings (e/server (e/Offload #(itypes/ceilings* nil user-id)))
+          ;; The ceilings on the client, for `on-files!`: a plain fn that the
+          ;; drag listener snapshots at mount, so it reads them from an atom
+          ;; rather than closing over a value that arrives later.
+          !ceilings (atom nil)
           activate! (fn [id]
                       (reset! !message nil)
                       (if (= id :live-doc)
@@ -425,20 +429,24 @@
           ;; the rules, and this fn only applies them. Each entry carries its
           ;; File under `:file`, which is how a plan maps back to Files.
           on-files! (fn [files]
-                      (let [plan (batch/plan-drop (mapv sel/file->entry files))]
-                        (reset! !message (:message plan))
-                        (case (:action plan)
-                          :video (do (reset! !intake-files (mapv :file (:entries plan)))
-                                     (reset! !open-source :video))
-                          :single (do (reset! !intake {:file (:file (:entry plan))})
-                                      (reset! !open-source :upload))
-                          ;; Only one batch at a time: the status line says
-                          ;; one runs, and this message says why nothing opened.
-                          :batch (if (batch-dialog/open-draft! (:entries plan))
-                                   (reset! !open-source :batch)
-                                   (reset! !message
-                                     "An import of several files is running. Drop these files again when it ends."))
-                          nil)))
+                      (if (and (= :batch @!open-source) (batch-dialog/draft?))
+                        ;; A drop on the open batch list adds to it, under the
+                        ;; same rules, and the dialog says what it left out.
+                        (batch-dialog/add-files! (mapv sel/file->entry files) @!ceilings)
+                        (let [plan (batch/plan-drop (mapv sel/file->entry files) @!ceilings)]
+                          (reset! !message (:message plan))
+                          (case (:action plan)
+                            :video (do (reset! !intake-files (mapv :file (:entries plan)))
+                                       (reset! !open-source :video))
+                            :single (do (reset! !intake {:file (:file (:entry plan))})
+                                        (reset! !open-source :upload))
+                            ;; Only one batch at a time: the status line says
+                            ;; one runs, and this message says why nothing opened.
+                            :batch (if (batch-dialog/open-draft! plan)
+                                     (reset! !open-source :batch)
+                                     (reset! !message
+                                       "An import of several files is running. Drop these files again when it ends."))
+                            nil))))
           on-clipboard! (fn [text html]
                           (when-some [plan (plan-paste text html)]
                             (reset! !message nil)
@@ -457,6 +465,11 @@
       ;; single expression whose value the `when` uses.
       (when pending
         (take-pending-import! !pending-import !open-source))
+
+      ;; Latch the ceilings into `!ceilings` once they cross. A client
+      ;; `(peek (e/as-vec …))` reads the Offload's empty start as nil.
+      (when-some [c (peek (e/as-vec ceilings))]
+        (reset! !ceilings c))
 
       ;; Page-scoped document listeners. `e/snapshot` runs the install once per
       ;; mount and yields its teardown fn, which e/on-unmount then owns — the
@@ -509,7 +522,7 @@
           :video     (VideoImportModal !open-source user-id navigate! !intake-files)
           ;; An Import Batch: its state is module level in `batch-dialog`, so
           ;; the dialog reads it rather than an intake atom.
-          :batch     (ImportBatchModal !open-source navigate!)
+          :batch     (ImportBatchModal !open-source navigate! !ceilings)
           :poem      (ImportModal !open-source user-id :poem navigate! !intake)
           :zotero    (ZoteroPickerModal !open-source user-id navigate!)
           :gdoc      (GdocImportModal !open-source user-id navigate!)
