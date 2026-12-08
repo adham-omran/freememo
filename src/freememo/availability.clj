@@ -281,17 +281,32 @@
                 {:started-at (Instant/ofEpochSecond start) :year year :month month :minutes minutes})
               (detect-outages up from to))))))
 
+(def recorded-lengths
+  "Lengths in minutes found after the outage, by its start (UTC). Each one
+   replaces the length that the probe measured. The probe measured the
+   2026-12-03 maintenance as 61 minutes, and the operator's report gives 60."
+  {"2026-12-03T15:00:00Z" 60})
+
+(defn- with-recorded-length
+  "`outage` with its recorded length, if `recorded-lengths` has one."
+  [{:keys [started-at] :as outage}]
+  (if-let [minutes (get recorded-lengths (str started-at))]
+    (assoc outage :minutes minutes)
+    outage))
+
 (defn store-outages!
   "Store the outages of every month from `first-month` to the month of `now`
    that Prometheus still holds in full, closed months included. A month
    without an answer stays as it is and the next run tries again. A stored
-   cause is never changed. Returns the number of outages inserted or lengthened."
+   cause is never changed. A length in `recorded-lengths` replaces the
+   measured one. Returns the number of outages inserted or lengthened."
   [^Instant now]
   (let [floor (.minus now (Duration/ofDays retention-days))]
     (reduce (fn [n ym]
               (if (.isBefore (month-start ym) floor)
                 n
-                (reduce (fn [n outage] (if (db/store-availability-outage! outage) (inc n) n))
+                (reduce (fn [n outage]
+                          (if (db/store-availability-outage! (with-recorded-length outage)) (inc n) n))
                         n
                         (month-outages (.getYear ym) (.getMonthValue ym) now))))
             0
@@ -309,7 +324,7 @@
   "Operator function. Set the cause of the outage that started at `started-at`
    (an Instant, or an ISO string such as \"2026-10-28T03:12:00Z\"). `cause` is
    one of :server-internet-provider, :network-tunnel, :freememo-server,
-   :government-internet-shutdown, :not-yet-known (the keys of
+   :government-internet-shutdown, :maintenance, :power-cut, :not-yet-known (the keys of
    `db/outage-cause-labels`). Returns true when an outage changed, false when none starts
    at that time. Any other cause throws and changes nothing."
   [started-at cause]
@@ -325,7 +340,8 @@
    The exam-day shutdowns match the second round and the special round of
    Iraq's national school exams in 2026: Cloudflare Radar and Internet Society
    Pulse report cuts at about 03:30-04:10 UTC on these days. 2026-11-03 is the
-   server's internet provider (the operator's report)."
+   server's internet provider (the operator's report). 2026-12-03 is
+   maintenance and 2026-12-07 is a power cut (the operator's report)."
   {"2026-09-01T03:30:00Z" :government-internet-shutdown
    "2026-09-02T03:30:00Z" :government-internet-shutdown
    "2026-09-03T03:30:00Z" :government-internet-shutdown
@@ -342,7 +358,9 @@
    "2026-10-08T03:30:00Z" :government-internet-shutdown
    "2026-10-10T03:30:00Z" :government-internet-shutdown
    "2026-10-12T03:30:00Z" :government-internet-shutdown
-   "2026-11-03T17:14:00Z" :server-internet-provider})
+   "2026-11-03T17:14:00Z" :server-internet-provider
+   "2026-12-03T15:00:00Z" :maintenance
+   "2026-12-07T17:45:00Z" :power-cut})
 
 (defn fill-recorded-causes!
   "Set each cause in `recorded-causes` on its stored outage, while that outage's
@@ -353,11 +371,23 @@
           0
           recorded-causes))
 
+(defn fill-recorded-lengths!
+  "Set each length in `recorded-lengths` on its stored outage. A row stored
+   before its length was recorded keeps the measured length until this runs.
+   Returns the number of outages changed."
+  []
+  (reduce (fn [n [start minutes]]
+            (if (db/set-availability-outage-minutes! (Instant/parse start) minutes) (inc n) n))
+          0
+          recorded-lengths))
+
 (defn- close-months-job! [] (close-months! (Instant/now)))
 (defn- store-outages-job! []
-  ;; Store first, so that an outage stored in this run gets its recorded cause.
+  ;; Store first, so that an outage stored in this run gets its recorded cause
+  ;; and length.
   (store-outages! (Instant/now))
-  (fill-recorded-causes!))
+  (fill-recorded-causes!)
+  (fill-recorded-lengths!))
 
 ;; Two jobs, so that a failure in one does not skip the other.
 (db/register-sweep-job! ::close-months #'close-months-job!)
