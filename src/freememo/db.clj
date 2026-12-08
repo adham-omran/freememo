@@ -8757,39 +8757,46 @@
          columns, verbatim), and the card holds the new values — atomically.
          An unchanged save writes no version row and still bumps updated_at, so
          updated_at does NOT imply the card has history.
+         With `:write-version? false` in `opts`, no version row is written even
+         for a change, and the card, its digest and updated_at are still
+         written. A Card Page save after the first of its visit passes it
+         (ADR-0011, `freememo.card-visit`). The 3-arity and every other caller
+         write the version, one per Save.
    Inv:  card_versions never holds the current rendition.
    No-op (0 rows, no version) when the card is not `user-id`'s.
    Returns {:updated? bool :versioned? bool}."
-  [user-id card-id fields]
-  (assert (every? (set card-content-columns) (keys fields))
-    (str "update-flashcard-versioned! got non-content keys "
-      (vec (remove (set card-content-columns) (keys fields)))))
-  (jdbc/with-transaction [tx ds]
-    (if-let [old (jdbc/execute-one! tx
-                   ["SELECT id, kind, root_topic_id, question, answer, cloze, overlapping
-                     FROM flashcards
-                     WHERE id = ? AND root_topic_id IN (SELECT id FROM topics WHERE user_id = ?)
-                     FOR UPDATE"
-                    card-id user-id])]
-      (let [changed? (card-content-changed? old fields)]
-        (when changed?
-          (insert-card-version! tx
-            (into {:root_topic_id (:flashcards/root_topic_id old)
-                   :scope_type "card"
-                   :scope_id card-id
-                   :kind (:flashcards/kind old)}
-              (map (fn [k] [k (get old (keyword "flashcards" (name k)))]))
-              card-content-columns)))
-        (jdbc/execute-one! tx
-          (sql/format {:update :flashcards
-                       :set (cond-> (assoc fields :updated_at [:now])
-                              (contains? fields :overlapping) (update :overlapping ->jsonb))
-                       :where [:= :id card-id]}))
-        ;; Same transaction as the version row and the content write, so the
-        ;; digest can never describe a rendition that was rolled back.
-        (restamp-card-digests! tx [card-id])
-        {:updated? true :versioned? changed?})
-      {:updated? false :versioned? false})))
+  ([user-id card-id fields]
+   (update-flashcard-versioned! user-id card-id fields {:write-version? true}))
+  ([user-id card-id fields {:keys [write-version?] :or {write-version? true}}]
+   (assert (every? (set card-content-columns) (keys fields))
+     (str "update-flashcard-versioned! got non-content keys "
+       (vec (remove (set card-content-columns) (keys fields)))))
+   (jdbc/with-transaction [tx ds]
+     (if-let [old (jdbc/execute-one! tx
+                    ["SELECT id, kind, root_topic_id, question, answer, cloze, overlapping
+                      FROM flashcards
+                      WHERE id = ? AND root_topic_id IN (SELECT id FROM topics WHERE user_id = ?)
+                      FOR UPDATE"
+                     card-id user-id])]
+       (let [changed? (boolean (and write-version? (card-content-changed? old fields)))]
+         (when changed?
+           (insert-card-version! tx
+             (into {:root_topic_id (:flashcards/root_topic_id old)
+                    :scope_type "card"
+                    :scope_id card-id
+                    :kind (:flashcards/kind old)}
+               (map (fn [k] [k (get old (keyword "flashcards" (name k)))]))
+               card-content-columns)))
+         (jdbc/execute-one! tx
+           (sql/format {:update :flashcards
+                        :set (cond-> (assoc fields :updated_at [:now])
+                               (contains? fields :overlapping) (update :overlapping ->jsonb))
+                        :where [:= :id card-id]}))
+         ;; Same transaction as the version row and the content write, so the
+         ;; digest can never describe a rendition that was rolled back.
+         (restamp-card-digests! tx [card-id])
+         {:updated? true :versioned? changed?})
+       {:updated? false :versioned? false}))))
 
 (def max-versions-read
   "Read cap for one history view. Retention is unbounded by design, so without
@@ -9034,9 +9041,13 @@
    io-fields overwrite every surviving row, and every surviving row gets
    updated_at=now — geometry dirtiness is group-scoped because hide-all
    question masks embed the whole rect set.
+   `:write-version?` (default true) false writes no `occlusion_group` version
+   row for a change. A Card Page save after the first of its visit passes it
+   (ADR-0011, `freememo.card-visit`).
    Returns {:group-id .. :added-ids [..]
             :removed [{:id .. :anki-note-id ..} ..]}."
-  [{:keys [group-id mode geometry io-fields]}]
+  [{:keys [group-id mode geometry io-fields write-version?]
+    :or {write-version? true}}]
   (jdbc/with-transaction [tx ds]
     (let [group (jdbc/execute-one! tx
                   ["SELECT * FROM occlusion_groups WHERE id = ? FOR UPDATE" group-id])]
@@ -9087,7 +9098,7 @@
                    {:group-id group-id})))
         ;; History is logged AFTER the guards: an edit that aborts must not
         ;; leave a version row claiming a rendition was superseded.
-        (when (and group-changed? template)
+        (when (and write-version? group-changed? template)
           (insert-card-version! tx
             {:root_topic_id (:flashcards/root_topic_id template)
              :scope_type "occlusion_group"
@@ -9252,8 +9263,12 @@
    re-assigned 1..N — crops are regenerated media, nothing binds to old
    ordinals). Directions are fixed at creation; the edit dirties every card
    row so the next push re-uploads media and re-builds both notes.
+   `:write-version?` (default true) false writes no `score_group` version row
+   for a change. A Card Page save after the first of its visit passes it
+   (ADR-0011, `freememo.card-visit`).
    Returns {:group-id id}."
-  [{:keys [group-id start-ms end-ms clip-media-id geometry]}]
+  [{:keys [group-id start-ms end-ms clip-media-id geometry write-version?]
+    :or {write-version? true}}]
   (jdbc/with-transaction [tx ds]
     (let [old (jdbc/execute-one! tx
                 ["SELECT * FROM score_groups WHERE id = ? FOR UPDATE" group-id])]
@@ -9278,7 +9293,7 @@
                               [(:score_groups/start_ms old) start-ms]
                               [(:score_groups/end_ms old) end-ms]
                               [(:score_groups/clip_media_id old) clip-media-id]])]
-        (when (and group-changed? owner)
+        (when (and write-version? group-changed? owner)
           (insert-card-version! tx
             {:root_topic_id (:flashcards/root_topic_id owner)
              :scope_type "score_group"

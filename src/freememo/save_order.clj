@@ -1,10 +1,12 @@
 (ns freememo.save-order
-  "The order gate of editor saves (ADR-0007,
+  "The order gate of editor saves (ADR-0012, which replaces ADR-0007;
    plans/fix-open-risks/issues/02-editor-saves-ordered-per-document.md).
 
    Every editor save (Auto-save, Next, Postpone, Done) goes through
    `freememo.editor-pane/save-editor-html!*`, and that step writes through
-   `ordered-write!`. Per key (the page load's client id and the document), the
+   `ordered-write!`. A Card Page save goes through it as well, by way of
+   `freememo.card-visit/ordered-card-write!`. Per key (the page load's client
+   id and the subject: a merged root, a topic or a card), the
    gate takes a lock that an interrupt can break, and drops a save whose
    `:edit-seq` is not higher than the last one written for the key. So an older
    save whose thread `e/Offload` interrupted while its JDBC write ran can never
@@ -44,14 +46,17 @@
 (defn save-key
   "The order key of an editor save, or nil when the save carries no client id.
 
-   Post: `[client-id :root pdf-root-id]` for a merged save, and
+   Post: `[client-id :card card-id]` for a card save (a map with `:card-id`),
+         `[client-id :root pdf-root-id]` for a merged save, and
          `[client-id :topic topic-id]` for any other save. A merged save and a
-         per-page save of a page of that root never share a key (D4)."
-  [{:keys [client-id merged? pdf-root-id topic-id]}]
+         per-page save of a page of that root never share a key (D4). A card
+         and a topic with the same id never share a key (ADR-0012)."
+  [{:keys [client-id card-id merged? pdf-root-id topic-id]}]
   (when client-id
-    (if merged?
-      [client-id :root pdf-root-id]
-      [client-id :topic topic-id])))
+    (cond
+      card-id [client-id :card card-id]
+      merged? [client-id :root pdf-root-id]
+      :else [client-id :topic topic-id])))
 
 (defn- idle?
   [{:keys [^ReentrantLock lock used-at]} now]
