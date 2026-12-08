@@ -145,3 +145,34 @@
                  (topic 2 1 "basic" :has_children false)]
           out (hsp/build-rows (first items) 2 (group-by :topics/parent_id items) #{} items 6)]
       (is (= [false true] (mapv #(boolean (:current? %)) out))))))
+
+(deftest the-topic-under-a-card-is-the-row-its-card-row-sits-under
+  ;; plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md D2: a card
+  ;; address mounts the topic whose row the card's row sits under, by the
+  ;; same rule build-rows flattens page topics with.
+  (testing "a card on an extract sits under the extract"
+    (is (= 3 (hsp/row-topic-id {:topic-id 3 :topic-kind "basic" :topic-parent-id 2
+                                :root-id 1 :root-kind "pdf"}))))
+  (testing "a card on a hidden PDF, EPUB or web page topic sits under the Source Document"
+    (doseq [kind ["pdf" "epub" "web" "wikipedia"]]
+      (is (= 1 (hsp/row-topic-id {:topic-id 2 :topic-kind "page" :topic-parent-id 1
+                                  :root-id 1 :root-kind kind}))
+          kind)))
+  (testing "a card on a Source Document sits under the Source Document"
+    (is (= 1 (hsp/row-topic-id {:topic-id 1 :topic-kind "pdf" :topic-parent-id nil
+                                :root-id 1 :root-kind "pdf"}))))
+  (testing "a page topic is shown when its root does not flatten pages"
+    (is (= 2 (hsp/row-topic-id {:topic-id 2 :topic-kind "page" :topic-parent-id 1
+                                :root-id 1 :root-kind "basic"}))))
+  (testing "build-rows agrees: the hidden page's card sits under the root's row"
+    (let [items [(topic 1 nil "epub" :has_children true :has_cards false :cards [])
+                 (topic 2 1 "page" :page_number 1 :has_children false :has_cards true
+                        :cards [(card 20 2 1.0)])]
+          out (vec (rows items 1 #{}))
+          parent-of (fn [i] (->> (subvec out 0 i) reverse
+                                 (some #(when (and (:topic %) (< (:depth %) (:depth (out i))))
+                                          (:topics/id (:topic %))))))
+          card-at (first (keep-indexed (fn [i r] (when (:card r) i)) out))]
+      (is (= (parent-of card-at)
+             (hsp/row-topic-id {:topic-id 2 :topic-kind "page" :topic-parent-id 1
+                                :root-id 1 :root-kind "epub"}))))))

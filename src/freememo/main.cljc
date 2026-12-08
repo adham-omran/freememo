@@ -18,7 +18,7 @@
             [freememo.curriculum-page :refer [CurriculumPage]]
             [freememo.learn-session :refer [LearnSession]]
             [freememo.topic-page :refer [TopicPage]]
-            [freememo.card-page :as card-page :refer [CardPage]]
+            [freememo.card-page :as card-page]
             [freememo.card-page-save :refer [CardEditSaver]]
             [freememo.walkthrough-screen :refer [WalkthroughRoute]]
             [freememo.knowledge-page :refer [KnowledgePage]]
@@ -233,64 +233,74 @@
         (dom/text "Open Library")
         (dom/On "click" (fn [_] (navigate! :library)) nil)))))
 
+(e/defn ViewerPage
+  "The one Viewer branch of /viewer/topic/<id>[/<page>] (with its
+   walkthrough sub-route) and /viewer/card/<id>
+   (plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md, ADR-0013).
+   `address` is navigation/viewer-address of the route. The topic page
+   mounts once for both addresses: a switch between a topic and a card
+   changes values, never a branch, so the toolbars, the Hierarchy Panel, the
+   topic body and the Reading Assistant stay, and only the card layer mounts
+   or unmounts (document-view/ContentColumn).
+
+   On a card address the card is read through a client `(peek (e/as-vec …))`
+   (card-page/CardAnswer), so a pending read is nil, never empty, and never
+   the Not Found Page. Until it arrives the topic body, or the previous card,
+   stays (navigation/viewer-shown, D5); then the topic page shows the topic
+   the card's row sits under (D2), with the card over it. A missing card,
+   another account's, one whose document is gone or staged, and a topic the
+   reader may not open all show the Not Found Page, which leaks nothing
+   about which (D17). The card and tree channels read the card again, so a
+   card deleted elsewhere shows it too. The route owns the title (D16)."
+  [user-id enc-key navigate! llm-enabled? address]
+  (e/client
+    (let [card-id (:card-id address)
+          answer (when card-id (card-page/CardAnswer user-id card-id))
+          !shown (atom nil)
+          shown (nav/viewer-shown (e/watch !shown) address answer)
+          topic-id (:topic-id shown)
+          ;; Only an integer reaches the database (nav/route-id). Missing,
+          ;; staged and another account's id all read nil, so the page leaks
+          ;; nothing about which. On a card address this is the topic under
+          ;; the card, which the card read already proved the reader's.
+          authorized? (when topic-id
+                        (e/server (some? (db/get-topic-for-user user-id topic-id))))]
+      (case (nav/viewer-state shown authorized?)
+        :not-found (NotFoundPage navigate!)
+        :ready (dom/div
+                 (dom/props {:style {:height "100%" :display "flex" :flex-direction "column" :overflow "hidden"}})
+                 (TopicPage user-id enc-key topic-id navigate! llm-enabled? nil (:page shown)
+                   (when card-id
+                     {:route-card-id card-id :card-id (:card-id shown) :view (:view shown)})))
+        ;; A cold card address while its card loads: nothing yet, as before.
+        nil)
+      ;; /viewer/topic/<repo-id>/walkthrough/<id>: the repository node with
+      ;; its walkthrough open (§6.6.7 of plans/commit-range-walkthrough.md).
+      (WalkthroughRoute topic-id (:walkthrough-id address))
+      ;; The route owns the title, never TopicPage: the Learn session and
+      ;; subset review mount TopicPage too, and title themselves.
+      (PageTitle user-id (nav/viewer-title address))
+      ;; Last: keep this step's result for the next address (viewer-shown).
+      (nav/latch! !shown shown))))
+
 (e/defn ViewerContent [user-id enc-key navigate! llm-enabled?]
   (e/client
     (r/pop ; consume 'viewer from route
       (let [[vtype] r/route]
-        (if (nil? vtype)
+        (cond
+          (nil? vtype)
           (do (EmptyViewerView navigate!)
               (PageTitle user-id [:label :viewer]))
+
+          ;; /viewer/topic/… and /viewer/card/<id>: one branch, so a switch
+          ;; between them never chooses another page tree (ADR-0013).
+          (nav/viewer-page? vtype)
+          (let [address (nav/viewer-address r/route)]
+            (r/pop
+              (ViewerPage user-id enc-key navigate! llm-enabled? address)))
+
+          :else
           (case vtype
-            topic
-            (r/pop
-              ;; /viewer/topic/<id>[/<page>] — page is the URL anchor for PDF
-              ;; restore (nil for a bare URL → last-page fallback downstream).
-              (let [[topic-seg page-seg walkthrough-seg] r/route
-                    ;; router5 gives a word as a symbol, which HoneySQL would
-                    ;; render as a column name. Only an integer reaches the
-                    ;; database (plans/do-not-resolve-what-does-not-exist.md D3).
-                    topic-id (nav/route-id topic-seg)
-                    ;; /viewer/topic/<repo-id>/walkthrough/<id>: the repository
-                    ;; node with its walkthrough open (§6.6.7 of
-                    ;; plans/commit-range-walkthrough.md).
-                    walkthrough-id (when (= "walkthrough" (str page-seg))
-                                     (nav/route-id walkthrough-seg))
-                    url-page (when-not walkthrough-id (nav/route-id page-seg))
-                    ;; Missing, staged and another account's id all read nil, so
-                    ;; the page leaks nothing about which (D2).
-                    authorized? (when topic-id
-                                  (e/server (some? (db/get-topic-for-user user-id topic-id))))]
-                (if (not authorized?)
-                  (NotFoundPage navigate!)
-                  (dom/div
-                    (dom/props {:style {:height "100%" :display "flex" :flex-direction "column" :overflow "hidden"}})
-                    (TopicPage user-id enc-key topic-id navigate! llm-enabled? nil url-page)))
-                (WalkthroughRoute topic-id walkthrough-id)
-                ;; The route owns the title, never TopicPage: the Learn session and
-                ;; subset review mount TopicPage too, and title themselves.
-                (PageTitle user-id (if walkthrough-id
-                                     [:walkthrough walkthrough-id]
-                                     [:topic topic-id]))))
-
-            card
-            (r/pop
-              ;; /viewer/card/<id>. Only an integer reaches the database
-              ;; (nav/route-id). A missing card, another account's card and a
-              ;; card whose document is gone or staged all read nil, so the
-              ;; page leaks nothing about which (D3). The card and tree
-              ;; channels read it again, so a card deleted elsewhere shows
-              ;; the Not Found Page.
-              (let [[card-seg] r/route
-                    card-id (nav/route-id card-seg)
-                    view (when card-id (card-page/CardView user-id card-id))]
-                (if (nil? view)
-                  (NotFoundPage navigate!)
-                  (dom/div
-                    (dom/props {:style {:height "100%" :display "flex" :flex-direction "column" :overflow "hidden"}})
-                    (CardPage user-id view navigate!)))
-                ;; The route owns the title, as for a topic.
-                (PageTitle user-id [:card card-id])))
-
             learn-session
             ;; Freeze the queue for the session: fetch once on mount, do NOT watch
             ;; :refresh. Re-fetching mid-session reshuffled queue-vec, changed the

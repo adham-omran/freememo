@@ -1,14 +1,16 @@
 (ns freememo.card-page
   "The Card Page (plans/supermemo-like-view-of-cards.md D3, D12, D28): one
-   card at /viewer/card/<id>, a Viewer sub-route. In a Learn Session or a
-   Subset Review the same CardPageBody shows in place of the topic body
-   instead, and the route does not change (D8, SessionCardPage,
-   freememo.session-card).
+   card at /viewer/card/<id>, a Viewer sub-route. It shows in the one card
+   layer (SessionCardPage) over the hidden topic body, in the Viewer as in a
+   Learn Session or a Subset Review (ADR-0013,
+   plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md): on a card
+   address the Viewer mounts the topic page of the topic the card's row sits
+   under, and only this layer mounts and unmounts on a switch. In a session
+   the route does not change (D8, freememo.session-card).
 
-   The Hierarchy Panel stays on the left, rooted at the card's Source
-   Document, with the path down to the card's topic open and the card's row
-   current. The card's fields take the place of the topic body
-   (freememo.card-page-fields). A small bar above them shows the card's kind,
+   The topic page's Hierarchy Panel, toolbars and Reading Assistant stay,
+   and the panel's current row is the card's. The card's fields take the
+   place of the topic body only (freememo.card-page-fields). A small bar above them shows the card's kind,
    its sync state, History, Copy, Delete and Open topic (D12, ticket 08).
 
    History, Copy and Delete act on what the card's row acts on
@@ -33,13 +35,10 @@
    [freememo.card-copy :as card-copy]
    [freememo.card-page-fields :refer [CardFields] :as fields]
    [freememo.card-page-save :as save]
-   [freememo.command-bus :as bus]
-   [freememo.doc-context :as dctx]
-   [freememo.hierarchy-side-panel :refer [HierarchySidePanel card-badge]]
+   [freememo.hierarchy-side-panel :refer [card-badge]]
    [freememo.optimistic :as opt]
    [freememo.session-card :as session-card]
    [freememo.target-modals :as target-modals]
-   [freememo.topic-state :as ts]
    #?(:clj [freememo.user-state :as us])))
 
 (defn copy-card!
@@ -123,10 +122,10 @@
           (dom/On "click" (fn [_] (when leave! (leave!))) nil))))))
 
 (e/defn CardPageBody
-  "The Card Page itself: the bar and the card's fields. The route
-   (CardPage) and the card layer (SessionCardPage) mount this one
-   component. `leave` is the leave rule of session-card/layer: :open-topic
-   on the route, :show-body in a session (D8)."
+  "The Card Page itself: the bar and the card's fields, mounted by the one
+   card layer (SessionCardPage). `leave` is the leave rule of
+   session-card/layer: :open-topic in the Viewer, :show-body in a session
+   (D8)."
   [user-id view navigate! leave]
   (e/client
     (dom/div
@@ -145,6 +144,28 @@
                 (e/watch (us/get-atom user-id :tree-mutations)))]
       (e/Offload #(fields/card-view* rev user-id card-id)))))
 
+(defn card-answer*
+  "The Viewer's card read: {:card-id :view}, with the card id inside the one
+   server value, so that a read still holding the previous card's view never
+   passes for the new card's (navigation/viewer-shown)."
+  [rev user-id card-id]
+  {:card-id card-id :view (fields/card-view* rev user-id card-id)})
+
+(e/defn CardAnswer
+  "The Viewer's read of card `card-id`: nil while it is pending, then
+   card-answer*. A client `(peek (e/as-vec …))`, so a pending read reads nil
+   and never empties the Viewer's page
+   (docs/electric-patterns.md, An Empty `e/Offload` Empties Everything
+   Downstream). The card and tree channels read it again, so a card deleted
+   elsewhere reads a nil view."
+  [user-id card-id]
+  (e/client
+    (peek (e/as-vec
+            (e/server
+              (let [rev (+ (e/watch (us/get-atom user-id :card-mutations))
+                          (e/watch (us/get-atom user-id :tree-mutations)))]
+                (e/Offload #(card-answer* rev user-id card-id))))))))
+
 (e/defn SessionCardPage
   "The one card layer: the Card Page of the shown card `card-id` over the
    hidden topic body, last in the document view's content column. Its input
@@ -157,10 +178,15 @@
    The field list inside mounts once per card (CardFields), and its unmount
    writes the Pending Edit and ends the visit (ADR-0011), so nothing here
    keys it on anything but the card. A card that reads nil (it was deleted)
-   says so in a session, with Back to topic."
-  [user-id card-id leave navigate!]
+   says so in a session, with Back to topic.
+
+   `given-view` is the card's view when the caller already read it: the
+   Viewer passes the one that arrived (navigation/viewer-shown), so the layer
+   mounts with its data and the column is never empty. A session passes nil,
+   and the layer reads the card itself."
+  [user-id card-id given-view leave navigate!]
   (e/client
-    (let [view (CardView user-id card-id)]
+    (let [view (if (some? given-view) given-view (CardView user-id card-id))]
       (dom/div
         (dom/props {:class "session-card-page"})
         (if (some? view)
@@ -172,26 +198,3 @@
               (dom/props {:class "btn btn-secondary btn-sm card-page__open-topic" :type "button"})
               (dom/text (leave-label :show-body))
               (dom/On "click" (fn [_] (session-card/back!)) nil))))))))
-
-(e/defn CardPage
-  "The Card Page of the card in `view` (card-page-fields/card-view, never nil:
-   the route shows the Not Found Page instead).
-
-   Cards in Hierarchy is the reader's setting, read here as on a topic page,
-   so the panel lists cards only while it is on. With it off the panel shows
-   its topics, with the card's topic current, and the page still shows. The
-   palette's Toggle Cards in Hierarchy works here too."
-  [user-id view navigate!]
-  (e/client
-    (let [{:keys [cards-in-hierarchy? toggle-cards-in-hierarchy!]} (ts/CardsInHierarchyState user-id)]
-      (bus/publish-ctx! {:toggle-cards-in-hierarchy! toggle-cards-in-hierarchy!})
-      ;; A topic page publishes the same key as it mounts, so this unmount
-      ;; removes only its own value.
-      (e/on-unmount #(bus/retract-ctx-value! :toggle-cards-in-hierarchy!
-                       toggle-cards-in-hierarchy!))
-      (binding [dctx/cards-in-hierarchy? cards-in-hierarchy?
-                dctx/toggle-cards-in-hierarchy! toggle-cards-in-hierarchy!]
-        (dom/div
-          (dom/props {:class "document-columns card-page-columns"})
-          (HierarchySidePanel user-id (:topic-id view) (:root-id view) navigate! nil (:id view) nil)
-          (CardPageBody user-id view navigate! :open-topic))))))

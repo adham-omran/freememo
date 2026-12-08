@@ -10702,8 +10702,8 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
 }
 
 /* The Card Page (freememo.card-page, plans/supermemo-like-view-of-cards.md
-   D12): the Hierarchy Panel on the left, the card's bar and fields where the
-   topic body would be. */
+   D12): the card's bar and fields over the hidden topic body, in the Viewer
+   as in a session (ADR-0013). */
 .card-page {
     flex: 1;
     min-width: 0;
@@ -10714,7 +10714,7 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
     padding: var(--sp-4) var(--sp-6);
     gap: var(--sp-4);
 }
-/* In a Learn Session or a Subset Review the Card Page lies over the topic
+/* In the Viewer, a Learn Session and a Subset Review the Card Page lies over the topic
    body, which stays mounted and laid out but hidden, so Back to topic shows
    it as it was (D8, freememo.session-card). */
 .content-column--card > :not(.session-card-page) { visibility: hidden; }

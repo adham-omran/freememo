@@ -210,8 +210,9 @@
    stays mounted and is hidden in CSS under the page, like the editor
    toggle: Quill, its Pending Edit, the PDF pane and the scroll survive, so
    Back to topic shows the body as it was, and Next still saves the topic's
-   edit first."
-  [shown-card-id leave]
+   edit first. `shown-view` is the card's view when the Viewer already read
+   it, else nil (SessionCardPage)."
+  [shown-card-id shown-view leave]
   (e/client
     (let [user-id dctx/user-id page-topic-id dctx/page-topic-id kind dctx/kind
           is-pdf? dctx/is-pdf? top-bottom? dctx/top-bottom?
@@ -298,7 +299,7 @@
         ;; The one card layer, over the hidden body (D8). Last form: it gates
         ;; nothing before it.
         (when shown-card-id
-          (SessionCardPage user-id shown-card-id leave navigate!))))))
+          (SessionCardPage user-id shown-card-id shown-view leave navigate!))))))
 
 (e/defn DocumentColumns
   "Resizable top region of a document view: left panel, content, and optional
@@ -313,12 +314,13 @@
           target-page dctx/target-page !nav-target dctx/!nav-target
           in-session? (some? dctx/queue-ctx)
           ;; One place gives the shown card and its leave rule to the panel,
-          ;; the content column and the card layer. Outside a session the
-          ;; route's card is nil for now: the Viewer's card address still
-          ;; mounts CardPage (main/ViewerContent).
-          {shown-card-id :card-id leave :leave}
+          ;; the content column and the card layer: the session's card state,
+          ;; or the Viewer's card address (main/ViewerPage). The panel's row
+          ;; is current at once; the layer shows once the card arrived (D5).
+          {shown-card-id :card-id current-card-id :current-card-id
+           shown-view :view leave :leave}
           (session-card/layer in-session? (e/watch session-card/!state)
-            page-topic-id nil)
+            page-topic-id dctx/viewer-card)
           open-card! (session-card/opener in-session? page-topic-id)]
       (dom/div
         ;; The content region fills the workspace when the card table is closed.
@@ -335,12 +337,14 @@
         ;; LEFT: hierarchy side panel. Viewer commands can reveal it at every
         ;; viewport, including the mobile Learn reader. In a Learn Session or
         ;; a Subset Review (a queue context) a card row shows the card in
-        ;; place of the body, and its row is current (D8).
+        ;; place of the body, and its row is current (D8). In the Viewer a
+        ;; card row opens the card address, which changes only the current
+        ;; card: the panel stays mounted with its expanded set and scroll.
         (HierarchySidePanel user-id page-topic-id root-topic-id navigate!
-          (when is-pdf? !nav-target) shown-card-id open-card!)
+          (when is-pdf? !nav-target) current-card-id open-card!)
 
         ;; MIDDLE: content column.
-        (ContentColumn shown-card-id leave)
+        (ContentColumn shown-card-id shown-view leave)
 
         ;; RIGHT: collapsible assistant panel.
         (when show-assistant?
@@ -383,7 +387,10 @@
         ;; its reflow drift — pdf-viewer-component drops those pagechanging events
         ;; at the boundary (viewer/restoring?), so current-page only ever holds a
         ;; page the user actually navigated to.
-        (when (and pdf-root? current-page)
+        ;; Not on a card address: the address names the card, and the PDF
+        ;; under it must not replace it (ADR-0013). Back to the topic writes
+        ;; the page again.
+        (when (and pdf-root? current-page (nil? (:route-card-id dctx/viewer-card)))
           (nav/set-url-page! pdf-root-id current-page))
 
         ;; TOP TOOLBAR (full width): command bar directly under the global

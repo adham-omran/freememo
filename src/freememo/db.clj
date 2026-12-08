@@ -8268,20 +8268,36 @@
                              [:= :root.user_id user-id]
                              [:= :f.id [:any [:lift (long-array card-ids)]]]]})))))
 
+(defn- card-topic-columns
+  "get-card-for-user's topic columns under the unqualified keys it promises
+   (:topic_kind :topic_parent_id :root_kind). pgjdbc qualifies a plain
+   aliased column by its base table, so cover both key shapes."
+  [row]
+  (-> row
+    (assoc :topic_kind (or (:topic_kind row) (:topics/topic_kind row))
+      :topic_parent_id (or (:topic_parent_id row) (:topics/topic_parent_id row))
+      :root_kind (or (:root_kind row) (:topics/root_kind row)))
+    (dissoc :topics/topic_kind :topics/topic_parent_id :topics/root_kind)))
+
 (defn get-card-for-user
   "One card for its Card Page (plans/supermemo-like-view-of-cards.md D3).
 
    Pre : card-id is an integer (navigation/route-id); a route never passes a
          word.
    Post: the whole flashcard row, as get-flashcards-by-ids gives it, plus
-         :page_number, or nil. nil for a missing id, another account's card,
-         and a card whose topic or Source Document is staged for delete, so
-         the caller's Not Found Page leaks nothing about which. A deleted
+         :page_number, and :topic_kind, :topic_parent_id and :root_kind for
+         the topic under the card (hierarchy-side-panel/row-topic-id), or
+         nil. nil for a missing id, another account's card, and a card
+         whose topic or Source Document is staged for delete, so the
+         caller's Not Found Page leaks nothing about which. A deleted
          document took its cards with it (ON DELETE CASCADE)."
   [user-id card-id]
   (some-> (jdbc/execute-one! ds
             (sql/format {:select (into [[:f.*]
-                                        [[:coalesce :t.page_number :parent.page_number] :page_number]]
+                                        [[:coalesce :t.page_number :parent.page_number] :page_number]
+                                        [:t.kind :topic_kind]
+                                        [:t.parent_id :topic_parent_id]
+                                        [:root.kind :root_kind]]
                                    card-group-selects)
                          :from [[:flashcards :f]]
                          :join [[:topics :t] [:= :f.topic_id :t.id]
@@ -8295,7 +8311,8 @@
                                  [:is :t.staged_delete_id nil]
                                  [:is :root.staged_delete_id nil]]}))
     normalize-flashcard-row
-    strip-foreign-jsonb))
+    strip-foreign-jsonb
+    card-topic-columns))
 
 (defn- fully-deleted-groups-of
   "Rows of `group-table` that deleting `card-ids` would leave with no member.

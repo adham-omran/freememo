@@ -49,16 +49,26 @@
 
 (defn layer
   "The one card layer's input (plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md,
-   Shown card): {:card-id :leave}. The content column, the Hierarchy Panel's
-   current card and the card layer all read it.
+   Shown card): {:card-id :current-card-id :view :leave}. The content column
+   and the card layer read :card-id, the card shown over the hidden body,
+   and :view, its view when the caller already read it. The Hierarchy
+   Panel's current card is :current-card-id.
 
    In a session (`in-session?`) the card is the one the session's `state`
-   shows over topic `topic-id`, and :leave is :show-body. In the Viewer the
-   card is the route's `route-card-id`, and :leave is :open-topic (D10)."
-  [in-session? state topic-id route-card-id]
+   shows over topic `topic-id`, current at once, and :leave is :show-body.
+   In the Viewer `viewer-card` is nil on a topic address, or the route's
+   card: {:route-card-id :card-id :view} (main/ViewerPage). Its row is
+   current at once (:route-card-id), while :card-id stays the card already
+   shown, or nil, until the route's card arrives (D5). :leave is :open-topic
+   (D10)."
+  [in-session? state topic-id viewer-card]
   (if in-session?
-    {:card-id (shown state topic-id) :leave :show-body}
-    {:card-id route-card-id :leave :open-topic}))
+    (let [card-id (shown state topic-id)]
+      {:card-id card-id :current-card-id card-id :view nil :leave :show-body})
+    {:card-id (:card-id viewer-card)
+     :current-card-id (:route-card-id viewer-card)
+     :view (:view viewer-card)
+     :leave :open-topic}))
 
 (defn leave-step
   "What Back to topic, Open topic and Delete do after them, as data:

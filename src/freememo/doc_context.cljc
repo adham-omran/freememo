@@ -31,6 +31,11 @@
 (e/declare source-line)
 (e/declare bib-topic-id)
 (e/declare queue-ctx)
+;; nil on a topic address and in a session, or on a Viewer card address
+;; {:route-card-id :card-id :view}: the route's card, and the card shown over
+;; the hidden body with its view once it arrived (navigation/viewer-shown,
+;; session-card/layer).
+(e/declare viewer-card)
 (e/declare origin)
 
 ;; ── Flags ────────────────────────────────────────────────────────────────
