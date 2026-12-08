@@ -72,4 +72,4 @@
           (dom/div
             (dom/props {:class "card-page"})
             (CardPageBar view navigate!)
-            (CardFields user-id view)))))))
+            (CardFields user-id view navigate!)))))))

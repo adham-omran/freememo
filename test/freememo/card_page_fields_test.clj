@@ -31,9 +31,8 @@
          (mapv (juxt :field :label) (fields/field-specs "cloze"))))
   (is (= [true false] (mapv :cloze? (fields/field-specs "cloze")))
       "the cloze text gets the cloze buttons, as in the Edit Card modal")
-  (testing "the other kinds show their fields in a later ticket"
-    (doseq [k ["occlusion" "score"]]
-      (is (nil? (fields/field-specs k)) k))))
+  (testing "a Score card has no text field (card_page_occlusion_test covers Occlusion)"
+    (is (nil? (fields/field-specs "score")))))
 
 (deftest an-overlapping-card-shows-its-question-items-and-settings
   (is (= [[:ol-question "Question"]] (mapv (juxt :field :label) (fields/field-specs "overlapping")))

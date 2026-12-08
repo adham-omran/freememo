@@ -1,6 +1,6 @@
 (ns freememo.card-page-save
   "Card Page edits save themselves (plans/supermemo-like-view-of-cards.md D4,
-   D5, D25, D26, D27; tickets 05 and 06 of that spec). The Basic and Cloze
+   D5, D25, D26, D27; tickets 05, 06 and 07 of that spec). The Basic and Cloze
    fields of freememo.card-page-fields and the Overlapping fields of
    freememo.card-page-overlapping call `note-edit!` (or `note-item!`), and
    `CardEditSaver` writes.
@@ -11,8 +11,11 @@
    entry's `:items` holds what each item field shows (Quill HTML, blanks too),
    and the Pending Edit of :ol-items is that list read as items
    (`slots->items`). An empty list is not sent, and its message shows beside
-   the list. `write-fields` turns the fields into what
-   card-modals/save-card-edit!* takes for the card's kind.
+   the list. Occlusion (ticket 07): the group's six text fields, :header
+   :footer :remarks :sources :extra1 :extra2; a save sends all six and never
+   the masks, and occlusion/update-group-fields! writes them to every card of
+   the group. Score: no field, so its page saves nothing. `write-fields` turns
+   the fields into what the card's kind writes with.
 
    One entry per card in `!cards`, a client atom, holds the card's state on
    this page load:
@@ -64,7 +67,8 @@
    [freememo.rich-text-editor :as editor]
    #?(:clj [freememo.card-visit :as card-visit])
    #?(:clj [freememo.commands :as commands])
-   #?(:clj [freememo.db :as db])))
+   #?(:clj [freememo.db :as db])
+   #?(:clj [freememo.occlusion :as occlusion])))
 
 (def text-fields
   "The card columns a Basic or Cloze Card Page edits."
@@ -75,10 +79,21 @@
    and the two settings (items before, reveal all)."
   [:ol-question :ol-items :ol-before :ol-reveal])
 
+(def occlusion-fields
+  "The fields an Occlusion group's Card Page edits: its six io_fields text
+   fields, in the order of occlusion/io-field-keys (the Anki model's and the
+   occlusion modal's). Its masks are never one of them."
+  [:header :footer :remarks :sources :extra1 :extra2])
+
 (defn fields-of
-  "The fields a `kind` card's Card Page edits, in order."
+  "The fields a `kind` card's Card Page edits, in order. A Score card has
+   none: its page saves nothing itself."
   [kind]
-  (if (= kind "overlapping") ol-fields text-fields))
+  (case kind
+    "overlapping" ol-fields
+    "occlusion" occlusion-fields
+    "score" []
+    text-fields))
 
 (defn stored-fields
   "The Basic and Cloze text of a flashcard row, each \"\" when empty."
@@ -90,28 +105,39 @@
 (defn card-stored-fields
   "The stored value of each field a card's Card Page edits (`fields-of`).
    Overlapping: the question (\"\" when none), the item vector and the
-   settings, with overlapping/default-settings under them. Other kinds:
-   stored-fields."
+   settings, with overlapping/default-settings under them. Occlusion: the six
+   io_fields of the card's row, each \"\" when missing (the group's rows
+   share them; occlusion/update-group-fields! writes every row). Score: none.
+   Other kinds: stored-fields."
   [card]
-  (if (= "overlapping" (:flashcards/kind card))
+  (case (:flashcards/kind card)
+    "overlapping"
     (let [{:keys [question items settings]} (:flashcards/overlapping card)
           settings (merge overlap/default-settings settings)]
       {:ol-question (or question "")
        :ol-items (vec items)
        :ol-before (:before settings)
        :ol-reveal (boolean (:reveal-all? settings))})
+    "occlusion"
+    (let [io (:flashcards/io_fields card)]
+      (into {} (map (fn [k] [k (or (get io k) "")])) occlusion-fields))
+    "score" {}
     (stored-fields card)))
 
 (defn write-fields
   "The fields of a save as card-modals/save-card-edit!* takes them for a
    `kind` card. Overlapping: an :ol map with the settings, :after 0 as the
-   Edit Card modal writes. Other kinds: `fields` as they are."
+   Edit Card modal writes. Occlusion: the six text fields as :io-fields,
+   which occlusion/update-group-fields! writes; never the group's geometry.
+   Other kinds: `fields` as they are."
   [kind fields]
-  (if (= kind "overlapping")
+  (case kind
+    "overlapping"
     {:ol {:question (:ol-question fields)
           :items (vec (:ol-items fields))
           :settings {:before (:ol-before fields) :after 0
                      :reveal-all? (boolean (:ol-reveal fields))}}}
+    "occlusion" {:io-fields (select-keys fields occlusion-fields)}
     fields))
 
 ;; ---------------------------------------------------------------------------
@@ -210,14 +236,17 @@
 
    Post: the Pending Edit's save, if any, also ends the visit. With no save
          to send, a save with no fields ends it. Fields the rules refused are
-         dropped: the database keeps their last good text."
+         dropped: the database keeps their last good text. nil for a card
+         whose page edits no field (a Score card): it has no visit to end and
+         no entry to keep."
   [entry client-id]
-  (-> entry
-      (assoc :mounted? false :edited {} :errors {})
-      (update :edit (fn [edit]
-                      (assoc (or edit {:card-id (:card-id entry) :client-id client-id
-                                       :edit-id (str (random-uuid))})
-                        :end-visit? true)))))
+  (when (or (:edit entry) (seq (:basis entry)))
+    (-> entry
+        (assoc :mounted? false :edited {} :errors {})
+        (update :edit (fn [edit]
+                        (assoc (or edit {:card-id (:card-id entry) :client-id client-id
+                                         :edit-id (str (random-uuid))})
+                          :end-visit? true))))))
 
 (defn ack
   "The entry after the answer `result` of a save (save-card-page-edit!*).
@@ -372,8 +401,11 @@
   "The reader left card `card-id`'s page."
   [card-id]
   (swap! !cards (fn [cards]
-                  (cond-> cards
-                    (contains? cards card-id) (update card-id leave editor/client-id))))
+                  (if (contains? cards card-id)
+                    (if-let [entry (leave (get cards card-id) editor/client-id)]
+                      (assoc cards card-id entry)
+                      (dissoc cards card-id))
+                    cards)))
   nil)
 
 (defn ack!
@@ -399,6 +431,24 @@
 ;; Server
 ;; ---------------------------------------------------------------------------
 
+#?(:clj
+   (defn- write-card-page-fields!
+     "Write a Card Page save's `fields` of `card` in the card's own kind.
+      Occlusion: occlusion/update-group-fields!, the occlusion modal's group
+      write with the stored masks kept, so the six text fields reach every
+      card of the group and the group's version scope. Other kinds:
+      card-modals/save-card-edit!*, the Edit Card modal's path."
+     [user-id card fields write-version?]
+     (let [kind (:flashcards/kind card)]
+       (if (= kind "occlusion")
+         (occlusion/update-group-fields! user-id
+           (assoc (write-fields kind fields)
+             :group-id (:flashcards/occlusion_group_id card)
+             :write-version? write-version?))
+         (card-modals/save-card-edit!* user-id (:flashcards/id card) kind
+           (write-fields kind fields)
+           {:write-version? write-version?})))))
+
 (defn save-card-page-edit!*
   "Write one Card Page save of `user-id`'s card.
 
@@ -423,10 +473,7 @@
                     :else (card-visit/ordered-card-write!
                             {:client-id client-id :card-id card-id :edit-seq edit-seq}
                             (fn [write-version?]
-                              (card-modals/save-card-edit!* user-id card-id
-                                (:flashcards/kind card)
-                                (write-fields (:flashcards/kind card) fields)
-                                {:write-version? write-version?}))))]
+                              (write-card-page-fields! user-id card fields write-version?))))]
        (when (and card end-visit?)
          (card-visit/end-visit! client-id card-id))
        (assoc result

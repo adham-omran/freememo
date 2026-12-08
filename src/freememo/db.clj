@@ -9073,16 +9073,25 @@
    `:write-version?` (default true) false writes no `occlusion_group` version
    row for a change. A Card Page save after the first of its visit passes it
    (ADR-0011, `freememo.card-visit`).
+   `:keep-geometry?` true ignores :mode and :geometry and keeps the stored
+   ones, read under the row lock, so a text-only save (the Card Page,
+   occlusion/update-group-fields!) never writes a mask set it read earlier.
+   Every surviving and added row's digest is restamped in the transaction,
+   so an io_fields change reads unsynced (restamp-card-digests!).
    Returns {:group-id .. :added-ids [..]
             :removed [{:id .. :anki-note-id ..} ..]}."
-  [{:keys [group-id mode geometry io-fields write-version?]
+  [{:keys [group-id mode geometry io-fields write-version? keep-geometry?]
     :or {write-version? true}}]
   (jdbc/with-transaction [tx ds]
     (let [group (jdbc/execute-one! tx
                   ["SELECT * FROM occlusion_groups WHERE id = ? FOR UPDATE" group-id])]
       (when-not group
         (throw (ex-info "Occlusion group not found" {:group-id group-id})))
-      (let [next0 (:occlusion_groups/next_ordinal group)
+      (let [mode (if keep-geometry? (:occlusion_groups/mode group) mode)
+            geometry (if keep-geometry?
+                       (pgobject->clj (:occlusion_groups/geometry group))
+                       geometry)
+            next0 (:occlusion_groups/next_ordinal group)
             ;; ORDER BY mask_ordinal: `template` below supplies the io_fields
             ;; that get LOGGED as history and drives the change comparison, and
             ;; an Anki pull can diverge io_fields per row
@@ -9166,6 +9175,14 @@
                                                 :io_fields (->jsonb io-fields')}]
                                       :returning [:id]}))))
                 added-ordinals)]
+          ;; io_fields is a digest column (anki-digest/local-parts), so the
+          ;; rows this edit kept or added owe a restamp in this transaction.
+          (restamp-card-digests! tx
+            (into (vec (keep (fn [r]
+                               (when (contains? kept-ordinals (:flashcards/mask_ordinal r))
+                                 (:flashcards/id r)))
+                         existing))
+              added-ids))
           (jdbc/execute-one! tx
             (sql/format {:update :occlusion_groups
                          :set {:mode mode
