@@ -7776,6 +7776,35 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
     font-size: 13px;
     color: var(--color-text-secondary);
 }
+.import-batch__advanced {
+    margin: 0 0 var(--sp-3) 0;
+    font-size: 13px;
+}
+.import-batch__advanced > summary {
+    cursor: pointer;
+    color: var(--color-text-secondary);
+}
+.import-batch__choice {
+    margin: 8px 0 0 0;
+    padding: 10px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.import-batch__choice > legend {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--color-text-label);
+}
+.import-batch__choice > label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+}
 
 /* ── Card grids (§7.3) ────────────────────────────────────────── */
 /* Three columns for both groups: 3 primary cards and 6 secondary ones both
