@@ -135,6 +135,21 @@ Undismiss clears every topic in a Branch. It is independent of Done: a topic
 can be both.
 _Avoid_: Done, suspended, hidden, archived, ignored
 
+## Import
+
+**Import Batch**:
+The documents and audio files that a reader drops or picks together on the
+Import page and imports with one confirmation. Each file becomes its own
+**Source Document**. A file that fails does not stop the others. Videos and
+archives are never part of an Import Batch: several videos import together as a
+playlist or as separate videos, and an archive imports alone.
+_Avoid_: Bulk import, multi-upload, upload queue, playlist (for documents)
+
+**Waiting Import**:
+A fetched PDF or EPUB that a link click left for the reader to confirm on the
+Import page. It is not an **Import Batch**, and an Import Batch never makes one.
+_Avoid_: Staged upload (outside code), pending import, draft import
+
 ## Learn
 
 **Learn Session**:
