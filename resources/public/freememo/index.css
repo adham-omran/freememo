@@ -7746,6 +7746,8 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
     color: var(--color-danger-dark);
     white-space: normal;
 }
+.import-batch__row.is-not-imported .import-batch__name,
+.import-batch__row.is-not-imported .import-batch__status { color: var(--color-text-secondary); }
 .import-batch__row.is-excluded .import-batch__name { color: var(--color-text-secondary); }
 .import-batch__row.is-excluded .import-batch__status { white-space: normal; }
 .import-batch__add {

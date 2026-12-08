@@ -217,7 +217,11 @@
                 that knows the moment it becomes true.
    :progress-unit  :count | :bytes — how the panel should READ done/total. A
                 unit column would be per row, and a type's unit cannot vary by
-                run; without it the panel prints an upload's byte counts raw."
+                run; without it the panel prints an upload's byte counts raw.
+   :phase-with-progress?  the panel's live line shows the phase AND the
+                proportion, for a type whose phase names the item in flight
+                (an Import Batch's `File k of n: name`). Otherwise the
+                proportion alone stands for the phase."
   {:comprehension
    {:label "Comprehension cycle"
     :tier :server :subject :none
@@ -416,6 +420,19 @@
     :tier :pushed :subject :none :work-key identity
     :progress-unit :bytes}
 
+   ;; An Import Batch (plans/add-ability-to-upload-multiple-files.md, D10): one
+   ;; row per batch, keyed by the run id minted when the reader confirms it.
+   ;; Pushed, because the browser holds the files and drives the uploads. No
+   ;; subject: a batch makes several topics. The phase names the file in
+   ;; flight, and done/total are that file's bytes, so the row reports while
+   ;; bytes move. Its Cancel comes from the driving tab's canceller, which
+   ;; stops the batch before its next file.
+   :import-batch
+   {:label "Importing files"
+    :tier :pushed :subject :none :work-key identity
+    :progress-unit :bytes
+    :phase-with-progress? true}
+
    ;; A failure with no run of its own: a queued command, a menu action, an
    ;; undo (plans/remove-toasts.md A-1). `activity/record-failure!` writes one
    ;; terminated row, so there is no state-key and nothing for the reporter to
@@ -578,6 +595,12 @@
    when the type reports no proportion."
   [type]
   (:progress-unit (activity-type type)))
+
+(defn phase-with-progress?
+  "Whether the panel's live line for this type shows the phase beside the
+   proportion, because the phase names the item in flight."
+  [type]
+  (boolean (:phase-with-progress? (activity-type type))))
 
 ;; ---------------------------------------------------------------------------
 ;; Discovery. The reporter opens and closes server-tier rows itself, reading the

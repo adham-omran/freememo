@@ -1157,7 +1157,8 @@
           true
           nil
           (if error "failure" "success")
-          error)))))
+          error
+          nil)))))
 
 (e/defn ImportModal [!show user-id source-preset navigate! !intake]
   (e/client

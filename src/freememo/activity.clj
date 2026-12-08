@@ -522,6 +522,7 @@
            :type (:type r)
            :label (registry/label (:type r))
            :progress-unit (registry/progress-unit (:type r))
+           :phase-with-progress? (registry/phase-with-progress? (:type r))
            :phase (:phase r)
            :done (:done r)
            :total (:total r)
