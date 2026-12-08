@@ -748,8 +748,8 @@
                          :sync-topic-with-anki :sync-topic-with-neoreader :open-document-options
                          :export-cards-for-topic :dismiss :undismiss :delete-topic}}
             {:label "Act on a card"
-             :detail "Right-click a card in Library → Cards or in a document's card table to edit it, see its history, open its topic or delete it. With several cards selected, Delete removes them all."
-             :commands #{:open-card-editor :card-history :open-card-source-topic :delete-cards}}
+             :detail "Right-click a card in Library → Cards, in a document's card table or in the Hierarchy panel under Cards in Hierarchy to edit it, see its history, copy it into a new card, open its topic or delete it. With several cards selected, Delete removes them all. A card's page has History, Copy and Delete in its bar too."
+             :commands #{:open-card-editor :card-history :copy-card-row :open-card-source-topic :delete-cards}}
             {:label "Act on a PDF page"
              :detail "Right-click a PDF page to copy the selected text, scan the page, or generate cards from it."
              :commands #{:copy-pdf-selection :scan-pdf-page :generate-cards-for-page}}

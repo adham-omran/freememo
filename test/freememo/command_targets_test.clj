@@ -37,6 +37,7 @@
                :neoreader-syncable [{:neoreader-syncable? true} {:neoreader-syncable? false}]
                :has-topic          [{:topic-id 4} {}]
                :has-history        [{:history-scope [:card 4]} {}]
+               :copyable           [{:copyable? true} {:copyable? false}]
                :cross-origin-src   [{:src "https://e.org/a.png"} {:src "/api/media/12"}]
                :pin-room           [{:pin-count 1} {:pin-count 2}]
                :looping            [{:looping? true} {:looping? false}]
@@ -59,7 +60,7 @@
 
 (deftest an-absent-fact-hides-the-item
   (doseq [k [:root :not-root :dismissed :not-dismissed :not-done :not-pdf-root
-             :deletable :looping :not-looping :math-ready
+             :deletable :copyable :looping :not-looping :math-ready
              :no-text-selection :document-editor]]
     (is (not (passes? k {})) (str k " hides on a subject that does not say"))))
 

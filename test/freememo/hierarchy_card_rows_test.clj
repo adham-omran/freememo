@@ -47,9 +47,9 @@
            (shape out)))
     (testing "a topic row carries no card list onto the wire"
       (is (not-any? #(contains? (:topic %) :cards) out)))
-    (testing "a card row carries its label, kind and unsynced fact"
+    (testing "a card row carries its label, kind, unsynced fact and its target's facts"
       (is (= {:id 30 :topic-id 1 :kind "basic" :label "q30" :unsynced? false
-              :member-ids [30]}
+              :member-ids [30] :group-id nil}
              (:card (nth out 2)))))))
 
 (deftest a-topic-with-only-cards-is-expandable
