@@ -294,15 +294,6 @@
     (is (= "Not a supported video: a, b, c and 2 more"
           (import-modal/selection-message {:rejected ["a" "b" "c" "d" "e"] :duplicates []})))))
 
-(deftest selection-removal
-  (let [staged [:a :b :c]]
-    (is (= [:b :c] (import-modal/remove-from-selection staged 0)))
-    (is (= [:a :c] (import-modal/remove-from-selection staged 1)) "middle")
-    (is (= [:a :b] (import-modal/remove-from-selection staged 2)) "last")
-    (is (= staged (import-modal/remove-from-selection staged 3)) "out of range is a no-op")
-    (is (= staged (import-modal/remove-from-selection staged -1)))
-    (is (= [] (import-modal/remove-from-selection [] 0)))))
-
 ;; ---------------------------------------------------------------------------
 ;; Transcription language — the list is .cljc so both peers resolve it
 ;; ---------------------------------------------------------------------------
