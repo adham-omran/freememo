@@ -7493,6 +7493,11 @@
 ;; Flashcard operations
 ;; ---------------------------------------------------------------------------
 
+(def ^:private occlusion-mask-count-sql
+  "The SQL text of occlusion-mask-count-expr, for a query built as a string
+   (get-hierarchy-shown-topics). One copy, so the two cannot drift."
+  "jsonb_array_length(coalesce(og.geometry->'rects', '[]'::jsonb))")
+
 (def ^:private occlusion-mask-count-expr
   "Rects in the whole group — the masks the card tables render as
    \"Occlusion: N masks → M cards\", where M is the group's row count and this
@@ -7500,7 +7505,7 @@
    to ONE row (freememo.card-rows), so no row stands for a single ordinal any
    more. 0 for non-occlusion rows: og.geometry is NULL there, so the coalesce
    yields an empty array."
-  [:raw "jsonb_array_length(coalesce(og.geometry->'rects', '[]'::jsonb))"])
+  [:raw occlusion-mask-count-sql])
 
 (def ^:private card-group-selects
   "Occlusion/score group columns, projected by every query that returns whole
@@ -10382,8 +10387,7 @@
                         'local_current_digest', f.local_current_digest,
                         'local_baseline_digest', f.local_baseline_digest,
                         'label_src', " hierarchy-card-label-src-sql ",
-                        'occlusion_mask_count',
-                          jsonb_array_length(coalesce(og.geometry->'rects', '[]'::jsonb)),
+                        'occlusion_mask_count', " occlusion-mask-count-sql ",
                         'created', extract(epoch FROM f.created_at))
                         ORDER BY f.created_at ASC NULLS FIRST, f.id ASC), '[]'::jsonb)
                FROM flashcards f

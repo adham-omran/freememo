@@ -29,24 +29,14 @@
    here (docs/feature-obligations.md, A new surface owes the context menu a
    decision). The fields below them build their own field targets."
   (:require
-   [clojure.string :as str]
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
    [freememo.card-components :as cc]
    [freememo.card-history-modal :as history]
+   [freememo.card-row-label :as card-label]
    [freememo.navigation :as nav]
    [freememo.score-toolbar :as score-toolbar]
    [freememo.target-modals :as target-modals]))
-
-(defn- direction-words [d]
-  (if (= d "audio-front") "audio to sheet" "sheet to audio"))
-
-(defn score-directions-text
-  "A Score card's directions in words, as its row label says them:
-   \"Audio to sheet\", or \"Audio to sheet and sheet to audio\" for a pair."
-  [directions]
-  (let [s (str/join " and " (map direction-words (distinct directions)))]
-    (if (str/blank? s) s (str (str/upper-case (subs s 0 1)) (subs s 1)))))
 
 (defn- clock [ms]
   (let [s (quot (or ms 0) 1000)
@@ -109,7 +99,7 @@
           (dom/props {:class "card-page__media-head"})
           (dom/span
             (dom/props {:class "card-page__label"})
-            (dom/text (score-directions-text (:directions score))))
+            (dom/text (card-label/score-directions-text (:directions score))))
           (dom/button
             (dom/props {:class "btn btn-secondary btn-sm card-page__edit-score" :type "button"})
             (dom/text "Edit score card")

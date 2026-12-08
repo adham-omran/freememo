@@ -10,6 +10,7 @@
             [freememo.card-page-fields :as fields]
             [freememo.card-page-groups :as groups]
             [freememo.card-page-save :as save]
+            [freememo.card-row-label :as card-label]
             [freememo.card-visit :as card-visit]
             [freememo.db :as db]
             [freememo.occlusion :as occlusion]
@@ -134,5 +135,5 @@
     (is (= [] (save/fields-of "score")))
     (is (nil? (save/leave (save/open-card nil view) "c"))
         "leaving a score card sends no save and keeps no entry")
-    (is (= "Audio to sheet and sheet to audio" (groups/score-directions-text (:directions (:score view)))))
+    (is (= "Audio to sheet and sheet to audio" (card-label/score-directions-text (:directions (:score view)))))
     (is (= "0:01 to 0:05" (groups/score-segment-text 1000 5000)))))
