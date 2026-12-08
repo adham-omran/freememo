@@ -15,24 +15,26 @@
   [:home :viewer :library :search :import :knowledge :graph :quiz :help
    :settings :learn :schedule :curriculum])
 
-(def rail-tabs
-  (set (concat [(:tab rail/import-item)]
-               (map :tab (apply concat rail/destinations))
-               (map :tab rail/utilities))))
-
 (def rail-rows
   "Every row the rail draws from its data: Import, each destination and each
-   utility. The same three lists `rail-tabs` reads."
+   utility."
   (concat [rail/import-item]
           (apply concat rail/destinations)
           rail/utilities))
 
+(def rail-tabs
+  (set (map :tab rail-rows)))
+
 (deftest every-rail-row-draws-its-own-icon
   (testing "plans/fix-repeated-icon.md D5: no two rows share an icon"
-    (doseq [[icon rows] (group-by :icon rail-rows)
-            :when (< 1 (count rows))]
-      (is false (str icon " is drawn by " (mapv :label rows)
-                     ". Give all but one of them another icon."))))
+    (let [shared (into {}
+                       (keep (fn [[icon rows]]
+                               (when (< 1 (count rows))
+                                 [icon (mapv :label rows)])))
+                       (group-by :icon rail-rows))]
+      (is (= {} shared)
+        (str "Each key below is an icon, and its value lists the rows that draw it. "
+             "Give all but one of those rows another icon."))))
   (testing "every row's icon has paths, so none renders as an empty square"
     (doseq [{:keys [icon label]} rail-rows]
       (is (seq (get icon-paths/paths icon))
