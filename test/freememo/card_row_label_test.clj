@@ -51,3 +51,23 @@
            (label/label {:flashcards/kind "score"
                          :members [{:flashcards/score_direction "audio-front"}
                                    {:flashcards/score_direction "sheet-front"}]})))))
+
+(deftest a-whole-card-row-gets-the-same-label
+  ;; The Card Page's tab title reads the whole card, not the panel's
+  ;; :label_src (plans/supermemo-like-view-of-cards.md D3).
+  (is (= "What is <b>?" (label/card-label {:flashcards/kind "basic"
+                                           :flashcards/question "<p>What is &lt;b&gt;?</p>"})))
+  (is (= "A x B" (label/card-label {:flashcards/kind "cloze"
+                                     :flashcards/cloze "<p>A {{c1::x}} B</p>"}))
+      "the cloze text with its deletions revealed, as in the panel")
+  (is (= "Header" (label/card-label {:flashcards/kind "occlusion"
+                                      :flashcards/io_fields {:header "<p>Header</p>"}
+                                      :occlusion_mask_count 2})))
+  (is (= "Image occlusion (2 masks)" (label/card-label {:flashcards/kind "occlusion"
+                                                         :occlusion_mask_count 2})))
+  (is (= "Q" (label/card-label {:flashcards/kind "overlapping"
+                                 :flashcards/overlapping {:question "<p>Q</p>" :items ["a"]}})))
+  (is (= "a" (label/card-label {:flashcards/kind "overlapping"
+                                 :flashcards/overlapping {:question "" :items ["<p>a</p>"]}})))
+  (is (= "Audio to sheet" (label/card-label {:flashcards/kind "score"
+                                              :flashcards/score_direction "audio-front"}))))

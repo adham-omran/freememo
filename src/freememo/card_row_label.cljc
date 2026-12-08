@@ -71,3 +71,33 @@
     "score"     (score-label row)
     "cloze"     (one-line (plain-text (cloze/back-for-ord (:label_src row) 1 identity)))
     (one-line (plain-text (:label_src row)))))
+
+(defn- label-src
+  "A whole card row's label source: the same field the panel's read takes
+   as :label_src (db/hierarchy-card-label-src-sql)."
+  [card]
+  (case (:flashcards/kind card)
+    "cloze" (:flashcards/cloze card)
+    "overlapping" (let [{:keys [question items]} (:flashcards/overlapping card)]
+                    (if (str/blank? question) (first items) question))
+    "occlusion" (:header (:flashcards/io_fields card))
+    "score" ""
+    (:flashcards/question card)))
+
+(defn card-label
+  "The one-line label of a whole flashcard row, as the panel's card row
+   reads it (`label`). The Card Page's tab title uses it
+   (plans/supermemo-like-view-of-cards.md D3).
+   Pre : `card` is a flashcard row with :flashcards/kind and the field its kind
+         labels by: question, cloze, overlapping, io_fields with
+         :occlusion_mask_count, or score_direction.
+   Post: the string `label` gives for that card's row."
+  [card]
+  (label (assoc card :label_src (label-src card))))
+
+(defn kind-label
+  "The word for a card kind, in the Card Page's bar and tab title. An unknown
+   kind reads as Basic, as in Library Cards."
+  [kind]
+  (get {"cloze" "Cloze" "overlapping" "Overlapping" "occlusion" "Occlusion" "score" "Score"}
+    kind "Basic"))

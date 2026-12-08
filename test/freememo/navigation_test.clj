@@ -20,3 +20,17 @@
     (is (nil? (nav/route-id "1.5")))
     (is (nil? (nav/route-id 99999999999999999999N)))
     (is (nil? (nav/route-id "99999999999999999999")))))
+
+(deftest the-card-nav-type-gives-the-card-route
+  ;; /viewer/card/<id>, a Viewer sub-route that names one card
+  ;; (plans/supermemo-like-view-of-cards.md D3). ViewerContent reads the id
+  ;; segment back through route-id.
+  (testing "nav-card names the card, and its route is /viewer/card/<id>"
+    (is (= {:type :card :card-id 42} (nav/nav-card 42)))
+    (is (= '(viewer card 42) (nav/card-route (nav/nav-card 42)))))
+  (testing "the id segment reads back as the card"
+    (let [[_viewer _card seg] (nav/card-route (nav/nav-card 42))]
+      (is (= 42 (nav/route-id seg)))))
+  (testing "a word or a missing segment reads as no card"
+    (is (nil? (nav/route-id 'abc)))
+    (is (nil? (nav/route-id nil)))))

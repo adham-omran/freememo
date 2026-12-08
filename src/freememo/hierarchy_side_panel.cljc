@@ -55,18 +55,22 @@
    `_tree-rev` is the watched value of (us/get-atom user-id :tree-mutations);
    bumping it re-runs this query. `cards?` is Cards in Hierarchy: the read
    then also gives each open topic its cards, and the rows list them
-   (plans/supermemo-like-view-of-cards.md D10). Returns a row vec or nil when
+   (plans/supermemo-like-view-of-cards.md D10). `selected-card-id` is the
+   card a Card Page shows, or nil (build-rows). Returns a row vec or nil when
    the topic has no resolvable root."
   ([tree-rev user-id page-topic-id expanded-set]
-   (build-hierarchy-rows* tree-rev user-id page-topic-id expanded-set false))
-  ([_tree-rev user-id page-topic-id expanded-set cards?]
+   (build-hierarchy-rows* tree-rev user-id page-topic-id expanded-set false nil))
+  ([tree-rev user-id page-topic-id expanded-set cards?]
+   (build-hierarchy-rows* tree-rev user-id page-topic-id expanded-set cards? nil))
+  ([_tree-rev user-id page-topic-id expanded-set cards? selected-card-id]
    #?(:clj
       (when (and user-id page-topic-id)
         (let [items (db/get-hierarchy-shown-topics user-id page-topic-id expanded-set
                       panel-topic-columns (boolean cards?))]
           (when-let [scope-root (first (filter #(nil? (:topics/parent_id %)) items))]
             (build-rows scope-root page-topic-id
-              (group-by :topics/parent_id items) (set expanded-set) items))))
+              (group-by :topics/parent_id items) (set expanded-set) items
+              selected-card-id))))
       :cljs nil)))
 
 (defn panel-row-key
@@ -186,6 +190,21 @@
                 cards)]
     (card-rows/collapse-groups cards)))
 
+(defn- select-card
+  "`rows` with the card row that stands for `card-id` as the one current row,
+   or `rows` unchanged when no card row does. See build-rows."
+  [rows card-id]
+  (if (and card-id
+           (some #(some #{card-id} (:member-ids (:card %))) rows))
+    (mapv (fn [r]
+            (if (:card r)
+              (assoc r :current? (boolean (some #{card-id} (:member-ids (:card r)))))
+              (assoc r :current? false)))
+      rows)
+    rows))
+
+(declare build-topic-rows)
+
 (defn build-rows
   "Pure: depth-first flatten of the subtree rooted at scope-root.
    Returns a vec of {:depth :topic :has-children :current? :expanded-display?}
@@ -209,7 +228,21 @@
    extracts. A topic with child topics or cards is expandable; a topic that is
    not open takes that from :has_children and :has_cards. With no :cards and no
    :has_cards (the mode off), the rows are exactly the topic rows. A topic row
-   never carries :cards."
+   never carries :cards.
+
+   `selected-card-id` is the card a Card Page shows (D12), or nil. When a
+   card row stands for it (its own row, or its group's), that row is the one
+   :current? row, so the reveal scrolls to it and the card's topic row opens
+   the topic on a click. Otherwise the rows are as without it, and the open
+   topic's row is current (the mode off)."
+  ([scope-root current-id children-map expanded-set items]
+   (build-rows scope-root current-id children-map expanded-set items nil))
+  ([scope-root current-id children-map expanded-set items selected-card-id]
+   (select-card
+     (build-topic-rows scope-root current-id children-map expanded-set items)
+     selected-card-id)))
+
+(defn- build-topic-rows
   [scope-root current-id children-map expanded-set items]
   (let [id->parent (into {} (map (juxt :topics/id :topics/parent_id)) items)
         path-set   (loop [id current-id acc (transient #{})]
@@ -551,20 +584,29 @@
    beside HierarchyRow, so neither grows past the method size limit. It is as
    tall as a topic row and shows the kind badge, the one-line label and the
    Card Table's unsynced dot. It is not draggable and not a drop target: it
-   mounts no DragDropRow!. A click does nothing yet (ticket 04), and no
-   context-menu target yet (ticket 08)."
-  [i row]
+   mounts no DragDropRow!. A click opens the card's Card Page (D28); a group
+   row opens the Card Page of its first card (D20). The row of the card on
+   the page is current, and a click on it does nothing. No context-menu
+   target yet (ticket 08)."
+  [i row navigate!]
   (e/client
-    (let [{:keys [depth card fresh?]} row
-          {:keys [kind label unsynced?]} card
-          [badge-text badge-class] (card-badge kind)]
+    (let [{:keys [depth card fresh? current?]} row
+          {:keys [id kind label unsynced?]} card
+          [badge-text badge-class] (card-badge kind)
+          open-card! (fn [_]
+                       (when (and navigate! (not current?))
+                         (navigate! :viewer (nav/nav-card id))))]
       (dom/tr
         (dom/props {:data-row-key (dom-row-key row)
                     :data-enter (when fresh? "1")
                     :style {:--order i}})
         (dom/td
-          (dom/props {:class "hierarchy-row-cell hierarchy-row-cell--card"
+          (dom/props {:class (str (hierarchy-cell-class current? false)
+                               " hierarchy-row-cell--card")
                       :style {:--depth depth}})
+          (when-not current?
+            (a11y/KeyActivate {:label (str "Open card " label)} open-card!))
+          (dom/On "click" open-card! nil)
           (dom/span
             (dom/props {:class "hierarchy-row-arrow-spacer"}))
           (dom/span
@@ -582,7 +624,7 @@
 (e/defn HierarchyTree
   "Scrollable topic tree: rows query + virtual window + drag/drop. Extracted
    from HierarchySidePanel to cap macroexpansion depth."
-  [user-id page-topic-id navigate! !nav-target]
+  [user-id page-topic-id navigate! !nav-target selected-card-id]
   (e/client
     ;; :tree-mutations = tree shape; :meta-refresh = done-status (drives the
     ;; strike-through). Both re-run the rows query. Under Cards in Hierarchy
@@ -600,8 +642,10 @@
           ;; while it runs again, and row-motion/arrivals! must not pair them
           ;; with the new page.
          built (e/server (e/Offload #(when-some [rows (build-hierarchy-rows* tree-rev user-id
-                                                                             page-topic-id expanded-set cards?)]
-                                       {:rows rows :page-topic-id page-topic-id})))
+                                                                             page-topic-id expanded-set cards?
+                                                                             selected-card-id)]
+                                       {:rows rows :page-topic-id page-topic-id
+                                        :card-id selected-card-id})))
          rows (e/server (:rows built))]
      (when (e/server (some? rows))
        (let [;; The count, the root, the page and the row index cross as one
@@ -612,7 +656,9 @@
              ;; undid it (plans/hierarchy-click-scrolls-up.md).
              shape (e/server {:count (count rows)
                               :root (:topics/id (:topic (first rows)))
-                              :page (:page-topic-id built)
+                              ;; The reveal runs once for each opened topic,
+                              ;; and on a Card Page once for each card.
+                              :page [(:page-topic-id built) (:card-id built)]
                               :idx (current-index rows)})
              row-count (:count shape)
              row-height 36
@@ -675,7 +721,7 @@
                  ;; keyed slot never switches between the two variants.
                  (e/for [row window]
                    (if (:card row)
-                     (HierarchyCardRow (:pos row) row)
+                     (HierarchyCardRow (:pos row) row navigate!)
                      (HierarchyRow (:pos row) row navigate! !nav-target
                                    !drag-src drag-src forbidden-range !drop-cmd
                                    !expanded-set !scroll-node))))
@@ -714,7 +760,11 @@
               (show-left-pane! "hierarchy")))
           nil)))))
 
-(e/defn HierarchySidePanel [user-id page-topic-id root-topic-id navigate! !nav-target]
+(e/defn HierarchySidePanel
+  "The Viewer's left panel. `selected-card-id` is the card a Card Page shows,
+   or nil on a topic page: its row is then the current one
+   (plans/supermemo-like-view-of-cards.md D12)."
+  [user-id page-topic-id root-topic-id navigate! !nav-target selected-card-id]
   (e/client
     ;; Frame isolation — remounts only when root-topic-id changes (i.e. when
     ;; navigating between documents). Page navigation within one document
@@ -811,4 +861,5 @@
                   (dom/props {:style {:padding "16px 12px" :font-size "13px"
                                       :color "var(--color-text-secondary)"}})
                   (dom/text "No page selected."))
-                (HierarchyTree user-id page-topic-id navigate! !nav-target)))))))))
+                (HierarchyTree user-id page-topic-id navigate! !nav-target
+                  selected-card-id)))))))))
