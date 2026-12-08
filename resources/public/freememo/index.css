@@ -6293,7 +6293,7 @@ html:has(.landing-layout) { scroll-behavior: smooth; }
     padding: 0.1em 0.35em;
     border: 1px solid var(--color-border);
     border-radius: 3px;
-    background: var(--color-bg);
+    background: var(--color-bg-primary);
 }
 
 .assistant-evidence__source {
@@ -10713,6 +10713,18 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
     overflow-y: auto;
     padding: var(--sp-4) var(--sp-6);
     gap: var(--sp-4);
+}
+/* In a Learn Session or a Subset Review the Card Page lies over the topic
+   body, which stays mounted and laid out but hidden, so Back to topic shows
+   it as it was (D8, freememo.session-card). */
+.content-column--card > :not(.session-card-page) { visibility: hidden; }
+.session-card-page {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    background: var(--color-bg-primary);
 }
 .card-page__bar {
     display: flex;

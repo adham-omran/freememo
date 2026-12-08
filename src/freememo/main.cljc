@@ -18,8 +18,7 @@
             [freememo.curriculum-page :refer [CurriculumPage]]
             [freememo.learn-session :refer [LearnSession]]
             [freememo.topic-page :refer [TopicPage]]
-            [freememo.card-page :refer [CardPage]]
-            [freememo.card-page-fields :as card-page-fields]
+            [freememo.card-page :as card-page :refer [CardPage]]
             [freememo.card-page-save :refer [CardEditSaver]]
             [freememo.walkthrough-screen :refer [WalkthroughRoute]]
             [freememo.knowledge-page :refer [KnowledgePage]]
@@ -283,11 +282,7 @@
               ;; the Not Found Page.
               (let [[card-seg] r/route
                     card-id (nav/route-id card-seg)
-                    view (when card-id
-                           (e/server
-                             (let [rev (+ (e/watch (us/get-atom user-id :card-mutations))
-                                         (e/watch (us/get-atom user-id :tree-mutations)))]
-                               (e/Offload #(card-page-fields/card-view* rev user-id card-id)))))]
+                    view (when card-id (card-page/CardView user-id card-id))]
                 (if (nil? view)
                   (NotFoundPage navigate!)
                   (dom/div

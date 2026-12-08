@@ -590,19 +590,24 @@
    Card Table's unsynced dot. It is not draggable and not a drop target: it
    mounts no DragDropRow!. A click opens the card's Card Page (D28); a group
    row opens the Card Page of its first card (D20). The row of the card on
-   the page is current, and a click on it does nothing.
+   the page is current, and a click on it does nothing. In a Learn Session
+   or a Subset Review `open-card!` is set (session-card/opener): the click
+   shows the Card Page in place of the topic body, and the route does not
+   change (D8).
 
    Context menu (D24): the Card Table row's card target
    (freememo.card-target), with the same facts: History, Copy…, Open source
    topic and Delete. Its Edit card opens the Card Page, this row's own edit."
-  [i row navigate!]
+  [i row navigate! session-open-card!]
   (e/client
     (let [{:keys [depth card fresh? current?]} row
           {:keys [id kind label unsynced?]} card
           [badge-text badge-class] (card-badge kind)
           open-card! (fn [_]
-                       (when (and navigate! (not current?))
-                         (navigate! :viewer (nav/nav-card id))))
+                       (when-not current?
+                         (cond
+                           session-open-card! (session-open-card! id)
+                           navigate! (navigate! :viewer (nav/nav-card id)))))
           target (card-target/card-target (card-target/card-subject card) :viewer open-card!)]
       (dom/tr
         (dom/props {:data-row-key (dom-row-key row)
@@ -633,7 +638,7 @@
 (e/defn HierarchyTree
   "Scrollable topic tree: rows query + virtual window + drag/drop. Extracted
    from HierarchySidePanel to cap macroexpansion depth."
-  [user-id page-topic-id navigate! !nav-target selected-card-id]
+  [user-id page-topic-id navigate! !nav-target selected-card-id open-card!]
   (e/client
     ;; :tree-mutations = tree shape; :meta-refresh = done-status (drives the
     ;; strike-through). Both re-run the rows query. Under Cards in Hierarchy
@@ -730,7 +735,7 @@
                  ;; keyed slot never switches between the two variants.
                  (e/for [row window]
                    (if (:card row)
-                     (HierarchyCardRow (:pos row) row navigate!)
+                     (HierarchyCardRow (:pos row) row navigate! open-card!)
                      (HierarchyRow (:pos row) row navigate! !nav-target
                                    !drag-src drag-src forbidden-range !drop-cmd
                                    !expanded-set !scroll-node))))
@@ -772,8 +777,10 @@
 (e/defn HierarchySidePanel
   "The Viewer's left panel. `selected-card-id` is the card a Card Page shows,
    or nil on a topic page: its row is then the current one
-   (plans/supermemo-like-view-of-cards.md D12)."
-  [user-id page-topic-id root-topic-id navigate! !nav-target selected-card-id]
+   (plans/supermemo-like-view-of-cards.md D12). `open-card!` is nil, or in a
+   Learn Session or a Subset Review the card row click that shows the card in
+   place of the topic body (D8, session-card/opener)."
+  [user-id page-topic-id root-topic-id navigate! !nav-target selected-card-id open-card!]
   (e/client
     ;; Frame isolation — remounts only when root-topic-id changes (i.e. when
     ;; navigating between documents). Page navigation within one document
@@ -871,4 +878,4 @@
                                       :color "var(--color-text-secondary)"}})
                   (dom/text "No page selected."))
                 (HierarchyTree user-id page-topic-id navigate! !nav-target
-                  selected-card-id)))))))))
+                  selected-card-id open-card!)))))))))
