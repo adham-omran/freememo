@@ -106,3 +106,21 @@
     (is (seq classes) "the row uses hierarchy-row classes")
     (doseq [class classes]
       (is (contains? css class) class))))
+
+(deftest the-card-row-styles-only-its-data-values-inline
+  ;; Cards in Hierarchy (plans/supermemo-like-view-of-cards.md D21).
+  (let [row (defn-form (read-source-forms src-path) 'HierarchyCardRow)
+        styles (style-maps row)]
+    (is (some? row) "HierarchyCardRow is an e/defn in the panel source")
+    (is (every? map? styles))
+    (is (= #{:--order :--depth} (reduce into #{} (map keys styles))))
+    (testing "a card row is not draggable and not a drop target"
+      (is (not-any? #{'tree-dnd/DragDropRow!} (tree-seq coll? seq row))))))
+
+(deftest each-card-badge-is-a-type-badge-class-with-a-rule
+  (let [css (css-classes)]
+    (doseq [[kind text] {"basic" "Basic" "cloze" "Cloze" "overlapping" "Overlap"
+                         "occlusion" "Occlusion" "score" "Score"}]
+      (is (= [text (str "type-badge-" kind)] (hsp/card-badge kind)) kind)
+      (is (contains? css (str "type-badge-" kind)) kind))
+    (is (= ["Basic" "type-badge-basic"] (hsp/card-badge "no-such-kind")))))

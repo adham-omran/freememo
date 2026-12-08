@@ -10233,6 +10233,39 @@
       ORDER BY t.parent_id ASC NULLS FIRST, t.page_number ASC NULLS LAST, t.id ASC")
       root-id user-id])))
 
+(def ^:private hierarchy-card-label-src-sql
+  "A card's label source for a Hierarchy Panel card row
+   (freememo.card-row-label), never its whole body. Each `left()` reads a
+   detoasted value (`|| ''`), so a prefix never slices a multi-byte character
+   (.claude/rules/database.md, `left()` over TOASTed text)."
+  "CASE f.kind
+     WHEN 'cloze' THEN left(coalesce(f.cloze, '') || '', 400)
+     WHEN 'overlapping' THEN left(coalesce(nullif(f.overlapping->>'question', ''),
+                                           f.overlapping->'items'->>0, '') || '', 400)
+     WHEN 'occlusion' THEN left(coalesce(f.io_fields->>'header', '') || '', 400)
+     WHEN 'score' THEN ''
+     ELSE left(coalesce(f.question, '') || '', 400)
+   END")
+
+(defn- hierarchy-card-row
+  "One card of a topic row's `cards` JSON as a card row:
+   the flashcards keys card-rows and card-components read, plus :label_src,
+   :occlusion_mask_count and :created (epoch seconds, for the merge of a
+   flattened page's cards)."
+  [m]
+  {:flashcards/id (:id m)
+   :flashcards/topic_id (:topic_id m)
+   :flashcards/kind (:kind m)
+   :flashcards/occlusion_group_id (:occlusion_group_id m)
+   :flashcards/score_group_id (:score_group_id m)
+   :flashcards/score_direction (:score_direction m)
+   :flashcards/anki_note_id (:anki_note_id m)
+   :flashcards/local_current_digest (:local_current_digest m)
+   :flashcards/local_baseline_digest (:local_baseline_digest m)
+   :label_src (:label_src m)
+   :occlusion_mask_count (:occlusion_mask_count m)
+   :created (:created m)})
+
 (defn get-hierarchy-shown-topics
   "The topics the Hierarchy Panel shows for `open-topic-id`, and no others.
 
@@ -10243,6 +10276,15 @@
    extracts in its place). So the cost follows the rows the panel can show,
    not the size of the root (plans/hierarchy-needs-to-be-virtual-scroll-and-only-what.md).
 
+   `cards?` is Cards in Hierarchy (plans/supermemo-like-view-of-cards.md D10,
+   D22). With it, every row also carries :has_cards, and each open topic
+   carries :cards, its own cards oldest first (created time, then id as a
+   tie-break), read in the same statement. A card row holds only what a panel
+   row needs (hierarchy-card-row), never a whole card body. A topic that is
+   not open carries no cards, so the read still follows the rows shown. A
+   page's cards come on the page's row, and build-rows lists them under the
+   Source Document with the page's extracts (D7).
+
    Pre : columns are `topics` column keywords written in code. They reach the
          SQL text, so they never come from a request. expanded-ids is a
          collection of ids. It is one array parameter.
@@ -10251,13 +10293,51 @@
          whose parent_id is nil. Empty when the root fails those filters.
          Each row carries :has_children, true when a child passes the same
          filters, whether or not it was read.
+         With cards?, only cards under a root that the user owns are read.
          The order is get-subtree's: parent_id, page_number, id.
    Invariant: the walk down never leaves the root and never passes a topic
          that fails the filters, so an expanded id under a collapsed parent,
          in another root or of another user adds no row."
-  [user-id open-topic-id expanded-ids columns]
-  (jdbc/execute! ds
-    [(str "WITH RECURSIVE
+  ([user-id open-topic-id expanded-ids columns]
+   (get-hierarchy-shown-topics user-id open-topic-id expanded-ids columns false))
+  ([user-id open-topic-id expanded-ids columns cards?]
+   (let [open-sql "(s.parent_id IS NULL
+                 OR s.id IN (SELECT id FROM path)
+                 OR s.id = ANY(?)
+                 OR (s.kind = 'page'
+                     AND s.parent_id IN (SELECT id FROM root
+                                         WHERE kind IN ('pdf', 'epub', 'web', 'wikipedia'))))"
+         ;; Cards belong to a user through their root topic
+         ;; (get-flashcards-by-ids). The root CTE admits a root with no user,
+         ;; so the card parts check the owner themselves.
+         owned-root-sql "EXISTS (SELECT 1 FROM root r JOIN topics rt ON rt.id = r.id
+                                 WHERE rt.user_id = ?)"
+         card-sql (when cards?
+                    (str ",
+             EXISTS (
+               SELECT 1 FROM flashcards f WHERE f.topic_id = t.id
+             ) AND " owned-root-sql " AS has_cards,
+             CASE WHEN " owned-root-sql " AND " open-sql " THEN (
+               SELECT coalesce(jsonb_agg(jsonb_build_object(
+                        'id', f.id, 'topic_id', f.topic_id, 'kind', f.kind,
+                        'occlusion_group_id', f.occlusion_group_id,
+                        'score_group_id', f.score_group_id,
+                        'score_direction', f.score_direction,
+                        'anki_note_id', f.anki_note_id,
+                        'local_current_digest', f.local_current_digest,
+                        'local_baseline_digest', f.local_baseline_digest,
+                        'label_src', " hierarchy-card-label-src-sql ",
+                        'occlusion_mask_count',
+                          jsonb_array_length(coalesce(og.geometry->'rects', '[]'::jsonb)),
+                        'created', extract(epoch FROM f.created_at))
+                        ORDER BY f.created_at ASC NULLS FIRST, f.id ASC), '[]'::jsonb)
+               FROM flashcards f
+               LEFT JOIN occlusion_groups og ON og.id = f.occlusion_group_id
+               WHERE f.topic_id = t.id
+             ) END AS cards"))
+         rows (jdbc/execute! ds
+                (into
+                  [(str "WITH RECURSIVE
         up(id, parent_id) AS (
           SELECT id, parent_id FROM topics WHERE id = ?
           UNION
@@ -10288,12 +10368,7 @@
           JOIN shown s ON c.parent_id = s.id
           WHERE (c.user_id = ? OR c.user_id IS NULL)
             AND c.staged_delete_id IS NULL
-            AND (s.parent_id IS NULL
-                 OR s.id IN (SELECT id FROM path)
-                 OR s.id = ANY(?)
-                 OR (s.kind = 'page'
-                     AND s.parent_id IN (SELECT id FROM root
-                                         WHERE kind IN ('pdf', 'epub', 'web', 'wikipedia'))))
+            AND " open-sql "
         )
       SELECT " (str/join ", " (map #(str "t." (name %)) columns)) ",
              EXISTS (
@@ -10301,18 +10376,29 @@
                WHERE child.parent_id = t.id
                  AND child.staged_delete_id IS NULL
                  AND (child.user_id = ? OR child.user_id IS NULL)
-             ) AS has_children
+             ) AS has_children" card-sql "
       FROM topics t
       JOIN shown s ON t.id = s.id
       ORDER BY t.parent_id ASC NULLS FIRST, t.page_number ASC NULLS LAST, t.id ASC")
-     ;; In text order: up, root, path (start, step), shown (filter,
-     ;; expanded ids), has_children.
-     open-topic-id
-     user-id
-     open-topic-id user-id
-     user-id
-     user-id (long-array (or expanded-ids []))
-     user-id]))
+                   ;; In text order: up, root, path (start, step), shown
+                   ;; (filter, expanded ids), has_children, then with cards?:
+                   ;; has_cards (owner), cards (owner, expanded ids).
+                   open-topic-id
+                   user-id
+                   open-topic-id user-id
+                   user-id
+                   user-id (long-array (or expanded-ids []))
+                   user-id]
+                  (when cards?
+                    [user-id
+                     user-id (long-array (or expanded-ids []))])))]
+     (if cards?
+       (mapv (fn [row]
+               (let [cards (pgobject->clj (:cards row))]
+                 (cond-> (dissoc row :cards)
+                   (some? cards) (assoc :cards (mapv hierarchy-card-row cards)))))
+         rows)
+       rows))))
 
 ;; ---------------------------------------------------------------------------
 ;; Media registry — per-user blobs (images today)
