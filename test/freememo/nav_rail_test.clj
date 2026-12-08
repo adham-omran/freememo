@@ -6,6 +6,7 @@
   (:require
    [clojure.test :refer [deftest is testing]]
    [freememo.commands :as commands]
+   [freememo.icon-paths :as icon-paths]
    [freememo.nav-rail :as rail]
    [freememo.viewport :as viewport]))
 
@@ -18,6 +19,24 @@
   (set (concat [(:tab rail/import-item)]
                (map :tab (apply concat rail/destinations))
                (map :tab rail/utilities))))
+
+(def rail-rows
+  "Every row the rail draws from its data: Import, each destination and each
+   utility. The same three lists `rail-tabs` reads."
+  (concat [rail/import-item]
+          (apply concat rail/destinations)
+          rail/utilities))
+
+(deftest every-rail-row-draws-its-own-icon
+  (testing "plans/fix-repeated-icon.md D5: no two rows share an icon"
+    (doseq [[icon rows] (group-by :icon rail-rows)
+            :when (< 1 (count rows))]
+      (is false (str icon " is drawn by " (mapv :label rows)
+                     ". Give all but one of them another icon."))))
+  (testing "every row's icon has paths, so none renders as an empty square"
+    (doseq [{:keys [icon label]} rail-rows]
+      (is (seq (get icon-paths/paths icon))
+        (str label " names " icon ", which has no paths in freememo.icon-paths")))))
 
 (deftest every-route-marks-exactly-its-row
   (testing "1.7.1: each routed tab marks a row the rail draws"
