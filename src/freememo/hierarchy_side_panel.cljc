@@ -164,6 +164,32 @@
 
 (def ^:private pdf-like-kinds #{"pdf" "epub" "web" "wikipedia"})
 
+(defn flattens-pages?
+  "True when a scope root of kind `root-kind` flattens its `page` children
+   away (build-rows): the panel shows a PDF's, an EPUB's or a web document's
+   extracts directly under it."
+  [root-kind]
+  (contains? pdf-like-kinds root-kind))
+
+(defn hidden-page?
+  "True when a topic of kind `kind` is a page the panel flattens away under
+   a root of kind `root-kind` (build-rows, row-topic-id)."
+  [root-kind kind]
+  (and (flattens-pages? root-kind) (= "page" kind)))
+
+(defn row-topic-id
+  "The topic whose row a card's row sits under in the panel
+   (plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md D2): the
+   card's own topic, or the Source Document `root-id` when the card's topic
+   is a page child of the root that the panel flattens away (hidden-page?,
+   the rule build-rows flattens with). The Viewer mounts this topic under a
+   card address."
+  [{:keys [topic-id topic-kind topic-parent-id root-id root-kind]}]
+  (if (and (some? root-id) (= topic-parent-id root-id)
+           (hidden-page? root-kind topic-kind))
+    root-id
+    topic-id))
+
 (defn card-row-view
   "What a card row renders, as plain data: no :members, no label source, so
    only this crosses the wire for each windowed card row.
@@ -206,6 +232,25 @@
               (assoc r :current? false)))
       rows)
     rows))
+
+(defn shown-current?
+  "Whether panel row `row` shows as current, from the card the client
+   selected, `selected-card-id` (nil on a topic), with Cards in Hierarchy
+   `cards?`. A card row is current when it stands for the card (its own
+   row, or its group's); a topic row when it is the open topic's
+   (:open-topic?) and no card row is selected.
+
+   The rows' own :current? comes from the server's rows read, which runs
+   again for each selection, so it arrives after the card's read and the
+   Card Page would show first. This reads only the selection, so the row
+   is current at once
+   (plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md D5)."
+  [row selected-card-id cards?]
+  (if-let [card (:card row)]
+    (boolean (and (some? selected-card-id)
+                  (some #{selected-card-id} (:member-ids card))))
+    (boolean (and (:open-topic? row)
+                  (not (and cards? (some? selected-card-id)))))))
 
 (declare build-topic-rows)
 
@@ -256,14 +301,14 @@
     (letfn [(flattened-pages [node depth]
               ;; No `poem` (poem-reader-spec row 2.4.2): this flattens a
               ;; root's `page` children away, and a poem has no children.
-              (when (and (zero? depth) (pdf-like-kinds (:topics/kind node)))
-                (filter #(= "page" (:topics/kind %))
+              (when (zero? depth)
+                (filter #(hidden-page? (:topics/kind node) (:topics/kind %))
                   (get children-map (:topics/id node)))))
             (child-nodes [node depth]
               (let [raw (vec (get children-map (:topics/id node)))]
-                (if (and (zero? depth) (pdf-like-kinds (:topics/kind node)))
+                (if (and (zero? depth) (flattens-pages? (:topics/kind node)))
                   (vec (mapcat (fn [c]
-                                 (if (= "page" (:topics/kind c))
+                                 (if (hidden-page? (:topics/kind node) (:topics/kind c))
                                    (get children-map (:topics/id c))
                                    [c]))
                          raw))
@@ -289,6 +334,9 @@
                           :topic (dissoc node :cards)
                           :has-children has?
                           :current? (= id current-id)
+                          ;; Apart from :current?, which select-card
+                          ;; overrides: shown-current? reads it on the client.
+                          :open-topic? (= id current-id)
                           :expanded-display? (or (= id current-id)
                                                (contains? expanded-set id))}]
                 (if (and expanded? has?)
@@ -476,9 +524,10 @@
    macroexpands in its own stack budget."
   [i row navigate! !nav-target
    !drag-src drag-src forbidden-range !drop-cmd
-   !expanded-set !scroll-node]
+   !expanded-set !scroll-node selected-card-id cards?]
   (e/client
-    (let [{:keys [depth topic has-children current? expanded-display? fresh?]} row
+    (let [{:keys [depth topic has-children expanded-display? fresh?]} row
+          current? (shown-current? row selected-card-id cards?)
           id (:topics/id topic)
           ;; `i` is this row's display order, so the drag's [k, k+n) pair is
           ;; all a row needs: no id set crosses (tree-dnd/drag-range).
@@ -598,9 +647,11 @@
    Context menu (D24): the Card Table row's card target
    (freememo.card-target), with the same facts: History, Copy…, Open source
    topic and Delete. Its Edit card opens the Card Page, this row's own edit."
-  [i row navigate! session-open-card!]
+  [i row navigate! session-open-card! selected-card-id]
   (e/client
-    (let [{:keys [depth card fresh? current?]} row
+    (let [{:keys [depth card fresh?]} row
+          ;; Current at once, from the client's selection (D5).
+          current? (shown-current? row selected-card-id true)
           {:keys [id kind label unsynced?]} card
           [badge-text badge-class] (card-badge kind)
           open-card! (fn [_]
@@ -735,10 +786,10 @@
                  ;; keyed slot never switches between the two variants.
                  (e/for [row window]
                    (if (:card row)
-                     (HierarchyCardRow (:pos row) row navigate! open-card!)
+                     (HierarchyCardRow (:pos row) row navigate! open-card! selected-card-id)
                      (HierarchyRow (:pos row) row navigate! !nav-target
                                    !drag-src drag-src forbidden-range !drop-cmd
-                                   !expanded-set !scroll-node))))
+                                   !expanded-set !scroll-node selected-card-id cards?))))
                (when (zero? row-count)
                  (dom/tr
                   (dom/props {:style {:--order 1 :height "auto"}})

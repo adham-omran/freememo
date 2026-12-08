@@ -225,7 +225,7 @@
                   (TopicPage user-id enc-key topic-id
                     navigate!
                     llm-enabled?
-                    queue-ctx nil)
+                    queue-ctx nil nil)
                   ;; TopicPage stays mounted across items, so the next topic is
                   ;; a new key on this node, not a mount. The bar below stays
                   ;; still. Last form: an effect gates no frame.

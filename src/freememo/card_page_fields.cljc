@@ -30,6 +30,7 @@
    [freememo.card-row-label :as card-label]
    [freememo.card-target :as card-target]
    [freememo.context-menu-surface :as menu-surface]
+   [freememo.hierarchy-side-panel :as hsp]
    [freememo.inline-error :refer [InlineError]]
    [freememo.quill-field :refer [QuillField]]
    #?(:clj [freememo.db :as db])
@@ -106,7 +107,10 @@
          the card's occlusion or score group row (db/get-occlusion-group,
          db/get-score-group), and `directions` the score group's directions,
          when the kind has them.
-   Post: nil for nil. Otherwise :id, :topic-id, :root-id, :kind, :kind-label,
+   Post: nil for nil. Otherwise :id, :topic-id, :under-topic-id (the topic
+         whose Hierarchy Panel row the card's row sits under,
+         hierarchy-side-panel/row-topic-id over the row's :topic_kind,
+         :topic_parent_id and :root_kind), :root-id, :kind, :kind-label,
          :sync-state (card-components/sync-state, the one unsynced predicate)
          and the text of the Basic and Cloze fields, never nil. An
          Overlapping card also has its question, items and settings, and an
@@ -125,6 +129,14 @@
         {:id (:flashcards/id card)
          :member-ids (if (seq member-ids) (vec member-ids) [(:flashcards/id card)])
          :topic-id (:flashcards/topic_id card)
+         ;; The topic the Viewer mounts under a card address (D2 of
+         ;; plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md).
+         :under-topic-id (hsp/row-topic-id
+                           {:topic-id (:flashcards/topic_id card)
+                            :topic-kind (:topic_kind card)
+                            :topic-parent-id (:topic_parent_id card)
+                            :root-id (:flashcards/root_topic_id card)
+                            :root-kind (:root_kind card)})
          :root-id (:flashcards/root_topic_id card)
          :kind kind
          :kind-label (card-label/kind-label kind)
