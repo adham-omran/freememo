@@ -221,6 +221,32 @@
              {:action :batch :entries accepted :excluded excluded
               :duplicates duplicates})))))))
 
+(def running-message
+  "Why a pick of several files opened nothing while a batch runs: one batch
+   runs at a time."
+  "An import of several files is running. Choose these files again when it ends.")
+
+(def ^:private video-pick-message
+  "Videos have their own import, which the Import dialog does not open."
+  "Import videos from the Video card on the Import page.")
+
+(defn plan-pick
+  "What a pick or a drop of files means on the Import dialog's file picker
+   (D12, user story 3).
+
+   Pre : as `plan-drop`.
+   Post: as `plan-drop`, except that one file alone is always
+         `{:action :single :entry e}`, so the dialog's own single-file path
+         takes it exactly as before (D25), and several videos are a
+         `:message` that names the Video card, because the dialog cannot open
+         the video import."
+  [entries ceilings]
+  (let [plan (plan-drop entries ceilings)]
+    (cond
+      (= 1 (count entries)) {:action :single :entry (first entries)}
+      (= :video (:action plan)) {:action :message :message video-pick-message}
+      :else plan)))
+
 ;; ── Batch state ────────────────────────────────────────────────────
 
 (def ^:private in-flight #{:uploading :staged})
