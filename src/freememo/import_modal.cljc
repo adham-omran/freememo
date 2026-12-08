@@ -17,6 +17,7 @@
    [freememo.modal-shell :as modal]
    [freememo.navigation :as nav]
    [freememo.client-errors :as ce]
+   [freememo.import-batch-dialog :as batch-dialog]
    [freememo.import-types :as itypes]
    [freememo.util :as util]
    [freememo.youtube-url :as yt]
@@ -521,7 +522,11 @@
                 navigate-to-viewer!)
           nil)))))
 
-(e/defn FilePicker [!file !file-input on-file accept blurb]
+;; `on-files` is nil for a picker that takes one file (Audio, Code, Poem, the
+;; two Score slots), which reads only the first file as before. A fn makes the
+;; OS dialog take several files and hands it the whole FileList of a pick or a
+;; drop; it owns the one-file case too (the Import dialog's file picker, D12).
+(e/defn FilePicker [!file !file-input on-file on-files accept blurb]
   (e/client
     (let [file (e/watch !file)]
       (dom/p
@@ -540,8 +545,10 @@
         (dom/On "drop" (fn [e] (.preventDefault e)
                          (set! (.-borderColor (.-style (.-currentTarget e))) "var(--color-border)")
                          (set! (.-background (.-style (.-currentTarget e))) "")
-                         (when-some [f (-> e .-dataTransfer .-files (aget 0))]
-                           (on-file f))) nil)
+                         (if on-files
+                           (on-files (-> e .-dataTransfer .-files))
+                           (when-some [f (-> e .-dataTransfer .-files (aget 0))]
+                             (on-file f)))) nil)
         (dom/div
           (dom/props {:style {:font-size "13px" :color "var(--color-text-secondary)"}})
           (if file
@@ -550,10 +557,13 @@
       (dom/input
         (dom/props {:type "file"
                     :accept accept
+                    :multiple (some? on-files)
                     :style {:display "none"}})
         (reset! !file-input dom/node)
-        (dom/On "change" (fn [e] (when-some [f (-> e .-target .-files (aget 0))]
-                                   (on-file f))) nil)))))
+        (dom/On "change" (fn [e] (if on-files
+                                   (on-files (-> e .-target .-files))
+                                   (when-some [f (-> e .-target .-files (aget 0))]
+                                     (on-file f)))) nil)))))
 
 (e/defn PasteEditor [!format !title !paste-url !html-text !md-text on-import]
   (e/client
@@ -1023,11 +1033,11 @@
                        slot-error!))
           staged-style {:font-size "12px" :color "var(--color-success, #16a34a)"
                         :margin "-8px 0 var(--sp-3) 0"}]
-      (FilePicker !pdf-file !pdf-input on-pdf ".pdf" "Sheet music (PDF)")
+      (FilePicker !pdf-file !pdf-input on-pdf nil ".pdf" "Sheet music (PDF)")
       (when score-pdf
         (dom/div (dom/props {:style staged-style})
           (dom/text (str "✓ " (:filename score-pdf) " (" (format-bytes (:size score-pdf)) ")"))))
-      (FilePicker !audio-file !audio-input on-audio
+      (FilePicker !audio-file !audio-input on-audio nil
         ".mp3,.m4a,.mp4,.wav,.webm,.ogg,.oga,.flac,.mpeg,.mpga"
         "Recording (mp3, m4a, wav, webm, ogg, flac)")
       (when score-audio
@@ -1358,6 +1368,14 @@
                               (post-multipart! "/api/upload-file" f {}
                                 handle-resp
                                 handle-fetch-err))))
+          ;; Several files open the Import Batch's list (D12). One file takes
+          ;; `handle-file` as before. A pick that imports nothing says why.
+          pick-files (fn [file-list]
+                       (when-some [msg (batch-dialog/pick-files! file-list ceilings handle-file
+                                         #(reset! !show :batch))]
+                         (reset-error! !error !quota-error?)
+                         (reset! !error msg)
+                         (reset! !stage :error)))
           ;; The Poem card posts multipart, where `handle-file` would send any
           ;; .zip down the chunked archive route. The route has to be multipart
           ;; because only /api/upload-file returns a BODY, and the staged summary
@@ -1450,7 +1468,11 @@
           ;; into the single-file flow would discard the slot pairing.
           on-modal-drop (fn [e]
                           (.preventDefault e)
-                          (when (not= @!source :score)
+                          (cond
+                            (= @!source :score) nil
+                            ;; The file picker takes a batch (D12).
+                            (= @!source :file) (pick-files (-> e .-dataTransfer .-files))
+                            :else
                             (when-some [f (-> e .-dataTransfer .-files (aget 0))]
                               (reset! !source :file)
                               (handle-file f))))
@@ -1525,7 +1547,7 @@
                                     (when (pos? n) (format-mb n)))
                           epub-cap (when-some [n (:epub ceilings)]
                                      (when (pos? n) (format-mb n)))]
-                      (FilePicker !file !file-input handle-file
+                      (FilePicker !file !file-input handle-file pick-files
                                   (itypes/accept-attr ["PDF" "EPUB" "HTML" "Markdown"])
                                   (cond
                                     (and doc-cap epub-cap)
@@ -1539,20 +1561,20 @@
               ;; archive's entry names at finalize (ct/classify-archive), so an
               ;; account export dropped here imports as an account — the label
               ;; restricts what the dialog offers, never what the server resolves.
-              :code (FilePicker !file !file-input handle-file
+              :code (FilePicker !file !file-input handle-file nil
                                 ".zip"
                                 "A code base as a .zip. FreeMemo reads the file tree and imports the source files.")
               ;; .mp4 and .webm are absent deliberately: both route to the video
               ;; import, so offering them here would import the same file two
               ;; different ways depending on which control the user reached.
-              :audio (FilePicker !file !file-input handle-file
+              :audio (FilePicker !file !file-input handle-file nil
                                  (itypes/accept-attr ["Audio"])
                                  "Audio file (mp3, m4a, wav, ogg, flac). Maximum 25 MB.")
               ;; A poem package, not a document: the file dialog offers .zip
               ;; and the hint names the four files, because a .zip that is not a
               ;; package routes to Code or SuperMemo on the server and imports as
               ;; something the user did not choose.
-              :poem (FilePicker !file !file-input handle-poem-file
+              :poem (FilePicker !file !file-input handle-poem-file nil
                                 ".zip"
                                 (str "A poem package as a .zip, holding manifest.json, "
                                   "verses.json, notes.json and sources.json at its root. "

@@ -516,3 +516,34 @@
       (is (re-find #"a.pdf" (:error (batch/activity-reading failed))))
       (is (= "cancelled" (:outcome (batch/activity-reading cancelled))))
       (is (nil? (:error (batch/activity-reading cancelled)))))))
+
+;; ── The Import dialog's file picker (ticket 06) ────────────────────
+
+(deftest the-dialog-picker-takes-several-pdfs-as-one-batch
+  (let [plan (batch/plan-pick [(f "c.pdf") (f "a.pdf") (f "b.pdf")] nil)]
+    (is (= :batch (:action plan)))
+    (is (= ["a.pdf" "b.pdf" "c.pdf"] (names (:entries plan))))))
+
+(deftest one-file-in-the-dialog-picker-keeps-todays-path
+  (testing "any one file goes to the dialog's own single-file handler, unread"
+    (doseq [nm ["notes.pdf" "b.docx" "clip.mp4" "code.zip"]]
+      (let [e (f nm)]
+        (is (= {:action :single :entry e} (batch/plan-pick [e] nil)))))))
+
+(deftest nothing-picked-in-the-dialog-does-nothing
+  (is (= {:action :none} (batch/plan-pick [] nil))))
+
+(deftest two-picks-of-one-file-take-the-single-path
+  (let [e (f "notes.pdf")]
+    (is (= {:action :single :entry e} (batch/plan-pick [e e] nil)))))
+
+(deftest several-videos-in-the-dialog-picker-name-the-video-card
+  (let [plan (batch/plan-pick [(f "a.mp4") (f "b.mp4")] nil)]
+    (is (= :message (:action plan)))
+    (is (re-find #"Video card" (:message plan)))))
+
+(deftest the-dialog-picker-keeps-the-planners-refusals
+  (is (= :message (:action (batch/plan-pick [(f "a.zip") (f "b.pdf")] nil))))
+  (let [plan (batch/plan-pick (mapv #(f (str "f" % ".pdf")) (range 51)) nil)]
+    (is (= :message (:action plan)))
+    (is (re-find #"50" (:message plan)))))

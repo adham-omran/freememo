@@ -212,6 +212,25 @@
     false
     (do (reset! !batch (batch/new-batch (:entries plan) plan)) true)))
 
+(defn pick-files!
+  "The Import dialog's file picker took the browser FileList `file-list`
+   (or nil), through its OS dialog or a drop (D12). One file goes to
+   `on-single`, the dialog's single-file path, as before. Several open a
+   draft, and `open-batch!` shows it.
+   Post: nil when it did one of those or nothing, else the message that says
+         why nothing imports (`batch/plan-pick`)."
+  [file-list ceilings on-single open-batch!]
+  (let [files #?(:cljs (vec (array-seq (or file-list #js [])))
+                 :clj (vec file-list))
+        plan (batch/plan-pick (mapv sel/file->entry files) ceilings)]
+    (case (:action plan)
+      :single (do (on-single (:file (:entry plan))) nil)
+      :batch (if (open-draft! plan)
+               (do (open-batch!) nil)
+               batch/running-message)
+      :message (:message plan)
+      nil)))
+
 (defn draft?
   "Whether `!batch` holds a draft, which takes more files."
   []
