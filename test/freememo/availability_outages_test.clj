@@ -201,6 +201,35 @@
     (is (contains? db/outage-causes (name cause)) start)
     (is (zero? (mod (.getEpochSecond (Instant/parse start)) 60)) start)))
 
+;; Minute 1000 to 1060 is 61 minutes down. The recorded length is 60.
+(deftest a-recorded-length-replaces-the-measured-one
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (do
+      (clean!)
+      (db/store-availability-month! {:year 2026 :month 10 :minutes-up 44194 :minutes 44640 :target 99.0})
+      (let [start (str (Instant/ofEpochSecond (+ oct-start (* 60 1000))))
+            lengths #(mapv :minutes (db/availability-outages))]
+        (testing "a row stored before the length was recorded gets it from the sweep"
+          (with-redefs [http/get (range-body [[1000 1060]])]
+            (availability/store-outages! (at now-s)))
+          (is (= [61] (lengths)))
+          (with-redefs [availability/recorded-lengths {start 60}]
+            (is (= 1 (availability/fill-recorded-lengths!)))
+            (is (= 0 (availability/fill-recorded-lengths!)))))
+        (is (= [60] (lengths)))
+        (testing "a new sweep does not lengthen it again"
+          (with-redefs [availability/recorded-lengths {start 60}
+                        http/get (range-body [[1000 1060]])]
+            (availability/store-outages! (at now-s)))
+          (is (= [60] (lengths)))))
+      (clean!))))
+
+(deftest every-recorded-length-is-an-outage-at-a-minute-start
+  (doseq [[start minutes] availability/recorded-lengths]
+    (is (<= 15 minutes) start)
+    (is (zero? (mod (.getEpochSecond (Instant/parse start)) 60)) start)))
+
 ;; ── Seam 3: the rendered page ──────────────────────────────────────
 
 (defn- section [d label]
