@@ -10775,3 +10775,32 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
     color: var(--color-text-secondary);
     font-size: 14px;
 }
+/* An Occlusion group's image and masks, read only, and a Score card's media
+   (freememo.card-page-groups). */
+.card-page__media:empty { display: none; }
+.card-page__media-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+}
+.card-page__occlusion-image { max-width: 100%; }
+.card-page__score-clip {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+    font-size: 13px;
+    color: var(--color-text-secondary);
+}
+.card-page__score-crops {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+}
+.card-page__score-crop {
+    max-width: 100%;
+    max-height: 240px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+}

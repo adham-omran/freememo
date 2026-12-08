@@ -13,8 +13,10 @@
    saves itself through freememo.card-page-save (ticket 05), and a field the
    rules refuse shows its message beside it. An Overlapping card shows its
    question here, then freememo.card-page-overlapping's list of items and its
-   settings (ticket 06). The other kinds show a line that says their fields
-   come later (ticket 07).
+   settings (ticket 06). An Occlusion group shows its read-only image and
+   masks with Edit masks, then its six text fields, which save through the
+   group's own writer; a Score card shows its media and directions with Edit
+   score card, and no field (freememo.card-page-groups, ticket 07).
 
    Undo (D32): Cmd-Z is Quill's own undo inside the field. The page writes no
    app-level undo entry. History is the way back to an older version."
@@ -22,6 +24,7 @@
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
    [freememo.card-components :as cc]
+   [freememo.card-page-groups :refer [OcclusionImage ScoreMedia]]
    [freememo.card-page-overlapping :refer [OverlappingList]]
    [freememo.card-page-save :as save]
    [freememo.card-row-label :as card-label]
@@ -31,17 +34,19 @@
    #?(:clj [freememo.db :as db])
    #?(:clj [freememo.settings :as settings])))
 
-(def text-field-kinds
-  "The card kinds whose fields the Card Page shows."
-  #{"basic" "cloze" "overlapping"})
+(def page-kinds
+  "The card kinds the Card Page shows (D11). Each one but Score has text
+   fields; a Score card shows its media."
+  #{"basic" "cloze" "overlapping" "occlusion" "score"})
 
 (defn field-specs
   "The text fields of a card kind on its Card Page, in order (D11), as
    [{:field :label :placeholder :cloze?}], the same labels and placeholders as
    the Edit Card modal. :field names the view key the field shows. An
    Overlapping card's question is its one text field here; its list and
-   settings are card-page-overlapping/OverlappingList. nil for a kind whose
-   fields come in a later ticket."
+   settings are card-page-overlapping/OverlappingList. An Occlusion group
+   has the six text fields of the occlusion modal. nil for a Score card,
+   which has no text field, and for an unknown kind."
   [kind]
   (case kind
     "basic" [{:field :question :label "Question" :placeholder "Question..." :cloze? false}
@@ -52,6 +57,14 @@
               :cloze? false}]
     "overlapping" [{:field :ol-question :label "Question"
                     :placeholder "e.g. What are the steps of X?" :cloze? false}]
+    ;; The occlusion modal's six fields, labels and placeholders
+    ;; (occlusion-modal/OcclusionFieldsTab), in occlusion/io-field-keys order.
+    "occlusion" [{:field :header :label "Header" :placeholder "Shown above the image..." :cloze? false}
+                 {:field :footer :label "Footer" :placeholder "Shown below the image..." :cloze? false}
+                 {:field :remarks :label "Remarks" :placeholder "Back-side remarks..." :cloze? false}
+                 {:field :sources :label "Sources" :placeholder "Back-side sources..." :cloze? false}
+                 {:field :extra1 :label "Extra 1" :placeholder "Back-side extra..." :cloze? false}
+                 {:field :extra2 :label "Extra 2" :placeholder "Back-side extra..." :cloze? false}]
     nil))
 
 (defn sync-text
@@ -63,28 +76,60 @@
     :modified "Modified since last sync"
     "Synced to Anki"))
 
+(defn- occlusion-part
+  "What an Occlusion group's page shows besides its text: the image, the
+   mode and the stored masks (`group` is db/get-occlusion-group's row)."
+  [card group]
+  {:group-id (:flashcards/occlusion_group_id card)
+   :image-media-id (or (:occlusion_groups/image_media_id group)
+                       (:occlusion_image_media_id card))
+   :mode (or (:occlusion_groups/mode group) (:occlusion_mode card))
+   :geometry (:occlusion_groups/geometry group)})
+
+(defn- score-part
+  "What a Score card's page shows: its clip, its segment, the crops of its
+   notation rectangles in page order and its group's directions."
+  [card group directions]
+  {:group-id (:flashcards/score_group_id card)
+   :clip-media-id (:score_groups/clip_media_id group)
+   :start-ms (or (:score_groups/start_ms group) (:score_start_ms card))
+   :end-ms (or (:score_groups/end_ms group) (:score_end_ms card))
+   :crop-media-ids (into [] (comp (mapcat :rects) (keep :media-id))
+                     (sort-by :page (:pages (:score_groups/geometry group))))
+   :directions (vec (or (seq directions)
+                        (some-> (:flashcards/score_direction card) vector)))})
+
 (defn card-view
   "What the Card Page shows of a card, as plain data.
-   Pre : `card` is a flashcard row (db/get-card-for-user), or nil.
+   Pre : `card` is a flashcard row (db/get-card-for-user), or nil. `group` is
+         the card's occlusion or score group row (db/get-occlusion-group,
+         db/get-score-group), and `directions` the score group's directions,
+         when the kind has them.
    Post: nil for nil. Otherwise :id, :topic-id, :root-id, :kind, :kind-label,
          :sync-state (card-components/sync-state, the one unsynced predicate)
          and the text of the Basic and Cloze fields, never nil. An
-         Overlapping card also has its question, items and settings
-         (card-page-save/card-stored-fields). No other column crosses the
-         wire."
-  [card]
-  (when card
-    (cond->
-     {:id (:flashcards/id card)
-     :topic-id (:flashcards/topic_id card)
-     :root-id (:flashcards/root_topic_id card)
-     :kind (:flashcards/kind card)
-     :kind-label (card-label/kind-label (:flashcards/kind card))
-     :sync-state (cc/sync-state card)
-     :question (:question (save/stored-fields card))
-     :answer (:answer (save/stored-fields card))
-     :cloze (:cloze (save/stored-fields card))}
-      (= "overlapping" (:flashcards/kind card)) (merge (save/card-stored-fields card)))))
+         Overlapping card also has its question, items and settings, and an
+         Occlusion group its six text fields (card-page-save/card-stored-fields)
+         and :occlusion (image, mode, masks). A Score card has :score (clip,
+         segment, crops, directions). No other column crosses the wire."
+  ([card] (card-view card nil nil))
+  ([card group] (card-view card group nil))
+  ([card group directions]
+   (when card
+     (let [kind (:flashcards/kind card)]
+       (cond->
+        {:id (:flashcards/id card)
+         :topic-id (:flashcards/topic_id card)
+         :root-id (:flashcards/root_topic_id card)
+         :kind kind
+         :kind-label (card-label/kind-label kind)
+         :sync-state (cc/sync-state card)
+         :question (:question (save/stored-fields card))
+         :answer (:answer (save/stored-fields card))
+         :cloze (:cloze (save/stored-fields card))}
+         (#{"overlapping" "occlusion"} kind) (merge (save/card-stored-fields card))
+         (= "occlusion" kind) (assoc :occlusion (occlusion-part card group))
+         (= "score" kind) (assoc :score (score-part card group directions)))))))
 
 (defn card-view*
   "Server read behind the Card Page route. `_rev` is the watched card and
@@ -93,7 +138,15 @@
          another account's card and a card whose document is staged for
          delete (db/get-card-for-user)."
   [_rev user-id card-id]
-  #?(:clj (when (int? card-id) (card-view (db/get-card-for-user user-id card-id)))
+  #?(:clj (when (int? card-id)
+            (when-let [card (db/get-card-for-user user-id card-id)]
+              (case (:flashcards/kind card)
+                "occlusion" (card-view card (some-> (:flashcards/occlusion_group_id card)
+                                              db/get-occlusion-group))
+                "score" (let [gid (:flashcards/score_group_id card)]
+                          (card-view card (some-> gid db/get-score-group)
+                            (when gid (mapv :flashcards/score_direction (db/get-score-cards gid)))))
+                (card-view card))))
      :cljs nil))
 
 (defn card-font-size*
@@ -138,14 +191,26 @@
    Context menu: each field is a QuillField, which builds its own field target.
    The page lends the card's topic to it, as the Edit Card modal does, so a
    field's image rows can pin to that topic (docs/feature-obligations.md, A new
-   surface owes the context menu a decision)."
-  [user-id view]
+   surface owes the context menu a decision). The group views of
+   freememo.card-page-groups state their own decision.
+
+   `navigate!` is the Viewer's: a Score card's Edit score card opens its
+   score document with it."
+  [user-id view navigate!]
   (e/client
     (let [font-size (e/server (card-font-size* user-id))]
       (dom/div
         (dom/props {:class "card-page__fields"})
         (menu-surface/provide-facts! dom/node
           {:topic-id (:topic-id view) :root-topic-id (:root-id view)})
+        ;; The read-only part of a group: an Occlusion image, a Score card's
+        ;; media (ticket 07). An element of its own, mounted always.
+        (dom/div
+          (dom/props {:class "card-page__media"})
+          (case (:kind view)
+            "occlusion" (OcclusionImage view)
+            "score" (ScoreMedia view navigate!)
+            nil))
         ;; An element of its own, mounted always (docs/electric-patterns.md).
         (dom/div
           (dom/props {:class "card-page__field-list"})
@@ -159,8 +224,8 @@
                 (CardTextField opened kind spec (get view (:field spec)) font-size))
               (when (= kind "overlapping")
                 (OverlappingList opened view font-size)))))
-        (when-not (seq (field-specs (:kind view)))
+        (when-not (contains? page-kinds (:kind view))
           (dom/p
             (dom/props {:class "card-page__later"})
             (dom/text "This page does not show the fields of " (:kind-label view)
-              " cards yet. Edit this card from Library Cards.")))))))
+              " cards. Edit this card from Library Cards.")))))))
