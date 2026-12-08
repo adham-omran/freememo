@@ -150,7 +150,7 @@
    Downstream). A caller's `(when card-id (CardAnswer …))` would mount a new
    `e/as-vec` on each switch from a topic to a card, empty until the server
    answered, and that unmounted the whole topic page
-   (plans/i-don-t-like-how-much-mounting-and-unmounting-happ/issues/04-driven-browser-run-of-a-seamless-switch-between-a-topic-and-a-card.md).
+   (ticket 04 of plans/i-don-t-like-how-much-mounting-and-unmounting-happ/issues/).
    The card and tree channels read it again, so a card deleted elsewhere
    reads a nil view."
   [user-id card-id]

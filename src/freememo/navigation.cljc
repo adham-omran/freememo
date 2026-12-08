@@ -118,6 +118,14 @@
               :card-id (route-id a)}
       nil)))
 
+(defn answer-for?
+  "True when `answer`, the latest card read ({:card-id :view}, or nil while
+   it is pending), is the read of card `card-id`. Until then the Viewer and a
+   session's card layer keep what they showed (D5 of
+   plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md)."
+  [card-id answer]
+  (and (some? answer) (= card-id (:card-id answer))))
+
 (defn viewer-shown
   "What the Viewer's one topic page shows, after `shown` (this step's last
    result, or nil) at `address` (viewer-address), with `answer` the latest
@@ -140,7 +148,7 @@
     (nil? (:card-id address))
     {:not-found? true}
 
-    (and (some? answer) (= (:card-id address) (:card-id answer)))
+    (answer-for? (:card-id address) answer)
     (if-some [view (:view answer)]
       (let [topic-id (:under-topic-id view)]
         {:topic-id topic-id

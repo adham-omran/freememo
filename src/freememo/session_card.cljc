@@ -61,7 +61,7 @@
   [prev card-id answer]
   (cond
     (nil? card-id) nil
-    (and (some? answer) (= card-id (:card-id answer)))
+    (nav/answer-for? card-id answer)
     {:card-id card-id :view (:view answer)}
     :else prev))
 
