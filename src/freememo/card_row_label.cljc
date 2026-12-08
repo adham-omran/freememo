@@ -44,12 +44,17 @@
 (defn- direction [d]
   (if (= d "audio-front") "audio to sheet" "sheet to audio"))
 
-(defn- capitalize-first [s]
-  (if (str/blank? s) s (str (str/upper-case (subs s 0 1)) (subs s 1))))
+(defn score-directions-text
+  "A Score card's directions in words: \"Audio to sheet\", or \"Audio to
+   sheet and sheet to audio\" for a pair. The row label and the Card Page
+   (freememo.card-page-groups) both say them this way."
+  [directions]
+  (let [s (str/join " and " (map direction (distinct directions)))]
+    (if (str/blank? s) s (str (str/upper-case (subs s 0 1)) (subs s 1)))))
 
 (defn- score-label [row]
-  (let [dirs (distinct (map :flashcards/score_direction (or (seq (:members row)) [row])))]
-    (capitalize-first (str/join " and " (map direction dirs)))))
+  (score-directions-text
+    (map :flashcards/score_direction (or (seq (:members row)) [row]))))
 
 (defn- occlusion-label [row]
   (let [header (plain-text (:label_src row))
