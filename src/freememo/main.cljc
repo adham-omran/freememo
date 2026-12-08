@@ -255,7 +255,9 @@
   [user-id enc-key navigate! llm-enabled? address]
   (e/client
     (let [card-id (:card-id address)
-          answer (when card-id (card-page/CardAnswer user-id card-id))
+          ;; Mounted once for both addresses: its gate is inside it, so a
+          ;; switch from a topic to a card never empties the page.
+          answer (card-page/CardAnswer user-id card-id)
           !shown (atom nil)
           shown (nav/viewer-shown (e/watch !shown) address answer)
           topic-id (:topic-id shown)
