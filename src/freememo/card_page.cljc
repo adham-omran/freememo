@@ -36,7 +36,6 @@
    [freememo.command-bus :as bus]
    [freememo.doc-context :as dctx]
    [freememo.hierarchy-side-panel :refer [HierarchySidePanel card-badge]]
-   [freememo.navigation :as nav]
    [freememo.optimistic :as opt]
    [freememo.session-card :as session-card]
    [freememo.target-modals :as target-modals]
@@ -63,30 +62,36 @@
   nil)
 
 (defn leave-to
-  "What Open topic and Delete do after them: in a session (`back!` set),
-   show the session topic's body (D8); on the route, open the card's topic
-   with `navigate!`. nil when neither can act."
-  [back! navigate! topic-id]
-  (or back!
-      (when navigate! #(navigate! :viewer (nav/nav-topic topic-id nil)))))
+  "What Open topic and Delete do after them, by the leave rule `leave`
+   (session-card/layer, session-card/leave-step): in a session
+   (:show-body) `back!` shows the session topic's body and the route stays
+   (D8); in the Viewer (:open-topic) `navigate!` opens the card's topic
+   (D10). nil when neither can act."
+  [leave back! navigate! topic-id]
+  (let [[step & args] (session-card/leave-step leave topic-id)]
+    (case step
+      :show-body back!
+      :navigate (when navigate! #(apply navigate! args))
+      nil)))
 
 (defn leave-label
-  "The words of the bar's last button: Back to topic in a session, where it
-   shows the session topic's body again, Open topic on the route."
-  [back!]
-  (if back! "Back to topic" "Open topic"))
+  "The words of the bar's last button: Back to topic in a session
+   (:show-body), where it shows the session topic's body again, Open topic
+   in the Viewer (:open-topic)."
+  [leave]
+  (if (= :show-body leave) "Back to topic" "Open topic"))
 
 (e/defn CardPageBar
   "The bar above the fields: the kind badge, the sync state, History, Copy,
    Delete and Open topic. Open topic opens the card's topic. The browser's
    Back returns there too, because the click on the card row pushed this
-   page. In a Learn Session or a Subset Review (`back!` set) the last
-   button is Back to topic, which shows the session topic's body again, and
-   the route does not change (D8)."
-  [view navigate! back!]
+   page. In a Learn Session or a Subset Review (`leave` :show-body) the
+   last button is Back to topic, which shows the session topic's body again,
+   and the route does not change (D8)."
+  [view navigate! leave]
   (e/client
     (let [[_ badge-class] (card-badge (:kind view))
-          leave! (leave-to back! navigate! (:topic-id view))
+          leave! (leave-to leave session-card/back! navigate! (:topic-id view))
           sync-state (:sync-state view)
           subject (fields/bar-subject view)
           history-scope (:history-scope subject)]
@@ -114,19 +119,19 @@
           (dom/On "click" (fn [_] (delete-card! subject leave!)) nil))
         (dom/button
           (dom/props {:class "btn btn-secondary btn-sm card-page__open-topic" :type "button"})
-          (dom/text (leave-label back!))
+          (dom/text (leave-label leave))
           (dom/On "click" (fn [_] (when leave! (leave!))) nil))))))
 
 (e/defn CardPageBody
   "The Card Page itself: the bar and the card's fields. The route
-   (CardPage) and a session's Topic View (SessionCardPage) mount this one
-   component. `back!` is nil on the route; in a session it shows the topic
-   body again (D8)."
-  [user-id view navigate! back!]
+   (CardPage) and the card layer (SessionCardPage) mount this one
+   component. `leave` is the leave rule of session-card/layer: :open-topic
+   on the route, :show-body in a session (D8)."
+  [user-id view navigate! leave]
   (e/client
     (dom/div
       (dom/props {:class "card-page"})
-      (CardPageBar view navigate! back!)
+      (CardPageBar view navigate! leave)
       (CardFields user-id view navigate!))))
 
 (e/defn CardView
@@ -141,24 +146,31 @@
       (e/Offload #(fields/card-view* rev user-id card-id)))))
 
 (e/defn SessionCardPage
-  "The Card Page of `card-id` in place of the topic body, inside a Learn
-   Session's or a Subset Review's Topic View (D8). The route does not
-   change, the session does not end, and the session owns the title. Back to
-   topic shows the body again (session-card/back!). A card that reads nil (it
-   was deleted) says so, with Back to topic."
-  [user-id card-id navigate!]
+  "The one card layer: the Card Page of the shown card `card-id` over the
+   hidden topic body, last in the document view's content column. Its input
+   comes from one place, session-card/layer: in a Learn Session or a Subset
+   Review the session's card state, with `leave` :show-body (D8: the route
+   does not change, the session does not end, and the session owns the
+   title); in the Viewer the route's card, with `leave` :open-topic (D10,
+   plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md).
+
+   The field list inside mounts once per card (CardFields), and its unmount
+   writes the Pending Edit and ends the visit (ADR-0011), so nothing here
+   keys it on anything but the card. A card that reads nil (it was deleted)
+   says so in a session, with Back to topic."
+  [user-id card-id leave navigate!]
   (e/client
     (let [view (CardView user-id card-id)]
       (dom/div
         (dom/props {:class "session-card-page"})
         (if (some? view)
-          (CardPageBody user-id view navigate! session-card/back!)
+          (CardPageBody user-id view navigate! leave)
           (dom/div
             (dom/props {:class "card-page card-page--gone"})
             (dom/p (dom/text "This card is not available."))
             (dom/button
               (dom/props {:class "btn btn-secondary btn-sm card-page__open-topic" :type "button"})
-              (dom/text (leave-label session-card/back!))
+              (dom/text (leave-label :show-body))
               (dom/On "click" (fn [_] (session-card/back!)) nil))))))))
 
 (e/defn CardPage
@@ -182,4 +194,4 @@
         (dom/div
           (dom/props {:class "document-columns card-page-columns"})
           (HierarchySidePanel user-id (:topic-id view) (:root-id view) navigate! nil (:id view) nil)
-          (CardPageBody user-id view navigate! nil))))))
+          (CardPageBody user-id view navigate! :open-topic))))))

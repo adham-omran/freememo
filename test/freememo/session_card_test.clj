@@ -6,6 +6,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [freememo.card-page :as card-page]
             [freememo.card-page-save :as save]
+            [freememo.navigation :as nav]
             [freememo.session-card :as session-card]))
 
 (def ^:private basic-view
@@ -51,14 +52,47 @@
     (let [once (save/leave-card {7 (typed)} 7 "c")]
       (is (= once (save/leave-card once 7 "c"))))))
 
+(deftest a-session-shows-its-card-only-over-the-topic-it-was-opened-on
+  (let [state (session-card/open nil 10 7)]
+    (is (= {:card-id 7 :leave :show-body}
+           (session-card/layer true state 10 nil)))
+    (testing "the next topic's body shows, whatever the state still says"
+      (is (= {:card-id nil :leave :show-body}
+             (session-card/layer true state 11 nil))))
+    (testing "a session ignores the route's card"
+      (is (= {:card-id nil :leave :show-body}
+             (session-card/layer true nil 10 99))))))
+
+(deftest the-viewer-shows-the-route-card
+  (testing "with no card on the route the body shows"
+    (is (= {:card-id nil :leave :open-topic}
+           (session-card/layer false nil 10 nil))))
+  (testing "a card on the route shows, and the session state is ignored"
+    (is (= {:card-id 7 :leave :open-topic}
+           (session-card/layer false (session-card/open nil 10 8) 10 7)))))
+
+(deftest a-session-leave-shows-the-body-and-keeps-the-route
+  (is (= [:show-body] (session-card/leave-step :show-body 3))))
+
+(deftest the-viewer-leave-opens-the-cards-own-topic
+  (is (= [:navigate :viewer (nav/nav-topic 3 nil)]
+         (session-card/leave-step :open-topic 3)))
+  (testing "with no topic to open there is nothing to do"
+    (is (nil? (session-card/leave-step :open-topic nil)))))
+
 (deftest the-bar-goes-back-to-the-topic-in-a-session-and-opens-the-topic-on-the-route
-  (let [back! (fn [] :back)
+  (let [shown (atom :card)
+        back! (fn [] (reset! shown :body) nil)
         opened (atom nil)
         navigate! (fn [& args] (reset! opened args))]
     (testing "in a session the last button is Back to topic, and it shows the body"
-      (is (= "Back to topic" (card-page/leave-label back!)))
-      (is (identical? back! (card-page/leave-to back! navigate! 3))))
+      (is (= "Back to topic" (card-page/leave-label :show-body)))
+      ((card-page/leave-to :show-body back! navigate! 3))
+      (is (= :body @shown))
+      (is (nil? @opened) "the route does not change"))
     (testing "on the route it is Open topic, and it opens the card's topic"
-      (is (= "Open topic" (card-page/leave-label nil)))
-      ((card-page/leave-to nil navigate! 3))
-      (is (= :viewer (first @opened))))))
+      (is (= "Open topic" (card-page/leave-label :open-topic)))
+      ((card-page/leave-to :open-topic back! navigate! 3))
+      (is (= [:viewer (nav/nav-topic 3 nil)] @opened)))
+    (testing "nil when it cannot act"
+      (is (nil? (card-page/leave-to :open-topic back! nil 3))))))

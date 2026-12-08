@@ -23,6 +23,7 @@
    channel (see the comment on `learn-session` in freememo.main)."
   (:require
    [freememo.card-page-save :as save]
+   [freememo.navigation :as nav]
    [freememo.rich-text-editor :as editor]))
 
 ;; ---------------------------------------------------------------------------
@@ -45,6 +46,31 @@
   [state topic-id]
   (when (and (some? topic-id) (= topic-id (:topic-id state)))
     (:card-id state)))
+
+(defn layer
+  "The one card layer's input (plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md,
+   Shown card): {:card-id :leave}. The content column, the Hierarchy Panel's
+   current card and the card layer all read it.
+
+   In a session (`in-session?`) the card is the one the session's `state`
+   shows over topic `topic-id`, and :leave is :show-body. In the Viewer the
+   card is the route's `route-card-id`, and :leave is :open-topic (D10)."
+  [in-session? state topic-id route-card-id]
+  (if in-session?
+    {:card-id (shown state topic-id) :leave :show-body}
+    {:card-id route-card-id :leave :open-topic}))
+
+(defn leave-step
+  "What Back to topic, Open topic and Delete do after them, as data:
+   [:show-body] in a session, where the route stays (D8), or
+   [:navigate :viewer nav] to open the card's topic `topic-id` in the Viewer
+   (D10). nil when the Viewer has no topic to open."
+  [leave topic-id]
+  (case leave
+    :show-body [:show-body]
+    :open-topic (when (some? topic-id)
+                  [:navigate :viewer (nav/nav-topic topic-id nil)])
+    nil))
 
 (defn body
   "What the session's Topic View shows over topic `topic-id`: [:card id] or
