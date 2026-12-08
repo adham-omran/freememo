@@ -33,6 +33,7 @@
    [freememo.document-options-targets :as doc-options-targets]
    [freememo.navigation :as nav]
    [freememo.card-page :refer [SessionCardPage]]
+   [freememo.selected-passage :as selected-passage]
    [freememo.session-card :as session-card]
    [freememo.util :as util]))
 
@@ -297,9 +298,14 @@
                 (= kind "gdoc-snapshot") (GdocSnapshotPane)
                 :else (EditorPane)))))
         ;; The one card layer, over the hidden body (D8). Last form: it gates
-        ;; nothing before it.
+        ;; nothing before it. Showing it releases the body's selection, and
+        ;; no surface of the hidden body gives the Selected Passage until it
+        ;; goes (D3 of plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md).
+        ;; The release is the branch's last form, after the unmount hook.
         (when shown-card-id
-          (SessionCardPage user-id shown-card-id shown-view leave navigate!))))))
+          (SessionCardPage user-id shown-card-id shown-view leave navigate!)
+          (e/on-unmount selected-passage/show-body!)
+          (selected-passage/hide-body!))))))
 
 (e/defn DocumentColumns
   "Resizable top region of a document view: left panel, content, and optional
