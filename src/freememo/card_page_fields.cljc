@@ -28,6 +28,7 @@
    [freememo.card-page-overlapping :refer [OverlappingList]]
    [freememo.card-page-save :as save]
    [freememo.card-row-label :as card-label]
+   [freememo.card-target :as card-target]
    [freememo.context-menu-surface :as menu-surface]
    [freememo.inline-error :refer [InlineError]]
    [freememo.quill-field :refer [QuillField]]
@@ -111,14 +112,18 @@
          Overlapping card also has its question, items and settings, and an
          Occlusion group its six text fields (card-page-save/card-stored-fields)
          and :occlusion (image, mode, masks). A Score card has :score (clip,
-         segment, crops, directions). No other column crosses the wire."
-  ([card] (card-view card nil nil))
-  ([card group] (card-view card group nil))
-  ([card group directions]
+         segment, crops, directions). :member-ids is every card the page's
+         row stands for, the delete unit (card-rows): `member-ids` for a
+         group, else the card alone. No other column crosses the wire."
+  ([card] (card-view card nil nil nil))
+  ([card group] (card-view card group nil nil))
+  ([card group directions] (card-view card group directions nil))
+  ([card group directions member-ids]
    (when card
      (let [kind (:flashcards/kind card)]
        (cond->
         {:id (:flashcards/id card)
+         :member-ids (if (seq member-ids) (vec member-ids) [(:flashcards/id card)])
          :topic-id (:flashcards/topic_id card)
          :root-id (:flashcards/root_topic_id card)
          :kind kind
@@ -141,13 +146,37 @@
   #?(:clj (when (int? card-id)
             (when-let [card (db/get-card-for-user user-id card-id)]
               (case (:flashcards/kind card)
-                "occlusion" (card-view card (some-> (:flashcards/occlusion_group_id card)
-                                              db/get-occlusion-group))
-                "score" (let [gid (:flashcards/score_group_id card)]
+                "occlusion" (let [gid (:flashcards/occlusion_group_id card)]
+                              (card-view card (some-> gid db/get-occlusion-group) nil
+                                (some-> gid db/get-occlusion-group-card-ids)))
+                "score" (let [gid (:flashcards/score_group_id card)
+                              members (when gid (db/get-score-cards gid))]
                           (card-view card (some-> gid db/get-score-group)
-                            (when gid (mapv :flashcards/score_direction (db/get-score-cards gid)))))
+                            (mapv :flashcards/score_direction members)
+                            (sort (map :flashcards/id members))))
                 (card-view card))))
      :cljs nil))
+
+(defn bar-subject
+  "The subject of the Card Page bar's History, Copy and Delete: the card
+   row's subject (card-target/card-subject), so the bar acts on what the
+   Hierarchy Panel's row and the Card Table's row act on. `view` is a
+   card-view."
+  [view]
+  (card-target/card-subject
+    (assoc view :group-id (get-in view [:occlusion :group-id]))))
+
+(defn shown-view
+  "`view` with each field the page edits read as its field shows it now
+   (card-page-save/field-value): a Pending Edit, else the save in flight,
+   else the stored text. Copy copies this, so a word typed a moment ago is
+   copied too. `entry` is the card's entry in card-page-save/!cards, or nil."
+  [view entry]
+  (if entry
+    (merge view
+      (into {} (map (fn [f] [f (save/field-value entry f)]))
+        (save/fields-of (:kind view))))
+    view))
 
 (defn card-font-size*
   "The reader's card font size in px, as the Edit Card modal reads it."

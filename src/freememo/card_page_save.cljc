@@ -341,6 +341,14 @@
         (update-in [:loads :ol-items] (fnil inc 0))
         (note-edit (assoc args :field :ol-items :html (slots->items slots))))))
 
+(defn discard
+  "`cards` (the value of `!cards`) with card `card-id`'s entry gone: its
+   Pending Edit and any save not yet sent. Delete calls it first, because a
+   card that is going gets no save (D30). The page's unmount then finds no
+   entry, so `leave!` writes nothing."
+  [cards card-id]
+  (dissoc cards card-id))
+
 (defn pending-edits
   "The saves to send, one per card, from `!cards`'s value."
   [cards]
@@ -406,6 +414,12 @@
                       (assoc cards card-id entry)
                       (dissoc cards card-id))
                     cards)))
+  nil)
+
+(defn discard!
+  "Drop card `card-id`'s Pending Edit unsaved (`discard`)."
+  [card-id]
+  (swap! !cards discard card-id)
   nil)
 
 (defn ack!

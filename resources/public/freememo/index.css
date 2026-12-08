@@ -10720,10 +10720,11 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
     border-bottom: 1px solid var(--color-border);
     font-size: 13px;
 }
-.card-page__sync { color: var(--color-text-secondary); }
+.card-page__sync { color: var(--color-text-secondary); margin-right: auto; }
 .card-page__sync--unsynced,
 .card-page__sync--modified { color: var(--color-warning); }
-.card-page__open-topic { margin-left: auto; }
+/* The actions (History, Copy, Delete, Open topic) sit at the right, after
+   the sync state's auto margin: History and Copy are absent on some kinds. */
 .card-page__fields,
 .card-page__field-list {
     display: flex;

@@ -12,7 +12,7 @@
 
 (deftest the-view-is-plain-data-of-the-card
   (is (nil? (fields/card-view nil)))
-  (is (= {:id 5 :topic-id 12 :root-id 3 :kind "basic" :kind-label "Basic"
+  (is (= {:id 5 :member-ids [5] :topic-id 12 :root-id 3 :kind "basic" :kind-label "Basic"
           :sync-state :unsynced :question "<p>Q</p>" :answer "" :cloze ""}
          (fields/card-view basic-row))
       "no other column crosses the wire, and an empty field reads as \"\"")

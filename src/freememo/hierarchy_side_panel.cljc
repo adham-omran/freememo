@@ -29,6 +29,7 @@
    [freememo.card-rows :as card-rows]
    [freememo.card-row-label :as card-label]
    [freememo.card-components :as cc]
+   [freememo.card-target :as card-target]
    #?(:clj [freememo.db :as db])
    #?(:clj [freememo.settings :as settings])
    #?(:clj [freememo.topic-move :as topic-move])
@@ -176,7 +177,10 @@
    :kind (:flashcards/kind display-row)
    :label (card-label/label display-row)
    :unsynced? (card-rows/any-member? cc/unsynced? display-row)
-   :member-ids (:member-ids display-row)})
+   :member-ids (:member-ids display-row)
+   ;; The row's context-menu target names an Occlusion group's history by it
+   ;; (card-target/card-subject).
+   :group-id (:flashcards/occlusion_group_id display-row)})
 
 (defn- card-display-rows
   "The card rows under `node`, one per card or group, oldest first.
@@ -586,8 +590,11 @@
    Card Table's unsynced dot. It is not draggable and not a drop target: it
    mounts no DragDropRow!. A click opens the card's Card Page (D28); a group
    row opens the Card Page of its first card (D20). The row of the card on
-   the page is current, and a click on it does nothing. No context-menu
-   target yet (ticket 08)."
+   the page is current, and a click on it does nothing.
+
+   Context menu (D24): the Card Table row's card target
+   (freememo.card-target), with the same facts: History, Copy…, Open source
+   topic and Delete. Its Edit card opens the Card Page, this row's own edit."
   [i row navigate!]
   (e/client
     (let [{:keys [depth card fresh? current?]} row
@@ -595,11 +602,13 @@
           [badge-text badge-class] (card-badge kind)
           open-card! (fn [_]
                        (when (and navigate! (not current?))
-                         (navigate! :viewer (nav/nav-card id))))]
+                         (navigate! :viewer (nav/nav-card id))))
+          target (card-target/card-target (card-target/card-subject card) :viewer open-card!)]
       (dom/tr
         (dom/props {:data-row-key (dom-row-key row)
                     :data-enter (when fresh? "1")
                     :style {:--order i}})
+        (menu-surface/RowMenu target)
         (dom/td
           (dom/props {:class (str (hierarchy-cell-class current? false)
                                " hierarchy-row-cell--card")

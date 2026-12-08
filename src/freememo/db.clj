@@ -8995,6 +8995,15 @@
     (jdbc/execute-one! ds
       ["SELECT * FROM occlusion_groups WHERE id = ?" group-id])))
 
+(defn get-occlusion-group-card-ids
+  "Ids of the cards of occlusion group `group-id`, ascending: the delete unit
+   of the group's row (card-rows/collapse-groups orders :member-ids so). The
+   order is a stable tie-break, not time (synced-ids). [] when none."
+  [group-id]
+  (mapv :flashcards/id
+    (jdbc/execute! ds
+      ["SELECT id FROM flashcards WHERE occlusion_group_id = ? ORDER BY id" group-id])))
+
 (defn get-occlusion-groups-by-ids
   "Map of group-id -> group row (geometry parsed). Empty ids → {}."
   [group-ids]

@@ -794,6 +794,14 @@
      ;; nothing.
      :card-history    {:label "Card edit history" :class :query :exec :client
                        :target :card :target-if #{:has-history} :menu [1 2] :views #{}}
+     ;; Opens today's Copy Card modal on the card's stored text
+     ;; (freememo.card-copy, mounted in Main). A client-local modal toggle like
+     ;; :card-history, so :exec :client and :views #{}: the modal's own Add
+     ;; writes the copy. Only Basic, Cloze and Overlapping rows state
+     ;; :copyable?; a group copies itself in its own editor (Duplicate).
+     :copy-card-row   {:label "Copy card into a new card" :menu-label "Copy…"
+                       :class :query :exec :client
+                       :target :card :target-if #{:copyable} :menu [1 4] :views #{}}
      ;; Both delete whole card-table ROWS, so an occlusion or score group goes
      ;; with its last member and is snapshotted for undo (cards/delete-cards-with-undo!).
      :delete-card     {:label "Delete card" :class :mutation :palette-hidden true
