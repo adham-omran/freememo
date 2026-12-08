@@ -59,13 +59,25 @@
     (is (= :message (:action plan)))
     (is (re-find #"\.docx" (:message plan)))))
 
-(deftest a-mix-the-batch-does-not-carry-yet-keeps-the-first-file-rule
-  (testing "Markdown is multipart like PDF, but joins a batch only in ticket 03"
-    (let [pdf (f "a.pdf")
-          plan (batch/plan-drop [pdf (f "b.md")])]
-      (is (= :single (:action plan)))
-      (is (= pdf (:entry plan)))
-      (is (re-find #"b\.md" (:message plan))))))
+(deftest pdf-with-epub-markdown-and-audio-is-one-batch
+  (let [plan (batch/plan-drop [(f "talk.mp3") (f "notes.md") (f "book.epub") (f "slides.pdf")])]
+    (is (= :batch (:action plan)))
+    (is (= ["book.epub" "notes.md" "slides.pdf" "talk.mp3"] (names (:entries plan))))))
+
+(deftest html-and-markdown-files-are-one-batch
+  (let [plan (batch/plan-drop [(f "page 10.html") (f "page 2.htm") (f "README.markdown")])]
+    (is (= :batch (:action plan)))
+    (is (= ["page 2.htm" "page 10.html" "README.markdown"] (names (:entries plan))))))
+
+(deftest one-html-or-markdown-file-keeps-the-title-review
+  (testing "one text file alone takes the single-file path, whose confirm reviews the title"
+    (doseq [nm ["page.html" "notes.md"]]
+      (let [e (f nm)]
+        (is (= {:action :single :entry e} (batch/plan-drop [e])))))))
+
+(deftest one-epub-takes-the-single-file-path
+  (let [e (f "book.epub")]
+    (is (= {:action :single :entry e} (batch/plan-drop [e])))))
 
 ;; ── Batch state ────────────────────────────────────────────────────
 
@@ -173,3 +185,115 @@
              {:event :committed :id (id b) :upload-id "u2" :result {:ok true :topic-id 1}}])]
     (is (= {:index 3 :count 3 :name "c.pdf" :done 1 :failed 1}
           (select-keys (batch/summary s) [:index :count :name :done :failed])))))
+
+;; ── Transport and commit ───────────────────────────────────────────
+
+(deftest each-batch-kind-has-a-transport-and-a-commit
+  (is (= {"PDF"      {:transport :multipart    :commit :staged-upload}
+          "Audio"    {:transport :multipart    :commit :staged-upload}
+          "EPUB"     {:transport :epub-session :commit :epub-session}
+          "HTML"     {:transport :multipart    :commit :paste}
+          "Markdown" {:transport :multipart    :commit :paste}}
+        (into {} (map (juxt identity batch/route)) ["PDF" "Audio" "EPUB" "HTML" "Markdown"])))
+  (testing "a kind the batch does not carry has no route"
+    (is (nil? (batch/route "Video")))
+    (is (nil? (batch/route "ZIP/7z")))))
+
+(defn- staged-batch
+  "A running batch over `entries` whose first row has just staged with `ev`."
+  ([entries ev] (staged-batch entries ev :reduce))
+  ([entries ev image-mode]
+   (let [d (batch/set-image-mode (batch/new-batch entries) image-mode)
+         s (batch/start d)]
+     (batch/step s (assoc ev :id (id (first entries)))))))
+
+(deftest a-pdf-or-audio-file-commits-its-staged-upload-on-the-server
+  (doseq [file [(f "a.pdf") (f "a.mp3")]]
+    (let [s (staged-batch [file] (batch/upload-reply->event nil 200
+                                   {:success true :upload_id "u1" :flow "pdf"}))]
+      (is (= [{:id (id file) :upload-id "u1"
+               :commit {:commit :staged-upload :upload-id "u1" :image-mode :reduce}}]
+            (batch/server-commits s)))
+      (is (nil? (batch/to-commit-on-client nil s))))))
+
+(deftest an-epub-commits-its-upload-session-on-the-server
+  (let [book (f "book.epub")
+        s (staged-batch [book] (batch/session-reply->event nil {:session_id "s7"}))]
+    (is (= [{:id (id book) :upload-id "s7"
+             :commit {:commit :epub-session :session-id "s7" :image-mode :reduce}}]
+          (batch/server-commits s)))))
+
+(deftest an-html-or-markdown-reply-commits-with-its-suggested-title
+  (doseq [[nm flow] [["page.html" "html"] ["notes.md" "markdown"]]]
+    (let [file (f nm)
+          ev (batch/upload-reply->event (id file) 200
+               {:success true :flow flow :content "<p>Body</p>"
+                :default_title "Suggested" :filename nm})
+          s0 (batch/start (batch/new-batch [file]))
+          s (batch/step s0 ev)]
+      (is (= :staged (:status (first (:entries s)))))
+      (is (empty? (batch/server-commits s)) "the text commits from the client")
+      (is (= {:id (id file)
+              :commit {:commit :paste
+                       :url "/api/upload-paste"
+                       :params {"format" flow "title" "Suggested" "content" "<p>Body</p>"}}}
+            (batch/to-commit-on-client s0 s)))
+      (testing "the commit starts once"
+        (is (nil? (batch/to-commit-on-client s s)))))))
+
+(deftest a-text-reply-with-no-title-takes-the-file-name
+  (let [file (f "lecture notes.md")
+        ev (batch/upload-reply->event (id file) 200
+             {:success true :flow "markdown" :content "x" :default_title "  "})
+        s0 (batch/start (batch/new-batch [file]))]
+    (is (= "lecture notes"
+          (get-in (batch/to-commit-on-client s0 (batch/step s0 ev)) [:commit :params "title"])))))
+
+(deftest a-text-reply-of-another-flow-fails-the-row
+  (is (= :error (:event (batch/upload-reply->event "x" 200
+                          {:success true :flow "web" :content "x" :default_title "t"})))))
+
+(deftest a-session-that-names-no-session-fails-the-row
+  (is (= :error (:event (batch/session-reply->event "x" {})))))
+
+(deftest a-text-commit-result-ends-its-row
+  (let [file (f "page.html")
+        s0 (batch/start (batch/new-batch [file (f "z.pdf")]))
+        s1 (batch/step s0 (batch/upload-reply->event (id file) 200
+                            {:success true :flow "html" :content "c" :default_title "T"}))
+        s2 (batch/step s1 (batch/paste-reply->event (id file) {:success true :doc_id 42}))]
+    (is (= [:done :uploading] (statuses s2)))
+    (is (= 42 (:topic-id (first (:entries s2)))))
+    (is (= "Title is required"
+          (:error (first (:entries (batch/step s1 (batch/paste-reply->event (id file)
+                                                    {:success false :error "Title is required"})))))))))
+
+;; ── The EPUB image choice ──────────────────────────────────────────
+
+(deftest every-epub-commits-with-the-one-image-choice
+  (let [books [(f "a.epub") (f "b.epub") (f "c.epub")]
+        d (batch/set-image-mode (batch/new-batch books) :strip)
+        s (reduce (fn [s [i sid]]
+                    (let [s (batch/step s {:event :staged :id (id (nth books i)) :upload-id sid})
+                          modes (mapv (comp :image-mode :commit) (batch/server-commits s))]
+                      (is (= [:strip] modes))
+                      (batch/step s {:event :committed :id (id (nth books i)) :upload-id sid
+                                     :result {:ok true :topic-id i}})))
+            (batch/start d)
+            [[0 "s0"] [1 "s1"] [2 "s2"]])]
+    (is (= :finished (:phase s)))))
+
+(deftest the-image-choice-shows-only-for-a-batch-with-an-epub
+  (is (false? (batch/holds-epub? (batch/new-batch [(f "a.pdf") (f "b.md")]))))
+  (is (true? (batch/holds-epub? (batch/new-batch [(f "a.pdf") (f "b.epub")]))))
+  (testing "removing the only EPUB hides the choice"
+    (let [book (f "b.epub")]
+      (is (false? (batch/holds-epub?
+                    (batch/remove-entry (batch/new-batch [(f "a.pdf") book]) (id book))))))))
+
+(deftest the-image-choice-defaults-to-reduce-and-is-fixed-once-running
+  (let [d (batch/new-batch [(f "a.epub") (f "b.epub")])]
+    (is (= :reduce (:image-mode d)))
+    (is (= :strip (:image-mode (batch/set-image-mode d :strip))))
+    (is (= :reduce (:image-mode (batch/set-image-mode d :bogus))) "an unknown mode is ignored")
+    (is (= :reduce (:image-mode (batch/set-image-mode (batch/start d) :strip))))))
