@@ -43,7 +43,7 @@
              :detail "Paste anywhere on the Import page, outside a text field. A web address on its own starts a link import at once. HTML or a copied web page opens Paste as HTML. Other text opens Paste as Markdown. Give it a title, then Import."
              :commands #{}}
             {:label "Drop several files"
-             :detail "Several videos import together and can become one playlist. Files of different kinds are refused. Of several other files, FreeMemo imports only the first."
+             :detail "Several documents and audio files import together, and each becomes a separate document in the Library. The Import dialog lists them first, with the kind and size of each, and one button imports them all, up to 50 files at a time. Several videos import together as a playlist or as separate videos. An archive imports alone. A mix of videos and documents is refused."
              :commands #{}}
             {:label "Find the other sources"
              :detail "Link, Audio and Video are the main cards. More sources opens New Topic, Paste, Score, Zotero, Code, Poem and Live Document."
