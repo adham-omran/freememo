@@ -176,3 +176,31 @@
       (is (= (parent-of card-at)
              (hsp/row-topic-id {:topic-id 2 :topic-kind "page" :topic-parent-id 1
                                 :root-id 1 :root-kind "epub"}))))))
+
+(deftest a-card-row-is-current-as-soon-as-the-client-selects-it
+  ;; plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md D5: the
+  ;; card's row is current at once, before the Card Page shows. The rows the
+  ;; server built for the last selection still say which topic is open, so
+  ;; the client marks the current row from the card it selected.
+  (let [items [(topic 1 nil "basic" :has_children true :has_cards true
+                      :cards [(card 5 1 1.0) (card 6 1 2.0)])]
+        built (vec (rows items 1 #{}))
+        [topic-row card-5 card-6] built
+        current (fn [card-id cards?]
+                  (mapv #(hsp/shown-current? % card-id cards?) built))]
+    (testing "the rows the server built carry the open topic apart from the card"
+      (is (:open-topic? topic-row))
+      (is (not-any? :open-topic? [card-5 card-6])))
+    (testing "a topic address: the open topic's row is current"
+      (is (= [true false false] (current nil true))))
+    (testing "a card selected on rows built without it: its row alone is current"
+      (is (= [false true false] (current 5 true)))
+      (is (= [false false true] (current 6 true))))
+    (testing "rows built for card 5 give card 6 at once, and the topic back at once"
+      (let [built-5 (vec (hsp/build-rows (first items) 1 (group-by :topics/parent_id items) #{} items 5))]
+        (is (= [false false true] (mapv #(hsp/shown-current? % 6 true) built-5)))
+        (is (= [true false false] (mapv #(hsp/shown-current? % nil true) built-5)))))
+    (testing "an occlusion group's row is current for any of its masks"
+      (is (hsp/shown-current? {:card {:member-ids [7 8]}} 8 true)))
+    (testing "with the mode off the panel lists no cards, so the topic stays current"
+      (is (hsp/shown-current? topic-row 5 false)))))

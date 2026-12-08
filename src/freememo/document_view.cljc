@@ -32,7 +32,7 @@
    [freememo.document-options :refer [DocumentOptionsModal]]
    [freememo.document-options-targets :as doc-options-targets]
    [freememo.navigation :as nav]
-   [freememo.card-page :refer [SessionCardPage]]
+   [freememo.card-page :refer [CardAnswer SessionCardPage]]
    [freememo.selected-passage :as selected-passage]
    [freememo.session-card :as session-card]
    [freememo.util :as util]))
@@ -211,8 +211,8 @@
    stays mounted and is hidden in CSS under the page, like the editor
    toggle: Quill, its Pending Edit, the PDF pane and the scroll survive, so
    Back to topic shows the body as it was, and Next still saves the topic's
-   edit first. `shown-view` is the card's view when the Viewer already read
-   it, else nil (SessionCardPage)."
+   edit first. `shown-view` is the card's view, which has always arrived
+   (DocumentColumns): nil only for a card that reads nil."
   [shown-card-id shown-view leave]
   (e/client
     (let [user-id dctx/user-id page-topic-id dctx/page-topic-id kind dctx/kind
@@ -303,7 +303,7 @@
         ;; goes (D3 of plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md).
         ;; The release is the branch's last form, after the unmount hook.
         (when shown-card-id
-          (SessionCardPage user-id shown-card-id shown-view leave navigate!)
+          (SessionCardPage user-id shown-view leave navigate!)
           (e/on-unmount selected-passage/show-body!)
           (selected-passage/hide-body!))))))
 
@@ -319,14 +319,24 @@
           is-pdf? dctx/is-pdf? top-pct dctx/top-pct
           target-page dctx/target-page !nav-target dctx/!nav-target
           in-session? (some? dctx/queue-ctx)
+          session-state (e/watch session-card/!state)
+          ;; A session's card is read here, through the one client
+          ;; `e/as-vec` of CardAnswer (its gate is inside, so it mounts
+          ;; once), and held: the body, or the previous card, stays until the
+          ;; card's read arrives, as in the Viewer (D5). The Viewer's card
+          ;; address reads its card in main/ViewerPage.
+          session-card-id (session-card/shown (when in-session? session-state) page-topic-id)
+          session-answer (CardAnswer user-id session-card-id)
+          !held (atom nil)
+          held (session-card/held (e/watch !held) session-card-id session-answer)
           ;; One place gives the shown card and its leave rule to the panel,
-          ;; the content column and the card layer: the session's card state,
+          ;; the content column and the card layer: the session's held card,
           ;; or the Viewer's card address (main/ViewerPage). The panel's row
           ;; is current at once; the layer shows once the card arrived (D5).
           {shown-card-id :card-id current-card-id :current-card-id
            shown-view :view leave :leave}
-          (session-card/layer in-session? (e/watch session-card/!state)
-            page-topic-id dctx/viewer-card)
+          (session-card/layer in-session? session-state page-topic-id
+            (if in-session? held dctx/viewer-card))
           open-card! (session-card/opener in-session? page-topic-id)]
       (dom/div
         ;; The content region fills the workspace when the card table is closed.
@@ -354,7 +364,9 @@
 
         ;; RIGHT: collapsible assistant panel.
         (when show-assistant?
-          (RightSidePanel page-topic-id root-topic-id user-id dctx/is-poem?))))))
+          (RightSidePanel page-topic-id root-topic-id user-id dctx/is-poem?)))
+      ;; Last: keep this step's held card for the next (session-card/held).
+      (nav/latch! !held held))))
 
 
 ;; TopicPage shell

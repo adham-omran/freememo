@@ -133,17 +133,6 @@
       (CardPageBar view navigate! leave)
       (CardFields user-id view navigate!))))
 
-(e/defn CardView
-  "The card-view of `user-id`'s card `card-id`, or nil for a missing card,
-   another account's card and a card whose document is gone or staged (D3).
-   The card and tree channels read it again, so a card deleted elsewhere
-   reads nil."
-  [user-id card-id]
-  (e/server
-    (let [rev (+ (e/watch (us/get-atom user-id :card-mutations))
-                (e/watch (us/get-atom user-id :tree-mutations)))]
-      (e/Offload #(fields/card-view* rev user-id card-id)))))
-
 (defn card-answer*
   "The Viewer's card read: {:card-id :view}, with the card id inside the one
    server value, so that a read still holding the previous card's view never
@@ -152,22 +141,29 @@
   {:card-id card-id :view (fields/card-view* rev user-id card-id)})
 
 (e/defn CardAnswer
-  "The Viewer's read of card `card-id`: nil while it is pending, then
-   card-answer*. A client `(peek (e/as-vec …))`, so a pending read reads nil
-   and never empties the Viewer's page
+  "The card layer's read of card `card-id`, in the Viewer (main/ViewerPage)
+   and in a session (document-view/DocumentColumns): nil while no card is
+   shown (`card-id` nil) and while the read is pending, then card-answer*. A
+   client `(peek (e/as-vec …))` with the gate inside it, so each caller mounts
+   it once and a pending read reads nil and never empties the page
    (docs/electric-patterns.md, An Empty `e/Offload` Empties Everything
-   Downstream). The card and tree channels read it again, so a card deleted
-   elsewhere reads a nil view."
+   Downstream). A caller's `(when card-id (CardAnswer …))` would mount a new
+   `e/as-vec` on each switch from a topic to a card, empty until the server
+   answered, and that unmounted the whole topic page
+   (plans/i-don-t-like-how-much-mounting-and-unmounting-happ/issues/04-driven-browser-run-of-a-seamless-switch-between-a-topic-and-a-card.md).
+   The card and tree channels read it again, so a card deleted elsewhere
+   reads a nil view."
   [user-id card-id]
   (e/client
     (peek (e/as-vec
-            (e/server
-              (let [rev (+ (e/watch (us/get-atom user-id :card-mutations))
-                          (e/watch (us/get-atom user-id :tree-mutations)))]
-                (e/Offload #(card-answer* rev user-id card-id))))))))
+            (when card-id
+              (e/server
+                (let [rev (+ (e/watch (us/get-atom user-id :card-mutations))
+                            (e/watch (us/get-atom user-id :tree-mutations)))]
+                  (e/Offload #(card-answer* rev user-id card-id)))))))))
 
 (e/defn SessionCardPage
-  "The one card layer: the Card Page of the shown card `card-id` over the
+  "The one card layer: the Card Page of the shown card over the
    hidden topic body, last in the document view's content column. Its input
    comes from one place, session-card/layer: in a Learn Session or a Subset
    Review the session's card state, with `leave` :show-body (D8: the route
@@ -180,21 +176,20 @@
    keys it on anything but the card. A card that reads nil (it was deleted)
    says so in a session, with Back to topic.
 
-   `given-view` is the card's view when the caller already read it: the
-   Viewer passes the one that arrived (navigation/viewer-shown), so the layer
-   mounts with its data and the column is never empty. A session passes nil,
-   and the layer reads the card itself."
-  [user-id card-id given-view leave navigate!]
+   `view` is the card's view, which the caller already read: the Viewer's
+   arrived card (navigation/viewer-shown), a session's held card
+   (session-card/held). So the layer mounts with its data and the column is
+   never empty. A nil view is a card that reads nil."
+  [user-id view leave navigate!]
   (e/client
-    (let [view (if (some? given-view) given-view (CardView user-id card-id))]
-      (dom/div
-        (dom/props {:class "session-card-page"})
-        (if (some? view)
-          (CardPageBody user-id view navigate! leave)
-          (dom/div
-            (dom/props {:class "card-page card-page--gone"})
-            (dom/p (dom/text "This card is not available."))
-            (dom/button
-              (dom/props {:class "btn btn-secondary btn-sm card-page__open-topic" :type "button"})
-              (dom/text (leave-label :show-body))
-              (dom/On "click" (fn [_] (session-card/back!)) nil))))))))
+    (dom/div
+      (dom/props {:class "session-card-page"})
+      (if (some? view)
+        (CardPageBody user-id view navigate! leave)
+        (dom/div
+          (dom/props {:class "card-page card-page--gone"})
+          (dom/p (dom/text "This card is not available."))
+          (dom/button
+            (dom/props {:class "btn btn-secondary btn-sm card-page__open-topic" :type "button"})
+            (dom/text (leave-label :show-body))
+            (dom/On "click" (fn [_] (session-card/back!)) nil)))))))

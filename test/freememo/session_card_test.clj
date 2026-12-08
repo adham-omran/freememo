@@ -53,16 +53,41 @@
       (is (= once (save/leave-card once 7 "c"))))))
 
 (deftest a-session-shows-its-card-only-over-the-topic-it-was-opened-on
-  (let [state (session-card/open nil 10 7)]
-    (is (= {:card-id 7 :current-card-id 7 :view nil :leave :show-body}
-           (session-card/layer true state 10 nil)))
+  (let [state (session-card/open nil 10 7)
+        held {:card-id 7 :view {:id 7}}]
+    (is (= {:card-id 7 :current-card-id 7 :view {:id 7} :leave :show-body}
+           (session-card/layer true state 10 held)))
     (testing "the next topic's body shows, whatever the state still says"
       (is (= {:card-id nil :current-card-id nil :view nil :leave :show-body}
              (session-card/layer true state 11 nil))))
-    (testing "a session ignores the route's card"
-      (is (= {:card-id nil :current-card-id nil :view nil :leave :show-body}
-             (session-card/layer true nil 10 {:route-card-id 99 :card-id 99
-                                              :view {:id 99}}))))))
+    (testing "card to card: the new card's row is current, the old card still shows"
+      (is (= {:card-id 6 :current-card-id 7 :view {:id 6} :leave :show-body}
+             (session-card/layer true state 10 {:card-id 6 :view {:id 6}}))))
+    (testing "the row is current at once, while the body still shows (D5)"
+      (is (= {:card-id nil :current-card-id 7 :view nil :leave :show-body}
+             (session-card/layer true state 10 nil))))))
+
+(deftest a-session-card-shows-once-its-read-arrived
+  ;; plans/i-don-t-like-how-much-mounting-and-unmounting-happ/issues/04-…:
+  ;; the driven run saw the session hide the body before the Card Page had
+  ;; its data, an empty middle column. The body, or the previous card, stays
+  ;; until the session card's read arrives, as in the Viewer (D5).
+  (testing "a click keeps the body while the read is pending"
+    (is (nil? (session-card/held nil 7 nil)))
+    (is (nil? (session-card/held nil 7 {:card-id 6 :view {:id 6}}))))
+  (testing "the read arrives: the card shows with its view"
+    (is (= {:card-id 7 :view {:id 7}}
+           (session-card/held nil 7 {:card-id 7 :view {:id 7}}))))
+  (testing "card to card keeps the old card until the new one arrives"
+    (is (= {:card-id 6 :view {:id 6}}
+           (session-card/held {:card-id 6 :view {:id 6}} 7 {:card-id 6 :view {:id 6}})))
+    (is (= {:card-id 6 :view {:id 6}}
+           (session-card/held {:card-id 6 :view {:id 6}} 7 nil))))
+  (testing "Back to topic and the next topic show the body at once"
+    (is (nil? (session-card/held {:card-id 7 :view {:id 7}} nil {:card-id 7 :view {:id 7}}))))
+  (testing "a card that reads nil shows, so the layer can say it is gone"
+    (is (= {:card-id 7 :view nil}
+           (session-card/held nil 7 {:card-id 7 :view nil})))))
 
 (deftest the-viewer-shows-the-route-card
   (testing "with no card on the route the body shows"

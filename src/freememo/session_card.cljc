@@ -47,27 +47,45 @@
   (when (and (some? topic-id) (= topic-id (:topic-id state)))
     (:card-id state)))
 
+(defn held
+  "What a session's card layer holds after `prev` (this step's last result,
+   or nil), with `card-id` the session's card (`shown`, nil while the body
+   shows) and `answer` the latest card read: nil while it is pending, else
+   {:card-id :view}, :view nil for a card that reads nil.
+
+   Post: nil (the body shows) or {:card-id :view}. A newly shown card waits
+   for its own read, and until then the body, or the previous card, stays
+   (D5 of plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md, as
+   navigation/viewer-shown does in the Viewer). Back to topic and the next
+   topic show the body at once."
+  [prev card-id answer]
+  (cond
+    (nil? card-id) nil
+    (and (some? answer) (= card-id (:card-id answer)))
+    {:card-id card-id :view (:view answer)}
+    :else prev))
+
 (defn layer
   "The one card layer's input (plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md,
    Shown card): {:card-id :current-card-id :view :leave}. The content column
    and the card layer read :card-id, the card shown over the hidden body,
-   and :view, its view when the caller already read it. The Hierarchy
-   Panel's current card is :current-card-id.
+   and :view, its view, which has always arrived. The Hierarchy Panel's
+   current card is :current-card-id, current at once (D5).
 
    In a session (`in-session?`) the card is the one the session's `state`
-   shows over topic `topic-id`, current at once, and :leave is :show-body.
-   In the Viewer `viewer-card` is nil on a topic address, or the route's
-   card: {:route-card-id :card-id :view} (main/ViewerPage). Its row is
-   current at once (:route-card-id), while :card-id stays the card already
-   shown, or nil, until the route's card arrives (D5). :leave is :open-topic
-   (D10)."
-  [in-session? state topic-id viewer-card]
+   shows over topic `topic-id`, and `card` is `held`'s result: the card
+   whose read arrived. :leave is :show-body.
+   In the Viewer `card` is nil on a topic address, or the route's card:
+   {:route-card-id :card-id :view} (main/ViewerPage), where :card-id stays
+   the card already shown, or nil, until the route's card arrives. :leave is
+   :open-topic (D10)."
+  [in-session? state topic-id card]
   (if in-session?
-    (let [card-id (shown state topic-id)]
-      {:card-id card-id :current-card-id card-id :view nil :leave :show-body})
-    {:card-id (:card-id viewer-card)
-     :current-card-id (:route-card-id viewer-card)
-     :view (:view viewer-card)
+    {:card-id (:card-id card) :current-card-id (shown state topic-id)
+     :view (:view card) :leave :show-body}
+    {:card-id (:card-id card)
+     :current-card-id (:route-card-id card)
+     :view (:view card)
      :leave :open-topic}))
 
 (defn leave-step
