@@ -559,10 +559,31 @@
     (when-let [request! (:request-poem-panel! ctx)]
       (request! (:poem-topic-id ctx)))))
 
+;; DocumentMainColumn publishes :toggle-card-table! only while a Card Table can
+;; mount: not on a structure kind, and not while Cards in Hierarchy is on
+;; (plans/supermemo-like-view-of-cards.md D2). An absent fn hides the command.
+(register-preparer! :toggle-card-table-view
+  (fn [ctx] (when (:toggle-card-table! ctx) {})))
+
 (register-handler! :toggle-card-table-view
   (fn [ctx _payload]
     (when-let [toggle! (:toggle-card-table! ctx)]
       (toggle!))))
+
+;; Cards in Hierarchy (plans/supermemo-like-view-of-cards.md D16, D18).
+;; DocumentMainColumn publishes the toggle, which returns the new mode. Turning
+;; the mode on opens the Hierarchy Panel on its Hierarchy tab, through the
+;; panel's own show fn, so the panel saves that choice like any other. Turning
+;; it off leaves the panel as the reader has it.
+(register-preparer! :toggle-cards-in-hierarchy
+  (fn [ctx] (when (:toggle-cards-in-hierarchy! ctx) {})))
+
+(register-handler! :toggle-cards-in-hierarchy
+  (fn [ctx _payload]
+    (when-let [toggle! (:toggle-cards-in-hierarchy! ctx)]
+      (when (true? (toggle!))
+        (when-let [show! (:show-left-pane! ctx)]
+          (show! "hierarchy"))))))
 
 ;; DocumentMainColumn publishes :toggle-editor-pane! only for a document with a
 ;; source pane beside the editor (PDF, video, git forge file). :when can name
