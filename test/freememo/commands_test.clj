@@ -26,13 +26,15 @@
       (is (string? (:label entry)) "missing :label")
       (is (#{:mutation :query :nav} (:class entry)) "invalid :class"))))
 
-(deftest anki-review-commands-run-only-in-the-viewer
+(deftest anki-review-commands-run-in-the-viewer-and-on-library-cards
+  ;; Library Cards serves them too, for Cards in Hierarchy
+  ;; (plans/supermemo-like-view-of-cards.md D9).
   (doseq [id [:find-next-marked-card
               :find-next-suspended-card
               :find-next-remarked-card]]
     (let [entry (commands/command id)]
       (is (= :electric (:exec entry)))
-      (is (= #{:viewer} (:when entry)))
+      (is (= #{:viewer :library} (:when entry)))
       (is (not (:palette-hidden entry))))))
 
 (deftest article-split-opens-only-in-the-viewer

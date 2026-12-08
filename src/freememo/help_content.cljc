@@ -713,6 +713,12 @@
             {:label "Show cards in the hierarchy"
              :detail "Run Toggle Cards in Hierarchy from the command palette, or press Cards in the Hierarchy panel's header. The card table goes away and the Hierarchy panel opens. Run it again to bring the card table back as you left it. The choice holds for every document and stays after a reload. Library → Cards still lists every card."
              :commands #{:toggle-cards-in-hierarchy}}
+            {:label "See one document's cards as a list"
+             :detail "In a document, run Open Library Cards for this document from the command palette. Library → Cards opens with only that document's cards and a Document chip. Press the chip to list every card again. The filter stays after a reload."
+             :commands #{:open-document-cards}}
+            {:label "Find marked, suspended and remarked cards"
+             :detail "Run Find next marked card, Find next suspended card or Find next remarked card from the command palette, in a document's card table or in Library → Cards. Each run scrolls to the next matching card and outlines it. Anki must be running so FreeMemo can read the marks."
+             :commands #{:find-next-marked-card :find-next-suspended-card :find-next-remarked-card}}
             {:label "Review a subset"
              :detail "In Library → Documents, a document's ⋯ menu → Review studies just that topic's children."
              :commands #{:open-subset-review :review-topic}}
@@ -878,9 +884,6 @@
    :copy-all                  :pending
    :copy-card                 :pending
    :delete-document           :pending
-   :find-next-marked-card     :pending
-   :find-next-remarked-card   :pending
-   :find-next-suspended-card  :pending
    :flag-question             :pending
    :insert-audio              :pending
    :open-activity             :pending

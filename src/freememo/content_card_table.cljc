@@ -29,13 +29,9 @@
    #?(:clj [taoensso.telemere :as tel])
    [freememo.optimistic :as opt]))
 
-(def review-command-states
-  [[:find-next-marked-card :marked]
-   [:find-next-suspended-card :suspended]
-   [:find-next-remarked-card :remarked]])
+(def review-command-states review/review-command-states)
 
-(def review-state-label
-  {:marked "Marked" :suspended "Suspended" :remarked "Remarked"})
+(def review-state-label review/review-state-label)
 
 (defn scroll-to-card-row! [node top]
   #?(:cljs (.scrollTo node #js {:top top :behavior "smooth"})
@@ -233,6 +229,11 @@
           filtering? (card-filter/active? filters)
           filter-query (card-filter/query (:text filters))]
 
+      ;; Find next marked, suspended and remarked card are offered on the
+      ;; Viewer only while this table is mounted to serve them
+      ;; (freememo.library-cards-review/review-host?).
+      (bus/publish-ctx! {:card-table-review? true})
+      (e/on-unmount #(bus/retract-ctx! [:card-table-review?]))
       (when editing-card
         ;; :mode is checked before :kind because a copy request carries BOTH,
         ;; and its kind must not route it back to the editor it came from.

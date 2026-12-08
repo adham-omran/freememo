@@ -954,13 +954,24 @@
      :open-subset-review  {:label "Review subset" :class :nav :nav-tab :viewer
                            :data {:root-id :payload :root-name :payload}
                            :palette-hidden true}
-     ;; The mounted viewer consumes these and moves to the next matching row.
+     ;; The mounted list consumes these and moves to the next matching row:
+     ;; the Card Table on the Viewer, Library Cards on Library
+     ;; (plans/supermemo-like-view-of-cards.md D9). Their preparer, in
+     ;; freememo.library-cards-review, hides them where neither is mounted.
      :find-next-marked-card    {:label "Find next marked card" :class :query
-                                :exec :electric :when #{:viewer}}
+                                :exec :electric :when #{:viewer :library}}
      :find-next-suspended-card {:label "Find next suspended card" :class :query
-                                :exec :electric :when #{:viewer}}
+                                :exec :electric :when #{:viewer :library}}
      :find-next-remarked-card  {:label "Find next remarked card" :class :query
-                                :exec :electric :when #{:viewer}}
+                                :exec :electric :when #{:viewer :library}}
+     ;; Library Cards filtered to the open Source Document (D9). A client
+     ;; handler in freememo.library-cards-document asks for the filter and
+     ;; navigates; its preparer hides the entry with no open document. It writes
+     ;; nothing. No :target: it acts on the document on screen, and a Library
+     ;; document row already opens its topic, so the context menu gets no row
+     ;; (docs/feature-obligations.md, context-menu decision).
+     :open-document-cards {:label "Open Library Cards for this document" :class :nav
+                           :when #{:viewer}}
      ;; The card table's filter input publishes this invoker, so the palette
      ;; lists it only while the table is mounted. :electric would queue an
      ;; invocation with the table closed and focus the input when it opened.
