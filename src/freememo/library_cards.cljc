@@ -16,6 +16,8 @@
    [freememo.anki-sync-helpers :as helpers]
    [freememo.anki-review :as review]
    [freememo.anki-review-overlay :as review-overlay]
+   [freememo.library-cards-document :as doc-filter :refer [DocumentFilterChip DocumentRequests]]
+   [freememo.library-cards-review :as lib-review :refer [ReviewNavigator]]
    [freememo.anki-sync-observation :as sync-observation]
    [freememo.anki-reconcile-client :as rc]
    [freememo.card-components :as cc
@@ -427,10 +429,13 @@
      (if-not (:success snapshot)
        snapshot
        (try
-         (let [{:keys [text kinds origins flags overlay-ids sort-col sort-dir]} opts
+         (let [{:keys [text kinds origins flags overlay-ids sort-col sort-dir doc]} opts
                conflict-ids (when (contains? origins "conflict")
                               (set (db/list-anki-conflicts user-id)))
-               filtered (-> (:rows snapshot)
+               ;; The snapshot holds only this reader's cards, so another
+               ;; account's document id matches nothing and names nothing.
+               doc-rows (doc-filter/filter-cards-document (:rows snapshot) doc)
+               filtered (-> doc-rows
                           (filter-cards-kinds kinds)
                           (filter-cards-origins origins overlay-ids conflict-ids)
                           (filter-cards-flags flags overlay-ids)
@@ -440,7 +445,8 @@
                         (sort-user-cards filtered sort-col sort-dir))
                states (into [] (mapcat :member-states) sorted)]
            {:success true :card-revision (:card-revision snapshot)
-            :view-key [text kinds origins flags sort-col sort-dir]
+            :view-key [text kinds origins flags sort-col sort-dir doc]
+            :doc-title (when doc (doc-filter/document-title doc-rows))
             :cards sorted
             :count (count sorted)
             :card-count (rows/card-count sorted)
@@ -650,10 +656,18 @@
 (defn release-row-owner! [owner]
   #?(:cljs ((:dispose! owner)) :clj nil))
 
-(e/defn LibraryCardRow [card navigate! !editing-card !diff-card !selected selected selected-subjects user-id i visible? anki-overlay !stats]
+(defn with-review-target
+  "Outline the row that the last Find next run landed on."
+  [model target?]
+  (cond-> model target? (update :class str " card-review-target")))
+
+(e/defn LibraryCardRow [card navigate! !editing-card !diff-card !selected selected selected-subjects user-id i visible? anki-overlay !stats
+                        review-target?]
   (e/client
-    (let [model (row-view-model card navigate! !editing-card !diff-card !selected selected selected-subjects
-                  i visible? anki-overlay !stats)]
+    (let [model (with-review-target
+                  (row-view-model card navigate! !editing-card !diff-card !selected selected selected-subjects
+                    i visible? anki-overlay !stats)
+                  review-target?)]
       (dom/tr
         (let [owner (e/snapshot (make-row-owner! dom/node))]
           (e/on-unmount #(release-row-owner! owner))
@@ -996,7 +1010,7 @@
 ;; filter set, which is also what the rows below still show (e/Offload latches),
 ;; so counts and rows never disagree. The spinner marks both as superseded
 ;; rather than blanking them, which would flicker on every chip click.
-(e/defn CardsCountSummary [result ov-status filter-pending?]
+(e/defn CardsCountSummary [result ov-status filter-pending? review-message]
   (e/client
     (let [row-count (e/server (or (:count result) 0))
           card-count (e/server (or (:card-count result) 0))
@@ -1012,6 +1026,11 @@
                     ", " unpushed-count " unpushed"
                     ", " modified-count " modified"
                     (when (= ov-status :unavailable) ", Anki not connected")))
+        ;; Where the last Find next run landed (freememo.library-cards-review).
+        (when review-message
+          (dom/span
+            (dom/props {:class "card-review-message"})
+            (dom/text ", " review-message)))
         ;; Always in the DOM at a reserved width — only visibility toggles — so
         ;; the action cluster beside it does not jump right on every chip click.
         ;; visibility:hidden also keeps it out of the a11y tree; aria-busy above
@@ -1070,8 +1089,10 @@
 
 (defn- set->csv [s] (str/join "," (sort s)))
 
-(defn- filters->query [text kinds origins flags sort-col sort-dir]
+(defn- filters->query [text kinds origins flags sort-col sort-dir doc]
   {"q" text
+   ;; The Source Document filter (freememo.library-cards-document).
+   "doc" (doc-filter/doc-id->param doc)
    "type" (set->csv kinds)
    "sync" (set->csv origins)
    "flag" (set->csv flags)
@@ -1091,7 +1112,8 @@
      :origins (csv->set origin-values (get params "sync"))
      :flags (csv->set flag-values (get params "flag"))
      :sort-col (if (sort-col-values col) col (first default-sort))
-     :sort-dir (if (sort-dir-values dir) dir (second default-sort))}))
+     :sort-dir (if (sort-dir-values dir) dir (second default-sort))
+     :doc (doc-filter/param->doc-id (get params "doc"))}))
 
 ;; One toggle chip. on-toggle fires only when enabled (disabled buttons emit
 ;; no click, but guard anyway). sync-source paints the leading swatch and tints
@@ -1213,7 +1235,7 @@ filter groups with separate atoms and separate query semantics.
             (fn [] (toggle-in! !flags v))))))))
 
 (e/defn CardsFilterBar [navigate! ov-status initial-text !text !text-debounced !text-timer
-                        !kinds !origins !flags !check-tick opts]
+                        !kinds !origins !flags !check-tick opts doc doc-title !doc]
   (e/client
     (let [kinds (e/watch !kinds)
           origins (e/watch !origins)
@@ -1223,7 +1245,13 @@ filter groups with separate atoms and separate query semantics.
         (dom/props {:class "cards-toolbar"})
         (CardsSearchRow navigate! ov-status initial-text !text !text-debounced !text-timer !check-tick opts)
         (CardsKindFilterRow kinds !kinds)
-        (CardsSyncFilterRow origins flags anki-ready? !origins !flags)))))
+        (CardsSyncFilterRow origins flags anki-ready? !origins !flags)
+        ;; The document filter shows only while it is on, as a chip that
+        ;; clears it (plans/supermemo-like-view-of-cards.md D9).
+        (when doc
+          (dom/div
+            (dom/props {:class "cards-toolbar-row" :role "group" :aria-label "Filter by document"})
+            (DocumentFilterChip doc-title !doc)))))))
 
 (e/defn SelectAllCell "
 Header checkbox. Disabled at 0 results: with nothing to select,
@@ -1341,14 +1369,16 @@ bytecode cap in the :prod build, which dev compilation never emits.
    :card (or incoming (when (= scope (:scope previous)) (:card previous)))})
 
 (e/defn LibraryCardSlot
-  [incoming navigate! !editing-card !diff-card !selected selected selected-subjects user-id anki-overlay !stats]
+  [incoming navigate! !editing-card !diff-card !selected selected selected-subjects user-id anki-overlay !stats
+   review-target]
   (e/client
     (let [{:keys [card visible?]}
           (e/with-cycle [previous nil]
             (card-slot-state previous user-id incoming))]
       (when card
         (LibraryCardRow card navigate! !editing-card !diff-card !selected selected selected-subjects
-          user-id (:pos card) visible? anki-overlay !stats)))))
+          user-id (:pos card) visible? anki-overlay !stats
+          (and visible? (= review-target (:pos card))))))))
 
 ;; Virtual-scrolled body. The table is ALWAYS mounted — it renders for every
 ;; card-count, including 0, and the empty-state message is an absolutely
@@ -1362,7 +1392,7 @@ bytecode cap in the :prod build, which dev compilation never emits.
 ;; the only virtual-scroll site with an overlay, and 10 others share that class.
 (e/defn CardsTableBody [cards-vec query-revision rows-view-key row-height font-sz filters-active? scroll-reset-key
                         navigate! !editing-card !diff-card !selected selected selected-subjects
-                        user-id anki-overlay !stats]
+                        user-id anki-overlay !stats !review]
   (e/client
     (dom/div
       ;; max-height caps the table at 10 rows, and the window follows it: 10 ×
@@ -1393,7 +1423,10 @@ bytecode cap in the :prod build, which dev compilation never emits.
             ;; sort and the offset are in the scope, so they add no row. The
             ;; filters are the ones the rows were READ with, not the current
             ;; ones: the query keeps the old rows while it runs again.
-            !seen (e/server (atom {}))]
+            !seen (e/server (atom {}))
+            review-target (lib-review/review-target (e/watch !review) rows-view-key)]
+        (ReviewNavigator row-member-ids visible-indexes anki-overlay rows-view-key filters-active?
+          dom/node row-height !review)
         (dom/props {:class "tape-scroll table-frame-body"
                     ;; C1c per-row transform positioning (see .tape-scroll in index.css):
                     ;; --count → table height (scroll range), --grid-cols → the row grid.
@@ -1417,7 +1450,7 @@ bytecode cap in the :prod build, which dev compilation never emits.
                               (window-cards cards-vec visible-indexes offset limit arrived)) limit)))]
             (e/for [slot slots]
               (LibraryCardSlot (:card slot) navigate! !editing-card !diff-card !selected
-                selected selected-subjects user-id anki-overlay !stats))))
+                selected selected-subjects user-id anki-overlay !stats review-target))))
         ;; Sibling overlay — never a branch that unmounts the table above.
         (when (zero? row-count)
           (dom/div
@@ -1449,7 +1482,7 @@ bytecode cap in the :prod build, which dev compilation never emits.
 ;; Fixed header + virtual-scrolled body pair.
 (e/defn CardsTables [user-id navigate! result row-height font-sz filters-active? scroll-reset-key
                      anki-overlay selected !selected !sort-col !sort-dir
-                     !editing-card !diff-card !stats]
+                     !editing-card !diff-card !stats !review]
   (e/client
     (let [cards-vec (e/server (vec (:cards result)))
           ;; Counts only. Both of these are ints on the wire; the row vector
@@ -1471,7 +1504,7 @@ bytecode cap in the :prod build, which dev compilation never emits.
       (CardsTableBody cards-vec (e/server (:card-revision result)) (e/server (:view-key result))
         row-height font-sz filters-active? scroll-reset-key
         navigate! !editing-card !diff-card !selected selected selected-subjects
-        user-id anki-overlay !stats))))
+        user-id anki-overlay !stats !review))))
 
 ;; Phase 3: selection + diff modal + bulk action state, plus the tables.
 ;; Owns the selection/bulk atoms; mounted on the query success branch.
@@ -1488,6 +1521,11 @@ bytecode cap in the :prod build, which dev compilation never emits.
           !bulk-phase (atom nil) bulk-phase (e/watch !bulk-phase)
           !scan-result (atom nil)
           !confirm-bulk-delete (atom false)
+          ;; Where Find next marked, suspended or remarked card last landed
+          ;; (freememo.library-cards-review/find-next).
+          !review (atom nil)
+          review-message (lib-review/review-message (e/watch !review)
+                           (e/server (:view-key result)))
           ;; The last reconcile's verdict, read server-side. Needs no Anki
           ;; connection, so the Keep Anki resolution stays available offline.
           conflicts (e/server
@@ -1502,14 +1540,14 @@ bytecode cap in the :prod build, which dev compilation never emits.
       ;; The action bar is always visible; its buttons disable at 0 selection.
       (dom/div
         (dom/props {:class "cards-summary"})
-        (CardsCountSummary result ov-status filter-pending?)
+        (CardsCountSummary result ov-status filter-pending? review-message)
         (BulkActionBar conflicts ov-status (some? bulk-phase)
           !selected !action-result
           !scan-result !bulk-phase !confirm-bulk-delete))
 
       (CardsTables user-id navigate! result row-height font-sz filters-active? scroll-reset-key
         anki-overlay selected !selected !sort-col !sort-dir
-        !editing-card !diff-card !stats))))
+        !editing-card !diff-card !stats !review))))
 
 ;; Everything downstream of the query result: edit modal, error branch,
 ;; selection region. Takes `result` from LibraryCardsView's gate — the query
@@ -1568,9 +1606,12 @@ bytecode cap in the :prod build, which dev compilation never emits.
       (review/overlay->filter-ids anki-overlay)
       no-overlay-ids)))
 
-(defn- build-query-opts [text kinds origins flags overlay-ids sort-col sort-dir]
+(defn- filters-active?* [text kinds origins flags doc]
+  (boolean (or (not (str/blank? text)) (seq kinds) (seq origins) (seq flags) doc)))
+
+(defn- build-query-opts [text kinds origins flags overlay-ids sort-col sort-dir doc]
   {:text text :kinds kinds :origins origins :flags flags
-   :overlay-ids overlay-ids :sort-col sort-col :sort-dir sort-dir})
+   :overlay-ids overlay-ids :sort-col sort-col :sort-dir sort-dir :doc doc})
 
 (e/defn LibraryCardsView [user-id navigate! refresh]
   (e/client
@@ -1594,6 +1635,11 @@ bytecode cap in the :prod build, which dev compilation never emits.
           !flags (atom (:flags initial)) flags (e/watch !flags)
           !sort-col (atom (:sort-col initial)) sort-col (e/watch !sort-col)
           !sort-dir (atom (:sort-dir initial)) sort-dir (e/watch !sort-dir)
+          ;; The Source Document filter: seeded from the URL, and set by the
+          ;; Viewer's palette command through a request, since Library stays
+          ;; mounted and reads its URL only once.
+          !doc (atom (:doc initial)) doc (e/watch !doc)
+          doc-requested (DocumentRequests !doc)
           !editing-card (atom nil)
           !ov-status (atom :idle) ov-status (e/watch !ov-status)
           !ov-payload (atom nil)
@@ -1611,14 +1657,14 @@ bytecode cap in the :prod build, which dev compilation never emits.
           anki-overlay (review-overlay/AnkiOverlay
                          user-id manifest !ov-status !ov-payload !check-tick)
           overlay-ids (OverlayIds origins flags anki-overlay)
-          opts (build-query-opts text-debounced kinds origins flags overlay-ids sort-col sort-dir)
+          opts (build-query-opts text-debounced kinds origins flags overlay-ids sort-col sort-dir doc)
           ;; URL sync — a side effect during binding evaluation, referenced by
           ;; the (when url-synced nil) below or Electric elides it. Driven by
           ;; `text` (instant), so the address bar tracks every keystroke while
           ;; the query waits for the debounce. replaceState only: no history
           ;; entries, hence no popstate listener anywhere in this view.
           url-synced (do (util/set-query-params!
-                           (filters->query text kinds origins flags sort-col sort-dir))
+                           (filters->query text kinds origins flags sort-col sort-dir doc))
                        true)
           ;; Identity of the filter set the client is currently ASKING for.
           ;; e/Offload is Offload-LATCH, whose contract is that "intermediate
@@ -1630,14 +1676,14 @@ bytecode cap in the :prod build, which dev compilation never emits.
           ;; (e/amb) and blank the one-batch gate — the teardown WP2 removed.
           opts-hash (hash opts)
           ;; Debounced text, so the empty-state message matches the rows.
-          filters-active? (or (not (str/blank? text-debounced)) (seq kinds) (seq origins) (seq flags))
+          filters-active? (filters-active?* text-debounced kinds origins flags doc)
           ;; Scroll resets to top only when the user navigates the list (search /
           ;; filter / sort), NOT on row-count churn from delete. Mirrors
           ;; knowledge-tree/DocumentTreeView's reset-key. Threaded down to the
           ;; CardsTableBody Scroll-window call.
           ;; Debounced text: keying on the instant value would snap the list to
           ;; the top on every keystroke, before the matching query had run.
-          scroll-reset-key [text-debounced kinds origins flags sort-col sort-dir]
+          scroll-reset-key [text-debounced kinds origins flags sort-col sort-dir doc]
           ;; Server-FORM binding, deliberately not an e/defn call: an e/defn's
           ;; return value materializes at the (client) call site, which shipped
           ;; the entire result map — every card row — to the browser on each
@@ -1661,6 +1707,7 @@ bytecode cap in the :prod build, which dev compilation never emits.
           filter-pending? (not= opts-hash (e/server (:opts-hash result)))]
       ;; Reference the URL side effect so Electric evaluates its binding.
       (when url-synced nil)
+      (when doc-requested nil)
       ;; One-batch gate: nothing mounts until the query result exists.
       ;; A solo-mounted sibling (e.g. the filter bar during the in-flight
       ;; window) is removed by the runtime when the result's children
@@ -1675,7 +1722,7 @@ bytecode cap in the :prod build, which dev compilation never emits.
       ;; re-mounted the view too — see OverlayIds.
       (when (some? success?)
         (CardsFilterBar navigate! ov-status (:text initial) !text !text-debounced !text-timer
-          !kinds !origins !flags !check-tick opts)
+          !kinds !origins !flags !check-tick opts doc (e/server (:doc-title result)) !doc)
         (CardsResultRegion user-id navigate! result anki-overlay ov-status
           filters-active? filter-pending? scroll-reset-key
           !sort-col !sort-dir !editing-card)))))

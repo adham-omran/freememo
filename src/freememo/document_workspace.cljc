@@ -75,6 +75,11 @@
       ;; nil here and the palette entry never shows.
       (bus/publish-ctx! {:export-topic-id (or dctx/pdf-root-id dctx/page-topic-id)})
       (e/on-unmount #(bus/retract-ctx! [:export-topic-id]))
+      ;; Open Library Cards for this document filters to the Source Document,
+      ;; whether Cards in Hierarchy is on or off
+      ;; (plans/supermemo-like-view-of-cards.md D9).
+      (bus/publish-ctx! {:cards-document-id dctx/root-topic-id})
+      (e/on-unmount #(bus/retract-ctx! [:cards-document-id]))
       (bus/publish-ctx! {:toggle-editor-pane! toggle-editor-pane!
                          :editor-hidden? editor-hidden?})
       (e/on-unmount #(bus/retract-ctx! [:toggle-editor-pane! :editor-hidden?]))

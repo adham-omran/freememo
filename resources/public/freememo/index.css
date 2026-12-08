@@ -6556,13 +6556,16 @@ html:has(.landing-layout) { scroll-behavior: smooth; }
 .card-table tr.card-anki-suspended td {
     background: rgba(245, 158, 11, 0.13);
 }
-.card-table tr.card-review-target td {
+.card-table tr.card-review-target td,
+.cards-table-body tr.card-review-target td {
     box-shadow: inset 0 2px var(--color-primary), inset 0 -2px var(--color-primary);
 }
-.card-table tr.card-review-target td:first-child {
+.card-table tr.card-review-target td:first-child,
+.cards-table-body tr.card-review-target td:first-child {
     box-shadow: inset 3px 0 var(--color-primary), inset 0 2px var(--color-primary), inset 0 -2px var(--color-primary);
 }
-.card-table tr.card-review-target td:last-child {
+.card-table tr.card-review-target td:last-child,
+.cards-table-body tr.card-review-target td:last-child {
     box-shadow: inset -3px 0 var(--color-primary), inset 0 2px var(--color-primary), inset 0 -2px var(--color-primary);
 }
 .card-review-message {
