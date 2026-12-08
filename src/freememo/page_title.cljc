@@ -13,6 +13,7 @@
    review all mount it and each titles itself differently."
   (:require [hyperfiddle.electric3 :as e]
             [freememo.page-title-format :as fmt]
+            [freememo.card-row-label :as card-label]
             #?(:clj [freememo.curriculum :as curriculum])
             #?(:clj [freememo.db :as db])
             #?(:clj [freememo.walkthrough :as walkthrough])
@@ -54,6 +55,17 @@
   #?(:clj (when (int? entity-id) (db/entity-label user-id entity-id))
      :cljs nil))
 
+(defn card-title*
+  "Post: the one-line label of a card the user owns, then its kind
+   (plans/supermemo-like-view-of-cards.md D3), or nil for a missing, unowned
+   or staged card and a non-integer id."
+  [_rev user-id card-id]
+  #?(:clj (when (int? card-id)
+            (when-let [card (db/get-card-for-user user-id card-id)]
+              (fmt/card-name (card-label/card-label card)
+                (card-label/kind-label (:flashcards/kind card)))))
+     :cljs nil))
+
 (defn write-title!
   "Pre: item-name is a page's name, or nil when its item does not exist.
    `local?` is true in a Local Install.
@@ -67,7 +79,8 @@
   "Title the browser tab after one subject.
 
    Pre: subject is `[:topic id]`, `[:curriculum id]`, `[:walkthrough id]`,
-   `[:entity id]`, `[:label tab-keyword]` or `:not-found`, and the caller is
+   `[:entity id]`, `[:card id]`, `[:label tab-keyword]` or `:not-found`, and
+   the caller is
    the one owner of
    the title on its route.
    Post: once the name is known, `document.title` reads `Name | FreeMemo`. A
@@ -75,7 +88,8 @@
    `:tree-mutations`, and a curriculum rename through `:curriculum-mutations`.
    A walkthrough is named after its repository, so it watches
    `:tree-mutations` too. An entity rename arrives through `:kg-mutations`, and
-   Not learned yet through `:question-mutations`.
+   Not learned yet through `:question-mutations`. A card edit arrives through
+   `:card-mutations`.
    Invariant: the call is the LAST form of the caller's body, never inside a
    `case`, so its effect is the body's value and gates no DOM."
   [user-id subject]
@@ -101,6 +115,9 @@
                     (let [rev (+ (e/watch (us/get-atom user-id :kg-mutations))
                                 (e/watch (us/get-atom user-id :question-mutations)))]
                       (e/Offload #(entity-title* rev user-id id))))
+          :card (e/server
+                  (let [rev (e/watch (us/get-atom user-id :card-mutations))]
+                    (e/Offload #(card-title* rev user-id id))))
           :label (get fmt/tab-labels id)
           nil)
         local?))))

@@ -14,6 +14,7 @@
    `holds-row!` below, so the menu waits for the result."
   (:require [freememo.anki-subtree-request :as anki-subtree]
             [freememo.card-components :as card-components]
+            [freememo.card-copy :as card-copy]
             [freememo.card-export-modal :as card-export]
             [freememo.command-bus :as bus]
             [freememo.command-targets :as targets]
@@ -114,6 +115,10 @@
 (bus/register-handler! :card-history
   (fn [_ctx target]
     (modals/open-card-history! (:history-scope (subject target)))))
+
+(bus/register-handler! :copy-card-row
+  (fn [_ctx target]
+    (card-copy/open-for-card! (:card-id (subject target)))))
 
 (bus/register-handler! :open-card-source-topic
   (fn [ctx target]

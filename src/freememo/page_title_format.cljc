@@ -49,6 +49,13 @@
   [display-name repo-title]
   (when (and display-name repo-title) (str display-name " (" repo-title ")")))
 
+(defn card-name
+  "The tab name of a card's Card Page (plans/supermemo-like-view-of-cards.md
+   D3): its one-line label (freememo.card-row-label), then its kind label in
+   parentheses, or nil when there is no such card."
+  [label kind-label]
+  (when (and label kind-label) (str label " (" kind-label " card)")))
+
 (def local-mark "Local")
 
 (defn page-title

@@ -67,7 +67,8 @@
 
 (defn update-group!
   "Replace a group's segment, clip, and geometry (see db/update-score-group!).
-   payload = {:group-id :start-ms :end-ms :clip-media-id :geometry}
+   payload = {:group-id :start-ms :end-ms :clip-media-id :geometry}, and an
+   optional :write-version? (default true, ADR-0011) that the update takes as is.
    Post: {:success true :group-id id} or {:success false :error}."
   [user-id payload]
   (try
@@ -77,7 +78,8 @@
     (let [result (db/update-score-group!
                    (assoc (select-keys payload [:group-id :start-ms :end-ms
                                                 :clip-media-id])
-                     :geometry (validate-geometry (:geometry payload))))]
+                     :geometry (validate-geometry (:geometry payload))
+                     :write-version? (:write-version? payload true)))]
       (assoc result :success true))
     (catch Exception e
       (tel/error! {:id ::update-group! :data {:group-id (:group-id payload)}} e)

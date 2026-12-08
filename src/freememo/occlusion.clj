@@ -120,7 +120,8 @@
 
 (defn update-group!
   "Full reconcile of a group edit (see db/reconcile-occlusion-group!).
-   payload = {:group-id :mode :geometry :io-fields}
+   payload = {:group-id :mode :geometry :io-fields}, and an optional
+   :write-version? (default true, ADR-0011) that the reconcile takes as is.
    Post: {:success true :added-ids [..] :removed [{:id :anki-note-id} ..]}."
   [user-id payload]
   (try
@@ -130,10 +131,40 @@
                    {:group-id (:group-id payload)
                     :mode (:mode payload)
                     :geometry (checked-geometry (:geometry payload))
-                    :io-fields (sanitize-io-fields (:io-fields payload))})]
+                    :io-fields (sanitize-io-fields (:io-fields payload))
+                    :write-version? (:write-version? payload true)})]
       (assoc result :success true))
     (catch Exception e
       (tel/error! {:id ::update-group! :data {:group-id (:group-id payload)}} e)
+      {:success false :error (.getMessage e)})))
+
+(defn update-group-fields!
+  "Write a group's six text fields and keep its masks: the Card Page's save
+   (plans/supermemo-like-view-of-cards.md D11, ticket 07).
+
+   The same writer as update-group!, the occlusion modal's, so the fields are
+   sanitized here, reach every card of the group, write the group's
+   `occlusion_group` version and restamp each card's digest. The geometry and
+   mode are not taken from the caller: the reconcile reads the stored ones
+   inside its transaction (`:keep-geometry?`), so a text save can never move,
+   drop or re-add a mask, even one the modal saved a moment before.
+
+   payload = {:group-id :io-fields}, and an optional :write-version? (default
+   true, ADR-0011).
+   Post: {:success true :added-ids [] :removed []} or {:success false :error}.
+         Another account's group writes nothing."
+  [user-id payload]
+  (try
+    (when-not (= user-id (db/occlusion-group-owner (:group-id payload)))
+      (throw (ex-info "Not authorized for this group" {:type ::not-owner})))
+    (let [result (db/reconcile-occlusion-group!
+                   {:group-id (:group-id payload)
+                    :keep-geometry? true
+                    :io-fields (sanitize-io-fields (:io-fields payload))
+                    :write-version? (:write-version? payload true)})]
+      (assoc result :success true))
+    (catch Exception e
+      (tel/error! {:id ::update-group-fields! :data {:group-id (:group-id payload)}} e)
       {:success false :error (.getMessage e)})))
 
 (defn duplicate-group!

@@ -7493,6 +7493,11 @@
 ;; Flashcard operations
 ;; ---------------------------------------------------------------------------
 
+(def ^:private occlusion-mask-count-sql
+  "The SQL text of occlusion-mask-count-expr, for a query built as a string
+   (get-hierarchy-shown-topics). One copy, so the two cannot drift."
+  "jsonb_array_length(coalesce(og.geometry->'rects', '[]'::jsonb))")
+
 (def ^:private occlusion-mask-count-expr
   "Rects in the whole group — the masks the card tables render as
    \"Occlusion: N masks → M cards\", where M is the group's row count and this
@@ -7500,7 +7505,7 @@
    to ONE row (freememo.card-rows), so no row stands for a single ordinal any
    more. 0 for non-occlusion rows: og.geometry is NULL there, so the coalesce
    yields an empty array."
-  [:raw "jsonb_array_length(coalesce(og.geometry->'rects', '[]'::jsonb))"])
+  [:raw occlusion-mask-count-sql])
 
 (def ^:private card-group-selects
   "Occlusion/score group columns, projected by every query that returns whole
@@ -8263,6 +8268,35 @@
                              [:= :root.user_id user-id]
                              [:= :f.id [:any [:lift (long-array card-ids)]]]]})))))
 
+(defn get-card-for-user
+  "One card for its Card Page (plans/supermemo-like-view-of-cards.md D3).
+
+   Pre : card-id is an integer (navigation/route-id); a route never passes a
+         word.
+   Post: the whole flashcard row, as get-flashcards-by-ids gives it, plus
+         :page_number, or nil. nil for a missing id, another account's card,
+         and a card whose topic or Source Document is staged for delete, so
+         the caller's Not Found Page leaks nothing about which. A deleted
+         document took its cards with it (ON DELETE CASCADE)."
+  [user-id card-id]
+  (some-> (jdbc/execute-one! ds
+            (sql/format {:select (into [[:f.*]
+                                        [[:coalesce :t.page_number :parent.page_number] :page_number]]
+                                   card-group-selects)
+                         :from [[:flashcards :f]]
+                         :join [[:topics :t] [:= :f.topic_id :t.id]
+                                [:topics :root] [:= :f.root_topic_id :root.id]]
+                         :left-join [[:topics :parent] [:= :t.parent_id :parent.id]
+                                     [:occlusion_groups :og] [:= :f.occlusion_group_id :og.id]
+                                     [:score_groups :sg] [:= :f.score_group_id :sg.id]]
+                         :where [:and
+                                 [:= :root.user_id user-id]
+                                 [:= :f.id card-id]
+                                 [:is :t.staged_delete_id nil]
+                                 [:is :root.staged_delete_id nil]]}))
+    normalize-flashcard-row
+    strip-foreign-jsonb))
+
 (defn- fully-deleted-groups-of
   "Rows of `group-table` that deleting `card-ids` would leave with no member.
    fk-col is the flashcards column referencing that table (unqualified keyword).
@@ -8757,39 +8791,46 @@
          columns, verbatim), and the card holds the new values — atomically.
          An unchanged save writes no version row and still bumps updated_at, so
          updated_at does NOT imply the card has history.
+         With `:write-version? false` in `opts`, no version row is written even
+         for a change, and the card, its digest and updated_at are still
+         written. A Card Page save after the first of its visit passes it
+         (ADR-0011, `freememo.card-visit`). The 3-arity and every other caller
+         write the version, one per Save.
    Inv:  card_versions never holds the current rendition.
    No-op (0 rows, no version) when the card is not `user-id`'s.
    Returns {:updated? bool :versioned? bool}."
-  [user-id card-id fields]
-  (assert (every? (set card-content-columns) (keys fields))
-    (str "update-flashcard-versioned! got non-content keys "
-      (vec (remove (set card-content-columns) (keys fields)))))
-  (jdbc/with-transaction [tx ds]
-    (if-let [old (jdbc/execute-one! tx
-                   ["SELECT id, kind, root_topic_id, question, answer, cloze, overlapping
-                     FROM flashcards
-                     WHERE id = ? AND root_topic_id IN (SELECT id FROM topics WHERE user_id = ?)
-                     FOR UPDATE"
-                    card-id user-id])]
-      (let [changed? (card-content-changed? old fields)]
-        (when changed?
-          (insert-card-version! tx
-            (into {:root_topic_id (:flashcards/root_topic_id old)
-                   :scope_type "card"
-                   :scope_id card-id
-                   :kind (:flashcards/kind old)}
-              (map (fn [k] [k (get old (keyword "flashcards" (name k)))]))
-              card-content-columns)))
-        (jdbc/execute-one! tx
-          (sql/format {:update :flashcards
-                       :set (cond-> (assoc fields :updated_at [:now])
-                              (contains? fields :overlapping) (update :overlapping ->jsonb))
-                       :where [:= :id card-id]}))
-        ;; Same transaction as the version row and the content write, so the
-        ;; digest can never describe a rendition that was rolled back.
-        (restamp-card-digests! tx [card-id])
-        {:updated? true :versioned? changed?})
-      {:updated? false :versioned? false})))
+  ([user-id card-id fields]
+   (update-flashcard-versioned! user-id card-id fields {:write-version? true}))
+  ([user-id card-id fields {:keys [write-version?] :or {write-version? true}}]
+   (assert (every? (set card-content-columns) (keys fields))
+     (str "update-flashcard-versioned! got non-content keys "
+       (vec (remove (set card-content-columns) (keys fields)))))
+   (jdbc/with-transaction [tx ds]
+     (if-let [old (jdbc/execute-one! tx
+                    ["SELECT id, kind, root_topic_id, question, answer, cloze, overlapping
+                      FROM flashcards
+                      WHERE id = ? AND root_topic_id IN (SELECT id FROM topics WHERE user_id = ?)
+                      FOR UPDATE"
+                     card-id user-id])]
+       (let [changed? (boolean (and write-version? (card-content-changed? old fields)))]
+         (when changed?
+           (insert-card-version! tx
+             (into {:root_topic_id (:flashcards/root_topic_id old)
+                    :scope_type "card"
+                    :scope_id card-id
+                    :kind (:flashcards/kind old)}
+               (map (fn [k] [k (get old (keyword "flashcards" (name k)))]))
+               card-content-columns)))
+         (jdbc/execute-one! tx
+           (sql/format {:update :flashcards
+                        :set (cond-> (assoc fields :updated_at [:now])
+                               (contains? fields :overlapping) (update :overlapping ->jsonb))
+                        :where [:= :id card-id]}))
+         ;; Same transaction as the version row and the content write, so the
+         ;; digest can never describe a rendition that was rolled back.
+         (restamp-card-digests! tx [card-id])
+         {:updated? true :versioned? changed?})
+       {:updated? false :versioned? false}))))
 
 (def max-versions-read
   "Read cap for one history view. Retention is unbounded by design, so without
@@ -8959,6 +9000,15 @@
     (jdbc/execute-one! ds
       ["SELECT * FROM occlusion_groups WHERE id = ?" group-id])))
 
+(defn get-occlusion-group-card-ids
+  "Ids of the cards of occlusion group `group-id`, ascending: the delete unit
+   of the group's row (card-rows/collapse-groups orders :member-ids so). The
+   order is a stable tie-break, not time (synced-ids). [] when none."
+  [group-id]
+  (mapv :flashcards/id
+    (jdbc/execute! ds
+      ["SELECT id FROM flashcards WHERE occlusion_group_id = ? ORDER BY id" group-id])))
+
 (defn get-occlusion-groups-by-ids
   "Map of group-id -> group row (geometry parsed). Empty ids → {}."
   [group-ids]
@@ -9034,15 +9084,28 @@
    io-fields overwrite every surviving row, and every surviving row gets
    updated_at=now — geometry dirtiness is group-scoped because hide-all
    question masks embed the whole rect set.
+   `:write-version?` (default true) false writes no `occlusion_group` version
+   row for a change. A Card Page save after the first of its visit passes it
+   (ADR-0011, `freememo.card-visit`).
+   `:keep-geometry?` true ignores :mode and :geometry and keeps the stored
+   ones, read under the row lock, so a text-only save (the Card Page,
+   occlusion/update-group-fields!) never writes a mask set it read earlier.
+   Every surviving and added row's digest is restamped in the transaction,
+   so an io_fields change reads unsynced (restamp-card-digests!).
    Returns {:group-id .. :added-ids [..]
             :removed [{:id .. :anki-note-id ..} ..]}."
-  [{:keys [group-id mode geometry io-fields]}]
+  [{:keys [group-id mode geometry io-fields write-version? keep-geometry?]
+    :or {write-version? true}}]
   (jdbc/with-transaction [tx ds]
     (let [group (jdbc/execute-one! tx
                   ["SELECT * FROM occlusion_groups WHERE id = ? FOR UPDATE" group-id])]
       (when-not group
         (throw (ex-info "Occlusion group not found" {:group-id group-id})))
-      (let [next0 (:occlusion_groups/next_ordinal group)
+      (let [mode (if keep-geometry? (:occlusion_groups/mode group) mode)
+            geometry (if keep-geometry?
+                       (pgobject->clj (:occlusion_groups/geometry group))
+                       geometry)
+            next0 (:occlusion_groups/next_ordinal group)
             ;; ORDER BY mask_ordinal: `template` below supplies the io_fields
             ;; that get LOGGED as history and drives the change comparison, and
             ;; an Anki pull can diverge io_fields per row
@@ -9087,7 +9150,7 @@
                    {:group-id group-id})))
         ;; History is logged AFTER the guards: an edit that aborts must not
         ;; leave a version row claiming a rendition was superseded.
-        (when (and group-changed? template)
+        (when (and write-version? group-changed? template)
           (insert-card-version! tx
             {:root_topic_id (:flashcards/root_topic_id template)
              :scope_type "occlusion_group"
@@ -9126,6 +9189,14 @@
                                                 :io_fields (->jsonb io-fields')}]
                                       :returning [:id]}))))
                 added-ordinals)]
+          ;; io_fields is a digest column (anki-digest/local-parts), so the
+          ;; rows this edit kept or added owe a restamp in this transaction.
+          (restamp-card-digests! tx
+            (into (vec (keep (fn [r]
+                               (when (contains? kept-ordinals (:flashcards/mask_ordinal r))
+                                 (:flashcards/id r)))
+                         existing))
+              added-ids))
           (jdbc/execute-one! tx
             (sql/format {:update :occlusion_groups
                          :set {:mode mode
@@ -9252,8 +9323,12 @@
    re-assigned 1..N — crops are regenerated media, nothing binds to old
    ordinals). Directions are fixed at creation; the edit dirties every card
    row so the next push re-uploads media and re-builds both notes.
+   `:write-version?` (default true) false writes no `score_group` version row
+   for a change. A Card Page save after the first of its visit passes it
+   (ADR-0011, `freememo.card-visit`).
    Returns {:group-id id}."
-  [{:keys [group-id start-ms end-ms clip-media-id geometry]}]
+  [{:keys [group-id start-ms end-ms clip-media-id geometry write-version?]
+    :or {write-version? true}}]
   (jdbc/with-transaction [tx ds]
     (let [old (jdbc/execute-one! tx
                 ["SELECT * FROM score_groups WHERE id = ? FOR UPDATE" group-id])]
@@ -9278,7 +9353,7 @@
                               [(:score_groups/start_ms old) start-ms]
                               [(:score_groups/end_ms old) end-ms]
                               [(:score_groups/clip_media_id old) clip-media-id]])]
-        (when (and group-changed? owner)
+        (when (and write-version? group-changed? owner)
           (insert-card-version! tx
             {:root_topic_id (:flashcards/root_topic_id owner)
              :scope_type "score_group"
@@ -10218,6 +10293,39 @@
       ORDER BY t.parent_id ASC NULLS FIRST, t.page_number ASC NULLS LAST, t.id ASC")
       root-id user-id])))
 
+(def ^:private hierarchy-card-label-src-sql
+  "A card's label source for a Hierarchy Panel card row
+   (freememo.card-row-label), never its whole body. Each `left()` reads a
+   detoasted value (`|| ''`), so a prefix never slices a multi-byte character
+   (.claude/rules/database.md, `left()` over TOASTed text)."
+  "CASE f.kind
+     WHEN 'cloze' THEN left(coalesce(f.cloze, '') || '', 400)
+     WHEN 'overlapping' THEN left(coalesce(nullif(f.overlapping->>'question', ''),
+                                           f.overlapping->'items'->>0, '') || '', 400)
+     WHEN 'occlusion' THEN left(coalesce(f.io_fields->>'header', '') || '', 400)
+     WHEN 'score' THEN ''
+     ELSE left(coalesce(f.question, '') || '', 400)
+   END")
+
+(defn- hierarchy-card-row
+  "One card of a topic row's `cards` JSON as a card row:
+   the flashcards keys card-rows and card-components read, plus :label_src,
+   :occlusion_mask_count and :created (epoch seconds, for the merge of a
+   flattened page's cards)."
+  [m]
+  {:flashcards/id (:id m)
+   :flashcards/topic_id (:topic_id m)
+   :flashcards/kind (:kind m)
+   :flashcards/occlusion_group_id (:occlusion_group_id m)
+   :flashcards/score_group_id (:score_group_id m)
+   :flashcards/score_direction (:score_direction m)
+   :flashcards/anki_note_id (:anki_note_id m)
+   :flashcards/local_current_digest (:local_current_digest m)
+   :flashcards/local_baseline_digest (:local_baseline_digest m)
+   :label_src (:label_src m)
+   :occlusion_mask_count (:occlusion_mask_count m)
+   :created (:created m)})
+
 (defn get-hierarchy-shown-topics
   "The topics the Hierarchy Panel shows for `open-topic-id`, and no others.
 
@@ -10228,6 +10336,15 @@
    extracts in its place). So the cost follows the rows the panel can show,
    not the size of the root (plans/hierarchy-needs-to-be-virtual-scroll-and-only-what.md).
 
+   `cards?` is Cards in Hierarchy (plans/supermemo-like-view-of-cards.md D10,
+   D22). With it, every row also carries :has_cards, and each open topic
+   carries :cards, its own cards oldest first (created time, then id as a
+   tie-break), read in the same statement. A card row holds only what a panel
+   row needs (hierarchy-card-row), never a whole card body. A topic that is
+   not open carries no cards, so the read still follows the rows shown. A
+   page's cards come on the page's row, and build-rows lists them under the
+   Source Document with the page's extracts (D7).
+
    Pre : columns are `topics` column keywords written in code. They reach the
          SQL text, so they never come from a request. expanded-ids is a
          collection of ids. It is one array parameter.
@@ -10236,13 +10353,50 @@
          whose parent_id is nil. Empty when the root fails those filters.
          Each row carries :has_children, true when a child passes the same
          filters, whether or not it was read.
+         With cards?, only cards under a root that the user owns are read.
          The order is get-subtree's: parent_id, page_number, id.
    Invariant: the walk down never leaves the root and never passes a topic
          that fails the filters, so an expanded id under a collapsed parent,
          in another root or of another user adds no row."
-  [user-id open-topic-id expanded-ids columns]
-  (jdbc/execute! ds
-    [(str "WITH RECURSIVE
+  ([user-id open-topic-id expanded-ids columns]
+   (get-hierarchy-shown-topics user-id open-topic-id expanded-ids columns false))
+  ([user-id open-topic-id expanded-ids columns cards?]
+   (let [open-sql "(s.parent_id IS NULL
+                 OR s.id IN (SELECT id FROM path)
+                 OR s.id = ANY(?)
+                 OR (s.kind = 'page'
+                     AND s.parent_id IN (SELECT id FROM root
+                                         WHERE kind IN ('pdf', 'epub', 'web', 'wikipedia'))))"
+         ;; Cards belong to a user through their root topic
+         ;; (get-flashcards-by-ids). The root CTE admits a root with no user,
+         ;; so the card parts check the owner themselves.
+         owned-root-sql "EXISTS (SELECT 1 FROM root r JOIN topics rt ON rt.id = r.id
+                                 WHERE rt.user_id = ?)"
+         card-sql (when cards?
+                    (str ",
+             EXISTS (
+               SELECT 1 FROM flashcards f WHERE f.topic_id = t.id
+             ) AND " owned-root-sql " AS has_cards,
+             CASE WHEN " owned-root-sql " AND " open-sql " THEN (
+               SELECT coalesce(jsonb_agg(jsonb_build_object(
+                        'id', f.id, 'topic_id', f.topic_id, 'kind', f.kind,
+                        'occlusion_group_id', f.occlusion_group_id,
+                        'score_group_id', f.score_group_id,
+                        'score_direction', f.score_direction,
+                        'anki_note_id', f.anki_note_id,
+                        'local_current_digest', f.local_current_digest,
+                        'local_baseline_digest', f.local_baseline_digest,
+                        'label_src', " hierarchy-card-label-src-sql ",
+                        'occlusion_mask_count', " occlusion-mask-count-sql ",
+                        'created', extract(epoch FROM f.created_at))
+                        ORDER BY f.created_at ASC NULLS FIRST, f.id ASC), '[]'::jsonb)
+               FROM flashcards f
+               LEFT JOIN occlusion_groups og ON og.id = f.occlusion_group_id
+               WHERE f.topic_id = t.id
+             ) END AS cards"))
+         rows (jdbc/execute! ds
+                (into
+                  [(str "WITH RECURSIVE
         up(id, parent_id) AS (
           SELECT id, parent_id FROM topics WHERE id = ?
           UNION
@@ -10273,12 +10427,7 @@
           JOIN shown s ON c.parent_id = s.id
           WHERE (c.user_id = ? OR c.user_id IS NULL)
             AND c.staged_delete_id IS NULL
-            AND (s.parent_id IS NULL
-                 OR s.id IN (SELECT id FROM path)
-                 OR s.id = ANY(?)
-                 OR (s.kind = 'page'
-                     AND s.parent_id IN (SELECT id FROM root
-                                         WHERE kind IN ('pdf', 'epub', 'web', 'wikipedia'))))
+            AND " open-sql "
         )
       SELECT " (str/join ", " (map #(str "t." (name %)) columns)) ",
              EXISTS (
@@ -10286,18 +10435,29 @@
                WHERE child.parent_id = t.id
                  AND child.staged_delete_id IS NULL
                  AND (child.user_id = ? OR child.user_id IS NULL)
-             ) AS has_children
+             ) AS has_children" card-sql "
       FROM topics t
       JOIN shown s ON t.id = s.id
       ORDER BY t.parent_id ASC NULLS FIRST, t.page_number ASC NULLS LAST, t.id ASC")
-     ;; In text order: up, root, path (start, step), shown (filter,
-     ;; expanded ids), has_children.
-     open-topic-id
-     user-id
-     open-topic-id user-id
-     user-id
-     user-id (long-array (or expanded-ids []))
-     user-id]))
+                   ;; In text order: up, root, path (start, step), shown
+                   ;; (filter, expanded ids), has_children, then with cards?:
+                   ;; has_cards (owner), cards (owner, expanded ids).
+                   open-topic-id
+                   user-id
+                   open-topic-id user-id
+                   user-id
+                   user-id (long-array (or expanded-ids []))
+                   user-id]
+                  (when cards?
+                    [user-id
+                     user-id (long-array (or expanded-ids []))])))]
+     (if cards?
+       (mapv (fn [row]
+               (let [cards (pgobject->clj (:cards row))]
+                 (cond-> (dissoc row :cards)
+                   (some? cards) (assoc :cards (mapv hierarchy-card-row cards)))))
+         rows)
+       rows))))
 
 ;; ---------------------------------------------------------------------------
 ;; Media registry — per-user blobs (images today)

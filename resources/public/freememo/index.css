@@ -5118,6 +5118,40 @@ html:has(.landing-layout) { scroll-behavior: smooth; }
     border-color: var(--color-primary-hover, #1d4ed8);
 }
 
+/* Cards in Hierarchy switch in the Hierarchy Panel header
+   (plans/supermemo-like-view-of-cards.md D17). Filled while the mode is on. */
+.side-panel__mode-toggle {
+    flex-shrink: 0;
+    margin-right: 6px;
+    min-height: 24px;
+    border: 1px solid var(--color-border);
+    background: transparent;
+    color: var(--color-text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 4px 6px;
+    border-radius: var(--radius-sm, 4px);
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.side-panel__mode-toggle:hover { background: var(--color-bg-subtle); }
+
+.side-panel__mode-toggle--on {
+    background: var(--color-primary, #2563eb);
+    border-color: var(--color-primary, #2563eb);
+    color: #fff;
+}
+
+/* Ties `:hover` at (0,2,0), so it stays after the rule above, as for
+   `.side-panel__tab--active:hover`. */
+.side-panel__mode-toggle--on:hover {
+    background: var(--color-primary-hover, #1d4ed8);
+    border-color: var(--color-primary-hover, #1d4ed8);
+}
+
 /* AI assistant tab body: fills the panel, transcript scrolls, composer pinned. */
 .assistant-panel {
     display: flex;
@@ -6259,7 +6293,7 @@ html:has(.landing-layout) { scroll-behavior: smooth; }
     padding: 0.1em 0.35em;
     border: 1px solid var(--color-border);
     border-radius: 3px;
-    background: var(--color-bg);
+    background: var(--color-bg-primary);
 }
 
 .assistant-evidence__source {
@@ -6522,13 +6556,16 @@ html:has(.landing-layout) { scroll-behavior: smooth; }
 .card-table tr.card-anki-suspended td {
     background: rgba(245, 158, 11, 0.13);
 }
-.card-table tr.card-review-target td {
+.card-table tr.card-review-target td,
+.cards-table-body tr.card-review-target td {
     box-shadow: inset 0 2px var(--color-primary), inset 0 -2px var(--color-primary);
 }
-.card-table tr.card-review-target td:first-child {
+.card-table tr.card-review-target td:first-child,
+.cards-table-body tr.card-review-target td:first-child {
     box-shadow: inset 3px 0 var(--color-primary), inset 0 2px var(--color-primary), inset 0 -2px var(--color-primary);
 }
-.card-table tr.card-review-target td:last-child {
+.card-table tr.card-review-target td:last-child,
+.cards-table-body tr.card-review-target td:last-child {
     box-shadow: inset -3px 0 var(--color-primary), inset 0 2px var(--color-primary), inset 0 -2px var(--color-primary);
 }
 .card-review-message {
@@ -7440,6 +7477,17 @@ form[aria-busy="true"] {
     color: var(--color-text-primary);
 }
 .hierarchy-row-cell--done .hierarchy-row-title { text-decoration: line-through; }
+/* A card row under Cards in Hierarchy (HierarchyCardRow). A click opens its
+   Card Page, except on the row of the card already open. Its badge is a .type-badge-<kind> modifier. */
+.hierarchy-row-cell--card { cursor: pointer; }
+.hierarchy-row-cell--card.hierarchy-row-cell--current { cursor: default; }
+.hierarchy-row-cell--card .type-badge { flex-shrink: 0; }
+/* The Card Table's unsynced dot, as a class: the warning colour. */
+.hierarchy-row-unsynced {
+    flex-shrink: 0;
+    font-size: 10px;
+    color: var(--color-warning);
+}
 
 /* ── Accessibility (WCAG 2.2 AA pass) ────────────────────────── */
 
@@ -10651,4 +10699,124 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
 .source-line:focus-visible {
     outline: 2px solid var(--color-primary);
     outline-offset: -2px;
+}
+
+/* The Card Page (freememo.card-page, plans/supermemo-like-view-of-cards.md
+   D12): the Hierarchy Panel on the left, the card's bar and fields where the
+   topic body would be. */
+.card-page {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    padding: var(--sp-4) var(--sp-6);
+    gap: var(--sp-4);
+}
+/* In a Learn Session or a Subset Review the Card Page lies over the topic
+   body, which stays mounted and laid out but hidden, so Back to topic shows
+   it as it was (D8, freememo.session-card). */
+.content-column--card > :not(.session-card-page) { visibility: hidden; }
+.session-card-page {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    background: var(--color-bg-primary);
+}
+.card-page__bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--color-border);
+    font-size: 13px;
+}
+.card-page__sync { color: var(--color-text-secondary); margin-right: auto; }
+.card-page__sync--unsynced,
+.card-page__sync--modified { color: var(--color-warning); }
+/* The actions (History, Copy, Delete, Open topic) sit at the right, after
+   the sync state's auto margin: History and Copy are absent on some kinds. */
+.card-page__fields,
+.card-page__field-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+}
+.card-page__field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+}
+.card-page__label {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--color-text-secondary);
+}
+/* An Overlapping card's list: one field per item, Remove beside each
+   (freememo.card-page-overlapping). */
+.card-page__items {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+}
+.card-page__item {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+}
+.card-page__item-editor {
+    flex: 1;
+    min-width: 0;
+}
+.card-page__add-item { align-self: flex-start; }
+.card-page__settings {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-4);
+    font-size: 13px;
+}
+.card-page__setting {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+}
+.card-page__before { width: 4.5em; }
+.card-page__later {
+    margin: 0;
+    color: var(--color-text-secondary);
+    font-size: 14px;
+}
+/* An Occlusion group's image and masks, read only, and a Score card's media
+   (freememo.card-page-groups). */
+.card-page__media:empty { display: none; }
+.card-page__media-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+}
+.card-page__occlusion-image { max-width: 100%; }
+.card-page__score-clip {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+    font-size: 13px;
+    color: var(--color-text-secondary);
+}
+.card-page__score-crops {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+}
+.card-page__score-crop {
+    max-width: 100%;
+    max-height: 240px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
 }

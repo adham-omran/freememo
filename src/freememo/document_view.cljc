@@ -32,6 +32,8 @@
    [freememo.document-options :refer [DocumentOptionsModal]]
    [freememo.document-options-targets :as doc-options-targets]
    [freememo.navigation :as nav]
+   [freememo.card-page :refer [SessionCardPage]]
+   [freememo.session-card :as session-card]
    [freememo.util :as util]))
 
 (e/defn PdfPaneFrame
@@ -198,8 +200,15 @@
 (e/defn ContentColumn
   "Middle content column of a document view: the PdfPane/EditorPane split, laid
    out as a row (left-right) or column (top-bottom). Own e/defn for the 64KB
-   method cap. Reads ambient doc-context; PdfSplitPane reads it too."
-  []
+   method cap. Reads ambient doc-context; PdfSplitPane reads it too.
+
+   `session-card-id` is nil, or in a Learn Session or a Subset Review the card
+   whose Card Page shows in place of the topic body (D8 of
+   plans/supermemo-like-view-of-cards.md). The body stays mounted and is
+   hidden in CSS under the page, like the editor toggle: Quill, its Pending
+   Edit, the PDF pane and the scroll survive, so Back to topic shows the
+   body as it was, and Next still saves the topic's edit first."
+  [session-card-id]
   (e/client
     (let [user-id dctx/user-id page-topic-id dctx/page-topic-id kind dctx/kind
           is-pdf? dctx/is-pdf? top-bottom? dctx/top-bottom?
@@ -214,7 +223,9 @@
                            (walkthrough-state/open-on (e/watch walkthrough-state/!route)
                              page-topic-id))]
       (dom/div
-        (dom/props {:style {:flex "1" :display "flex" :flex-direction "column"
+        (dom/props {:class (session-card/content-class session-card-id)
+                    :style {:flex "1" :display "flex" :flex-direction "column"
+                            :position "relative"
                             :min-width "0" :min-height "0" :overflow "hidden"}})
         ;; Score topics: waveform strip across the top of the content column;
         ;; the audio segment picked here pairs with notation rects for cards.
@@ -280,7 +291,11 @@
               (cond
                 dctx/is-poem? (PoemPane)
                 (= kind "gdoc-snapshot") (GdocSnapshotPane)
-                :else (EditorPane)))))))))
+                :else (EditorPane)))))
+        ;; A session's card, over the hidden body (D8). Last form: it gates
+        ;; nothing before it.
+        (when session-card-id
+          (SessionCardPage user-id session-card-id navigate!))))))
 
 (e/defn DocumentColumns
   "Resizable top region of a document view: left panel, content, and optional
@@ -292,7 +307,11 @@
     (let [user-id dctx/user-id page-topic-id dctx/page-topic-id
           root-topic-id dctx/root-topic-id navigate! dctx/navigate!
           is-pdf? dctx/is-pdf? top-pct dctx/top-pct
-          target-page dctx/target-page !nav-target dctx/!nav-target]
+          target-page dctx/target-page !nav-target dctx/!nav-target
+          in-session? (some? dctx/queue-ctx)
+          session-card-id (when in-session?
+                            (session-card/shown (e/watch session-card/!state) page-topic-id))
+          open-card! (session-card/opener in-session? page-topic-id)]
       (dom/div
         ;; The content region fills the workspace when the card table is closed.
         ;; The height lives in CSS, not inline, so a phone rule can release it
@@ -306,12 +325,14 @@
         (when target-page (reset! !nav-target nil))
 
         ;; LEFT: hierarchy side panel. Viewer commands can reveal it at every
-        ;; viewport, including the mobile Learn reader.
+        ;; viewport, including the mobile Learn reader. In a Learn Session or
+        ;; a Subset Review (a queue context) a card row shows the card in
+        ;; place of the body, and its row is current (D8).
         (HierarchySidePanel user-id page-topic-id root-topic-id navigate!
-          (when is-pdf? !nav-target))
+          (when is-pdf? !nav-target) session-card-id open-card!)
 
         ;; MIDDLE: content column.
-        (ContentColumn)
+        (ContentColumn session-card-id)
 
         ;; RIGHT: collapsible assistant panel.
         (when show-assistant?
