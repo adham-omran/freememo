@@ -10,6 +10,7 @@
    Inside a pointer-events: none Overlay\"), and later in DOM order, so it
    paints over a card modal at the same z-index."
   (:require [hyperfiddle.electric3 :as e]
+            [freememo.card-copy :refer [CardCopyHost]]
             [freememo.card-export-modal :refer [CardExportModal]]
             [freememo.card-history-modal :refer [CardHistoryModal]]
             [freememo.document-options :refer [DocumentOptionsModal]]
@@ -58,4 +59,6 @@
         (DocumentOptionsModal user-id
           {:root-id topic-id :bib-id topic-id :review-id topic-id :item-id topic-id}
           pdf? !document-options-open? nil false)))
-    (CardExportModal user-id)))
+    (CardExportModal user-id)
+    ;; A card row's Copy… and the Card Page's Copy (freememo.card-copy).
+    (CardCopyHost user-id)))

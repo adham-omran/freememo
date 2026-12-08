@@ -3,6 +3,7 @@
   (:require
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
+   [freememo.card-target :as card-target]
    [freememo.context-menu-surface :as menu-surface]
    [freememo.a11y :as a11y]
    [freememo.tooltip :as tooltip]
@@ -338,15 +339,12 @@
                                          :topic-id topic-id :root-topic-id root-topic-id})]
                              (log/log-debug (str "Edit card clicked id=" id " kind=" kind))
                              (reset! !editing-card data)))
-              ;; Context menu (plans/custom-context-menu.md 4.3.2). A score
-              ;; card keeps no edit history.
-              target {:kind :card
-                      :subjects [{:member-ids (vec member-ids)
-                                  :topic-id topic-id
-                                  :history-scope (cond occ? [:occlusion-group group-id]
-                                                   score? nil
-                                                   :else [:card id])}]
-                      :surface {:origin :viewer :edit-card! edit-card!}}]
+              ;; Context menu (plans/custom-context-menu.md 4.3.2). The
+              ;; Hierarchy Panel's card row and the Card Page build the same
+              ;; target (freememo.card-target). A score card keeps no edit
+              ;; history.
+              target (card-target/card-target (card-target/card-subject view)
+                       :viewer edit-card!)]
         (dom/tr
           (dom/props {:class (str (review/row-class anki-flags)
                                (when review-target? " card-review-target"))

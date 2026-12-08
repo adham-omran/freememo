@@ -22,7 +22,7 @@
 (deftest the-subtree-read-names-its-columns
   (let [!columns (atom ::not-called)
         !old-reads (atom [])]
-    (with-redefs [db/get-hierarchy-shown-topics (fn [_ _ _ columns] (reset! !columns columns) [])
+    (with-redefs [db/get-hierarchy-shown-topics (fn [_ _ _ columns & _] (reset! !columns columns) [])
                   db/get-root-topic-id (fn [& _] (swap! !old-reads conj :get-root-topic-id) 1)
                   db/get-topic (fn [& _] (swap! !old-reads conj :get-topic) nil)
                   db/get-subtree (fn [& _] (swap! !old-reads conj :get-subtree) [])]

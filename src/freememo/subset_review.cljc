@@ -6,6 +6,7 @@
    [freememo.topic-page :refer [TopicPage]]
    [freememo.rich-text-editor :as editor]
    [freememo.save-first :as save-first]
+   [freememo.session-card :as session-card]
    #?(:clj [freememo.db :as db])
    #?(:clj [freememo.read-region :as read-region])
    #?(:clj [freememo.user-state :as us])))
@@ -108,9 +109,13 @@
           ;; The tap captures the topic, its due flag and its Pending Edit.
           ;; One Offload saves the edit, then writes the schedule, and bumps
           ;; no refresh channel (next-topic*, D17 to D20).
+          ;; A card shown in place of the body writes its Pending Edit
+          ;; first, then the body shows again (D8, session-card/leave-shown!).
           (let [event (dom/On "click"
-                        (fn [e] (tap-next! !gate topic-id outstanding? body-kind? user-id
-                                  (.-timeStamp e)))
+                        (fn [e]
+                          (session-card/leave-shown!)
+                          (tap-next! !gate topic-id outstanding? body-kind? user-id
+                            (.-timeStamp e)))
                         nil)
                 [t _error] (e/Token event)]
             (when t
@@ -192,6 +197,8 @@
           remaining (e/server (remaining-queue queue-vec passed))
           left (e/server (count remaining))
           reviewed (+ (count passed) done-count)]
+      ;; A card opened in this session shows no more once it ends (D8).
+      (e/on-unmount session-card/reset-session!)
       (dom/div
         (dom/props {:style {:height "100%" :display "flex" :flex-direction "column" :overflow "hidden"}})
 

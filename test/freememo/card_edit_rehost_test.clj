@@ -24,7 +24,7 @@
     (with-redefs [db/upsert-media! (fn [{:keys [bytes]}]
                                      (swap! media conj (alength ^bytes bytes))
                                      4242)
-                  db/update-flashcard-versioned! (fn [_user _card fields]
+                  db/update-flashcard-versioned! (fn [_user _card fields & _opts]
                                                    (reset! written fields)
                                                    {:updated? true :versioned? true})]
       (let [r (cards/update-card 1 99 updated-fields)]
@@ -61,3 +61,22 @@
     (is (false? (:success result)))
     (is (re-find #"Image could not be stored: Unsupported image format" (:error result)))
     (is (nil? written) "the card is not written with the image dropped or inlined")))
+
+(deftest the-write-version-flag-reaches-the-versioned-update
+  ;; ADR-0011: a Card Page save after the first of its visit writes no version.
+  ;; The Edit Card modal's 3-arity keeps one version per Save.
+  (let [seen (atom [])]
+    (with-redefs [db/update-flashcard-versioned! (fn [_user _card _fields opts]
+                                                   (swap! seen conj opts)
+                                                   {:updated? true :versioned? true})]
+      (is (= {:success true} (cards/update-card 1 99 {:answer "<p>a</p>"})))
+      (is (= {:success true}
+             (cards/update-card 1 99 {:answer "<p>a</p>"} {:write-version? false})))
+      (is (= {:success true}
+             (cards/update-overlapping-card 1 99 {:question "q" :items ["x" "y"] :settings {}})))
+      (is (= {:success true}
+             (cards/update-overlapping-card 1 99 {:question "q" :items ["x" "y"] :settings {}}
+               {:write-version? false})))
+      (is (= [{:write-version? true} {:write-version? false}
+              {:write-version? true} {:write-version? false}]
+             @seen)))))

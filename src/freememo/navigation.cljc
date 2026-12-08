@@ -51,6 +51,7 @@
 ;; Viewer nav types (stored in !viewer-nav atom in Main):
 ;; {:type :topic           :topic-id _ :origin _}
 ;; {:type :learn-session}
+;; {:type :card            :card-id _}
 ;; {:type :subset-review   :root-id _ :root-name _}
 ;; Search nav type (tab :search):
 ;; {:type :search-query    :query "text"}
@@ -77,6 +78,19 @@
    §6.6.7.1)."
   [repo-id walkthrough-id]
   {:type :walkthrough :topic-id repo-id :walkthrough-id walkthrough-id})
+
+(defn nav-card
+  "/viewer/card/<id>: one card's Card Page, a Viewer sub-route
+   (plans/supermemo-like-view-of-cards.md D3)."
+  [card-id]
+  {:type :card :card-id card-id})
+
+(defn card-route
+  "The router5 route of a card nav: viewer, card, then the id. Main's
+   nav->route calls it, and ViewerContent reads the id back through
+   `route-id`, so a word or a missing segment names no card."
+  [nav]
+  (list 'viewer 'card (:card-id nav)))
 
 (defn nav-learn-session []
   {:type :learn-session})

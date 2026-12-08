@@ -114,6 +114,9 @@
 (e/declare editor-doc-id)
 (e/declare top-pct)
 (e/declare card-table-open?)
+;; Cards in Hierarchy (plans/supermemo-like-view-of-cards.md D2). While on, no
+;; Card Table mounts, whatever card-table-open? says.
+(e/declare cards-in-hierarchy?)
 (e/declare top-split-pct)
 (e/declare left-pct)
 (e/declare transcript-pct)
@@ -134,6 +137,8 @@
 (e/declare reset-split!)
 (e/declare set-card-table-open!)
 (e/declare toggle-card-table!)
+;; Flips Cards in Hierarchy and returns the new value.
+(e/declare toggle-cards-in-hierarchy!)
 (e/declare on-page-change!)
 (e/declare on-layout-toggle!)
 (e/declare on-total!)

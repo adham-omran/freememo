@@ -710,6 +710,15 @@
             {:label "Re-nest topics"
              :detail "Use Hierarchy, the default left-panel tab. Drag a row by its ⠿ grip to a new parent. Switch to Pins for saved images. Press Esc to cancel a move."
              :commands #{:move-topic :show-hierarchy :show-pins}}
+            {:label "Show cards in the hierarchy"
+             :detail "Run Toggle Cards in Hierarchy from the command palette, or press Cards in the Hierarchy panel's header. The card table goes away and the Hierarchy panel opens. Run it again to bring the card table back as you left it. The choice holds for every document and stays after a reload. Library → Cards still lists every card."
+             :commands #{:toggle-cards-in-hierarchy}}
+            {:label "See one document's cards as a list"
+             :detail "In a document, run Open Library Cards for this document from the command palette. Library → Cards opens with only that document's cards and a Document chip. Press the chip to list every card again. The filter stays after a reload."
+             :commands #{:open-document-cards}}
+            {:label "Find marked, suspended and remarked cards"
+             :detail "Run Find next marked card, Find next suspended card or Find next remarked card from the command palette, in a document's card table or in Library → Cards. Each run scrolls to the next matching card and outlines it. Anki must be running so FreeMemo can read the marks."
+             :commands #{:find-next-marked-card :find-next-suspended-card :find-next-remarked-card}}
             {:label "Review a subset"
              :detail "In Library → Documents, a document's ⋯ menu → Review studies just that topic's children."
              :commands #{:open-subset-review :review-topic}}
@@ -745,8 +754,8 @@
                          :sync-topic-with-anki :sync-topic-with-neoreader :open-document-options
                          :export-cards-for-topic :dismiss :undismiss :delete-topic}}
             {:label "Act on a card"
-             :detail "Right-click a card in Library → Cards or in a document's card table to edit it, see its history, open its topic or delete it. With several cards selected, Delete removes them all."
-             :commands #{:open-card-editor :card-history :open-card-source-topic :delete-cards}}
+             :detail "Right-click a card in Library → Cards, in a document's card table or in the Hierarchy panel under Cards in Hierarchy to edit it, see its history, copy it into a new card, open its topic or delete it. With several cards selected, Delete removes them all. A card's page has History, Copy and Delete in its bar too."
+             :commands #{:open-card-editor :card-history :copy-card-row :open-card-source-topic :delete-cards}}
             {:label "Act on a PDF page"
              :detail "Right-click a PDF page to copy the selected text, scan the page, or generate cards from it."
              :commands #{:copy-pdf-selection :scan-pdf-page :generate-cards-for-page}}
@@ -875,9 +884,6 @@
    :copy-all                  :pending
    :copy-card                 :pending
    :delete-document           :pending
-   :find-next-marked-card     :pending
-   :find-next-remarked-card   :pending
-   :find-next-suspended-card  :pending
    :flag-question             :pending
    :insert-audio              :pending
    :open-activity             :pending

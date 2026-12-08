@@ -57,6 +57,8 @@
    :neoreader-syncable (fn [s] (true? (:neoreader-syncable? s)))
    :has-topic          (fn [s] (some? (:topic-id s)))
    :has-history        (fn [s] (some? (:history-scope s)))
+   ;; A kind the Copy Card modal copies (card-target/card-subject).
+   :copyable           (fn [s] (true? (:copyable? s)))
    :cross-origin-src   (fn [s] (and (string? (:src s)) (not (same-origin-src? (:src s)))))
    ;; An enable test, never a hide test. A card field cannot count its topic's
    ;; pins, so an unknown count leaves the row enabled: :add-pin re-checks the

@@ -3,7 +3,7 @@
 
    Needs no database: freememo.page-title-format has no requires."
   (:require [clojure.java.io :as io]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [freememo.page-title-format :as fmt]))
 
 (deftest a-name-is-followed-by-the-brand
@@ -73,3 +73,13 @@
   (is (= "Split hold (owner/grid) | FreeMemo"
         (fmt/page-title (fmt/walkthrough-name "Split hold" "owner/grid"))))
   (is (= "Not found | FreeMemo" (fmt/page-title (fmt/walkthrough-name nil nil)))))
+
+(deftest a-card-is-titled-by-its-label-then-its-kind
+  ;; The Card Page's tab (plans/supermemo-like-view-of-cards.md D3): the
+  ;; card's one-line label, then its kind in parentheses.
+  (is (= "What is entropy? (Basic card) | FreeMemo"
+        (fmt/page-title (fmt/card-name "What is entropy?" "Basic"))))
+  (is (= "Image occlusion (3 masks) (Occlusion card) | FreeMemo"
+        (fmt/page-title (fmt/card-name "Image occlusion (3 masks)" "Occlusion"))))
+  (testing "no card reads Not found"
+    (is (= "Not found | FreeMemo" (fmt/page-title (fmt/card-name nil nil))))))

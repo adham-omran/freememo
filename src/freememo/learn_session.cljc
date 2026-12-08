@@ -11,6 +11,7 @@
    [freememo.command-bus :as bus]
    [freememo.motion :as motion]
    [freememo.rich-text-editor :as editor]
+   [freememo.session-card :as session-card]
    [freememo.save-first :as save-first
     :refer [pending-edit mark-edit-saved! hold-editor! release-editor!
             editor-body-kind? next-gate-closed? tap-next! advanced!]]
@@ -64,9 +65,11 @@
               (dom/props {:class "btn btn-primary" :style {:padding "6px 16px"}})
               (dom/text "Go")
               ;; The tap captures the topic and its pending edit, so the
-              ;; Offload thunk below never changes while it runs.
+              ;; Offload thunk below never changes while it runs. A card
+              ;; shown in place of the body writes its Pending Edit first (D8).
               (let [event (dom/On "click"
                             (fn [_]
+                              (session-card/leave-shown!)
                               (let [v @!postpone-days]
                                 (hold-editor! topic-id (editor-body-kind? kind))
                                 {:id (str (random-uuid))
@@ -126,9 +129,13 @@
             ;; (plans/learn-next-speed/issues/01-next-saves-pending-edit-first.md).
             ;; The Offload thunk reads only the event, so it never changes
             ;; while it runs. `tap-next!` closes the gate in the click
-            ;; handler itself, so a double tap advances one topic.
+            ;; handler itself, so a double tap advances one topic. A card
+            ;; shown in place of the body writes its Pending Edit first, then
+            ;; the body shows again (D8, session-card/leave-shown!).
             (let [event (dom/On "click"
-                          (fn [e] (tap-next! !gate topic-id body-kind? user-id (.-timeStamp e)))
+                          (fn [e]
+                            (session-card/leave-shown!)
+                            (tap-next! !gate topic-id body-kind? user-id (.-timeStamp e)))
                           nil)
                   [t _error] (e/Token event)]
               (when t
@@ -171,6 +178,8 @@
           ;; crosses the wire; one row crosses per review step.
           total (e/server (count queue-vec))
           branch-done? (>= idx total)]
+      ;; A card opened in this session shows no more once it ends (D8).
+      (e/on-unmount session-card/reset-session!)
       (dom/div
         (dom/props {:style {:height "100%" :display "flex" :flex-direction "column" :overflow "hidden"}})
 

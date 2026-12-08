@@ -3,6 +3,16 @@
   (:require [clojure.string :as str]
             [freememo.anki-fields :as fields]))
 
+(def review-command-states
+  "The Find next commands and the Anki state each one looks for. The Card Table
+   and Library Cards both serve them."
+  [[:find-next-marked-card :marked]
+   [:find-next-suspended-card :suspended]
+   [:find-next-remarked-card :remarked]])
+
+(def review-state-label
+  {:marked "Marked" :suspended "Suspended" :remarked "Remarked"})
+
 (defn note-remark
   "Return readable text from Anki's named Remarks field, or nil when empty."
   [fields-map]

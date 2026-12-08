@@ -22,9 +22,14 @@
    [freememo.navigation :as nav]
    [freememo.pin-side-panel :refer [PinsBody]]
    [freememo.command-bus :as bus]
+   [freememo.doc-context :as dctx]
    [freememo.util :as util]
    [freememo.tree-dnd :as tree-dnd]
    [freememo.viewport :as viewport]
+   [freememo.card-rows :as card-rows]
+   [freememo.card-row-label :as card-label]
+   [freememo.card-components :as cc]
+   [freememo.card-target :as card-target]
    #?(:clj [freememo.db :as db])
    #?(:clj [freememo.settings :as settings])
    #?(:clj [freememo.topic-move :as topic-move])
@@ -49,35 +54,59 @@
    size of the Source Document.
    `expanded-set` is the client's manually-expanded node ids (bounded).
    `_tree-rev` is the watched value of (us/get-atom user-id :tree-mutations);
-   bumping it re-runs this query. Returns a row vec or nil when the topic
-   has no resolvable root."
-  [_tree-rev user-id page-topic-id expanded-set]
-  #?(:clj
-     (when (and user-id page-topic-id)
-       (let [items (db/get-hierarchy-shown-topics user-id page-topic-id expanded-set
-                     panel-topic-columns)]
-         (when-let [scope-root (first (filter #(nil? (:topics/parent_id %)) items))]
-           (build-rows scope-root page-topic-id
-             (group-by :topics/parent_id items) (set expanded-set) items))))
-     :cljs nil))
+   bumping it re-runs this query. `cards?` is Cards in Hierarchy: the read
+   then also gives each open topic its cards, and the rows list them
+   (plans/supermemo-like-view-of-cards.md D10). `selected-card-id` is the
+   card a Card Page shows, or nil (build-rows). Returns a row vec or nil when
+   the topic has no resolvable root."
+  ([tree-rev user-id page-topic-id expanded-set]
+   (build-hierarchy-rows* tree-rev user-id page-topic-id expanded-set false nil))
+  ([tree-rev user-id page-topic-id expanded-set cards?]
+   (build-hierarchy-rows* tree-rev user-id page-topic-id expanded-set cards? nil))
+  ([_tree-rev user-id page-topic-id expanded-set cards? selected-card-id]
+   #?(:clj
+      (when (and user-id page-topic-id)
+        (let [items (db/get-hierarchy-shown-topics user-id page-topic-id expanded-set
+                      panel-topic-columns (boolean cards?))]
+          (when-let [scope-root (first (filter #(nil? (:topics/parent_id %)) items))]
+            (build-rows scope-root page-topic-id
+              (group-by :topics/parent_id items) (set expanded-set) items
+              selected-card-id))))
+      :cljs nil)))
 
-;; The scroll window, diffed by topic id on the server, so a row's content and
+(defn panel-row-key
+  "A row's identity in the window diff, the row-motion arrivals and
+   `panel-row-ids`. A topic row is keyed by its topic id, as before Cards in
+   Hierarchy. A card row is keyed by its card-rows/row-key vector, so a card
+   and a topic with the same id never collide."
+  [row]
+  (or (:card-key row) (:topics/id (:topic row))))
+
+(defn dom-row-key
+  "The `data-row-key` that freememo.row-motion follows: the topic id, or
+   <scope>-<id> for a card row (card-5, occlusion-group-7)."
+  [row]
+  (if-let [[scope id] (:card-key row)]
+    (str (name scope) "-" id)
+    (str (:topics/id (:topic row)))))
+
+;; The scroll window, diffed by row key on the server, so a row's content and
 ;; its place cross together (freememo.row-motion).
 (defn panel-window
   "The rows at display orders [offset, offset + limit).
    Post: each row carries its display order as :pos, and :fresh? when its
-         topic id is in `arrived`."
+         row key is in `arrived`."
   [rows offset limit arrived]
   (let [end (min (count rows) (+ offset limit))]
     (mapv (fn [i]
             (let [row (nth rows i)]
-              (assoc row :pos i :fresh? (contains? arrived (:topics/id (:topic row))))))
+              (assoc row :pos i :fresh? (contains? arrived (panel-row-key row)))))
       (range (min offset end) end))))
 
 (defn panel-row-ids
-  "The topic ids of the rows, as a set."
+  "The row keys of the rows, as a set."
   [rows]
-  (into #{} (map (comp :topics/id :topic)) rows))
+  (into #{} (map panel-row-key) rows))
 
 (defn current-index
   "The display order of the open topic's row, or nil when no row is current
@@ -133,10 +162,57 @@
     "basic"      ["E"       "type-badge-tone-epub"]
     nil))
 
+(def ^:private pdf-like-kinds #{"pdf" "epub" "web" "wikipedia"})
+
+(defn card-row-view
+  "What a card row renders, as plain data: no :members, no label source, so
+   only this crosses the wire for each windowed card row.
+   Pre : `display-row` is a card-rows/collapse-groups row over the read's
+         card rows.
+   Post: :unsynced? is card-components/unsynced? over the members, true when
+         any member is unsynced (card-rows/any-member?)."
+  [display-row]
+  {:id (:flashcards/id display-row)
+   :topic-id (:flashcards/topic_id display-row)
+   :kind (:flashcards/kind display-row)
+   :label (card-label/label display-row)
+   :unsynced? (card-rows/any-member? cc/unsynced? display-row)
+   :member-ids (:member-ids display-row)
+   ;; The row's context-menu target names an Occlusion group's history by it
+   ;; (card-target/card-subject).
+   :group-id (:flashcards/occlusion_group_id display-row)})
+
+(defn- card-display-rows
+  "The card rows under `node`, one per card or group, oldest first.
+   `pages` are the node's flattened page children, whose cards sit under it
+   (D7). Each read lists its cards oldest first. Merging two lists sorts again
+   by created time, with the id as a tie-break only."
+  [node pages]
+  (let [cards (into (vec (:cards node)) (mapcat :cards) pages)
+        cards (if (seq pages)
+                (sort-by (juxt #(or (:created %) 0) :flashcards/id) cards)
+                cards)]
+    (card-rows/collapse-groups cards)))
+
+(defn- select-card
+  "`rows` with the card row that stands for `card-id` as the one current row,
+   or `rows` unchanged when no card row does. See build-rows."
+  [rows card-id]
+  (if (and card-id
+           (some #(some #{card-id} (:member-ids (:card %))) rows))
+    (mapv (fn [r]
+            (if (:card r)
+              (assoc r :current? (boolean (some #{card-id} (:member-ids (:card r)))))
+              (assoc r :current? false)))
+      rows)
+    rows))
+
+(declare build-topic-rows)
+
 (defn build-rows
   "Pure: depth-first flatten of the subtree rooted at scope-root.
    Returns a vec of {:depth :topic :has-children :current? :expanded-display?}
-   rows. :expanded-display? mirrors the arrow-glyph rule the panel renders
+   topic rows. :expanded-display? mirrors the arrow-glyph rule the panel renders
    (current row or manually expanded), which intentionally differs from the
    walk's descend rule (root / path-to-current / manually expanded).
 
@@ -147,19 +223,45 @@
    Page nodes are flattened away at the root: for a pdf/epub/web/wikipedia
    scope-root, each `page` child is replaced by that page's own children (the
    extracts), so pages are not rendered and extracts appear directly under the
-   root. Mirrors DocumentTreeView (knowledge_tree.cljc)."
+   root. Mirrors DocumentTreeView (knowledge_tree.cljc).
+
+   Cards in Hierarchy (plans/supermemo-like-view-of-cards.md D7, D19, D20,
+   D22): a topic that the read gave :cards lists them after its child topics,
+   oldest first, as {:depth :card-key :card} rows (card-row-view), one per
+   card or group. A flattened page's cards sit under the root with its
+   extracts. A topic with child topics or cards is expandable; a topic that is
+   not open takes that from :has_children and :has_cards. With no :cards and no
+   :has_cards (the mode off), the rows are exactly the topic rows. A topic row
+   never carries :cards.
+
+   `selected-card-id` is the card a Card Page shows (D12), or nil. When a
+   card row stands for it (its own row, or its group's), that row is the one
+   :current? row, so the reveal scrolls to it and the card's topic row opens
+   the topic on a click. Otherwise the rows are as without it, and the open
+   topic's row is current (the mode off)."
+  ([scope-root current-id children-map expanded-set items]
+   (build-rows scope-root current-id children-map expanded-set items nil))
+  ([scope-root current-id children-map expanded-set items selected-card-id]
+   (select-card
+     (build-topic-rows scope-root current-id children-map expanded-set items)
+     selected-card-id)))
+
+(defn- build-topic-rows
   [scope-root current-id children-map expanded-set items]
   (let [id->parent (into {} (map (juxt :topics/id :topics/parent_id)) items)
         path-set   (loop [id current-id acc (transient #{})]
                      (if (or (nil? id) (contains? acc id))
                        (persistent! acc)
                        (recur (get id->parent id) (conj! acc id))))]
-    (letfn [(child-nodes [node depth]
+    (letfn [(flattened-pages [node depth]
+              ;; No `poem` (poem-reader-spec row 2.4.2): this flattens a
+              ;; root's `page` children away, and a poem has no children.
+              (when (and (zero? depth) (pdf-like-kinds (:topics/kind node)))
+                (filter #(= "page" (:topics/kind %))
+                  (get children-map (:topics/id node)))))
+            (child-nodes [node depth]
               (let [raw (vec (get children-map (:topics/id node)))]
-                ;; No `poem` (poem-reader-spec row 2.4.2): this flattens a
-                ;; root's `page` children away, and a poem has no children.
-                (if (and (zero? depth)
-                      (#{"pdf" "epub" "web" "wikipedia"} (:topics/kind node)))
+                (if (and (zero? depth) (pdf-like-kinds (:topics/kind node)))
                   (vec (mapcat (fn [c]
                                  (if (= "page" (:topics/kind c))
                                    (get children-map (:topics/id c))
@@ -172,23 +274,30 @@
                     expanded? (or (zero? depth)
                                 (contains? path-set id)
                                 (contains? expanded-set id))
+                    cards (when expanded? (card-display-rows node (flattened-pages node depth)))
                     ;; The shown-set read gives each topic :has_children and
                     ;; reads the children of open topics only. A topic that is
-                    ;; not open takes its arrow from :has_children. An open
-                    ;; topic counts its children, so the root's flattened page
-                    ;; children work. A row with no :has_children key (the
-                    ;; whole-root read) counts its children, as before.
+                    ;; not open takes its arrow from :has_children (and
+                    ;; :has_cards). An open topic counts its children and
+                    ;; cards, so the root's flattened page children work. A
+                    ;; row with no :has_children key (the whole-root read)
+                    ;; counts its children, as before.
                     has? (if (and (not expanded?) (contains? node :has_children))
-                           (boolean (:has_children node))
-                           (boolean (seq kids)))
+                           (boolean (or (:has_children node) (:has_cards node)))
+                           (boolean (or (seq kids) (seq cards))))
                     row  {:depth depth
-                          :topic node
+                          :topic (dissoc node :cards)
                           :has-children has?
                           :current? (= id current-id)
                           :expanded-display? (or (= id current-id)
                                                (contains? expanded-set id))}]
                 (if (and expanded? has?)
-                  (cons row (mapcat #(walk % (inc depth)) kids))
+                  (concat [row]
+                    (mapcat #(walk % (inc depth)) kids)
+                    (map (fn [c] {:depth (inc depth)
+                                  :card-key (:row-key c)
+                                  :card (card-row-view c)})
+                      cards))
                   [row])))]
       (vec (walk scope-root 0)))))
 
@@ -460,15 +569,85 @@
             (dom/props {:class "hierarchy-row-title"})
             (dom/text title)))))))
 
+(defn card-badge
+  "[text class] of a card row's kind badge. The class is a modifier of
+   `.type-badge`, the one Library Cards uses for the same kind, so the row
+   mounts one class prop (.claude/rules/virtual-scroll.md). An unknown kind
+   reads as Basic, as in Library Cards."
+  [kind]
+  (case kind
+    "cloze"       ["Cloze"     "type-badge-cloze"]
+    "overlapping" ["Overlap"   "type-badge-overlapping"]
+    "occlusion"   ["Occlusion" "type-badge-occlusion"]
+    "score"       ["Score"     "type-badge-score"]
+    ["Basic" "type-badge-basic"]))
+
+(e/defn HierarchyCardRow
+  "One card row in the hierarchy tree, under Cards in Hierarchy
+   (plans/supermemo-like-view-of-cards.md D21, D33). A row variant of its own
+   beside HierarchyRow, so neither grows past the method size limit. It is as
+   tall as a topic row and shows the kind badge, the one-line label and the
+   Card Table's unsynced dot. It is not draggable and not a drop target: it
+   mounts no DragDropRow!. A click opens the card's Card Page (D28); a group
+   row opens the Card Page of its first card (D20). The row of the card on
+   the page is current, and a click on it does nothing. In a Learn Session
+   or a Subset Review `open-card!` is set (session-card/opener): the click
+   shows the Card Page in place of the topic body, and the route does not
+   change (D8).
+
+   Context menu (D24): the Card Table row's card target
+   (freememo.card-target), with the same facts: History, Copy…, Open source
+   topic and Delete. Its Edit card opens the Card Page, this row's own edit."
+  [i row navigate! session-open-card!]
+  (e/client
+    (let [{:keys [depth card fresh? current?]} row
+          {:keys [id kind label unsynced?]} card
+          [badge-text badge-class] (card-badge kind)
+          open-card! (fn [_]
+                       (when-not current?
+                         (cond
+                           session-open-card! (session-open-card! id)
+                           navigate! (navigate! :viewer (nav/nav-card id)))))
+          target (card-target/card-target (card-target/card-subject card) :viewer open-card!)]
+      (dom/tr
+        (dom/props {:data-row-key (dom-row-key row)
+                    :data-enter (when fresh? "1")
+                    :style {:--order i}})
+        (menu-surface/RowMenu target)
+        (dom/td
+          (dom/props {:class (str (hierarchy-cell-class current? false)
+                               " hierarchy-row-cell--card")
+                      :style {:--depth depth}})
+          (when-not current?
+            (a11y/KeyActivate {:label (str "Open card " label)} open-card!))
+          (dom/On "click" open-card! nil)
+          (dom/span
+            (dom/props {:class "hierarchy-row-arrow-spacer"}))
+          (dom/span
+            (dom/props {:class (str "type-badge " badge-class)})
+            (dom/text badge-text))
+          (dom/span
+            (dom/props {:class "hierarchy-row-title"})
+            (dom/text label))
+          (when unsynced?
+            (dom/span
+              (dom/props {:class "hierarchy-row-unsynced"})
+              (tooltip/Tooltip! "Not synced to Anki" :aria? true)
+              (dom/text "\u25CB"))))))))
+
 (e/defn HierarchyTree
   "Scrollable topic tree: rows query + virtual window + drag/drop. Extracted
    from HierarchySidePanel to cap macroexpansion depth."
-  [user-id page-topic-id navigate! !nav-target]
+  [user-id page-topic-id navigate! !nav-target selected-card-id open-card!]
   (e/client
     ;; :tree-mutations = tree shape; :meta-refresh = done-status (drives the
-    ;; strike-through). Both re-run the rows query.
-   (let [tree-rev   (e/server (+ (e/watch (us/get-atom user-id :tree-mutations))
-                                 (e/watch (us/get-atom user-id :meta-refresh))))
+    ;; strike-through). Both re-run the rows query. Under Cards in Hierarchy
+    ;; the card channel does too, so a new, edited or deleted card shows at
+    ;; once (plans/supermemo-like-view-of-cards.md D23). No new channel.
+   (let [cards?     (boolean dctx/cards-in-hierarchy?)
+         tree-rev   (e/server (+ (e/watch (us/get-atom user-id :tree-mutations))
+                                 (e/watch (us/get-atom user-id :meta-refresh))
+                                 (if cards? (e/watch (us/get-atom user-id :card-mutations)) 0)))
          !expanded-set (atom #{})
          expanded-set (e/watch !expanded-set)
           ;; Server-form binding (sited-by-use): the subtree rows stay
@@ -477,8 +656,10 @@
           ;; while it runs again, and row-motion/arrivals! must not pair them
           ;; with the new page.
          built (e/server (e/Offload #(when-some [rows (build-hierarchy-rows* tree-rev user-id
-                                                                             page-topic-id expanded-set)]
-                                       {:rows rows :page-topic-id page-topic-id})))
+                                                                             page-topic-id expanded-set cards?
+                                                                             selected-card-id)]
+                                       {:rows rows :page-topic-id page-topic-id
+                                        :card-id selected-card-id})))
          rows (e/server (:rows built))]
      (when (e/server (some? rows))
        (let [;; The count, the root, the page and the row index cross as one
@@ -489,7 +670,9 @@
              ;; undid it (plans/hierarchy-click-scrolls-up.md).
              shape (e/server {:count (count rows)
                               :root (:topics/id (:topic (first rows)))
-                              :page (:page-topic-id built)
+                              ;; The reveal runs once for each opened topic,
+                              ;; and on a Card Page once for each card.
+                              :page [(:page-topic-id built) (:card-id built)]
                               :idx (current-index rows)})
              row-count (:count shape)
              row-height 36
@@ -546,12 +729,16 @@
                (let [arrived (e/server (row-motion/arrivals! !seen [(:page-topic-id built) offset]
                                                              (panel-row-ids rows)))
                      window (e/server
-                             (e/diff-by (comp :topics/id :topic)
+                             (e/diff-by panel-row-key
                                         (panel-window rows offset limit arrived)))]
+                 ;; A row's key says whether it is a card or a topic, so a
+                 ;; keyed slot never switches between the two variants.
                  (e/for [row window]
-                   (HierarchyRow (:pos row) row navigate! !nav-target
-                                 !drag-src drag-src forbidden-range !drop-cmd
-                                 !expanded-set !scroll-node)))
+                   (if (:card row)
+                     (HierarchyCardRow (:pos row) row navigate! open-card!)
+                     (HierarchyRow (:pos row) row navigate! !nav-target
+                                   !drag-src drag-src forbidden-range !drop-cmd
+                                   !expanded-set !scroll-node))))
                (when (zero? row-count)
                  (dom/tr
                   (dom/props {:style {:--order 1 :height "auto"}})
@@ -561,7 +748,39 @@
                    (dom/text "No items."))))))
             (reveal-current! scroll-node !revealed shape row-height))))))))
 
-(e/defn HierarchySidePanel [user-id page-topic-id root-topic-id navigate! !nav-target]
+(e/defn CardsInHierarchyToggle
+  "The Hierarchy Panel header's switch for Cards in Hierarchy
+   (plans/supermemo-like-view-of-cards.md D17). It runs the toggle that the
+   document context holds, the one the palette's Toggle Cards in Hierarchy
+   runs. Turning the mode on also shows the Hierarchy tab (D18).
+   `aria-pressed` and the pressed modifier class show the current state.
+   Context menu: none. The button acts on no subject, so it builds no target
+   (docs/feature-obligations.md, A new surface owes the context menu a
+   decision)."
+  [show-left-pane!]
+  (e/client
+    (let [on? (boolean dctx/cards-in-hierarchy?)
+          toggle! dctx/toggle-cards-in-hierarchy!]
+      (dom/button
+        (dom/props {:class (str "side-panel__mode-toggle"
+                             (when on? " side-panel__mode-toggle--on"))
+                    :type "button"
+                    :aria-pressed (str on?)})
+        (tooltip/Tooltip! "Cards in Hierarchy" :aria? true)
+        (dom/text "Cards")
+        (dom/On "click"
+          (fn [_]
+            (when (and toggle! (true? (toggle!)))
+              (show-left-pane! "hierarchy")))
+          nil)))))
+
+(e/defn HierarchySidePanel
+  "The Viewer's left panel. `selected-card-id` is the card a Card Page shows,
+   or nil on a topic page: its row is then the current one
+   (plans/supermemo-like-view-of-cards.md D12). `open-card!` is nil, or in a
+   Learn Session or a Subset Review the card row click that shows the card in
+   place of the topic body (D8, session-card/opener)."
+  [user-id page-topic-id root-topic-id navigate! !nav-target selected-card-id open-card!]
   (e/client
     ;; Frame isolation — remounts only when root-topic-id changes (i.e. when
     ;; navigating between documents). Page navigation within one document
@@ -648,7 +867,8 @@
                                 :aria-selected (str selected?)})
                     (dom/text (:label entry))
                     (dom/On "click"
-                      (fn [_] (reset! !tab id) (reset! !tab-save id)) nil))))))
+                      (fn [_] (reset! !tab id) (reset! !tab-save id)) nil)))))
+            (CardsInHierarchyToggle show-left-pane!))
           (e/fn []
             (case tab
               "pins" (PinsBody page-topic-id user-id)
@@ -657,4 +877,5 @@
                   (dom/props {:style {:padding "16px 12px" :font-size "13px"
                                       :color "var(--color-text-secondary)"}})
                   (dom/text "No page selected."))
-                (HierarchyTree user-id page-topic-id navigate! !nav-target)))))))))
+                (HierarchyTree user-id page-topic-id navigate! !nav-target
+                  selected-card-id open-card!)))))))))

@@ -16,6 +16,7 @@
    [freememo.commands :as commands]
    [freememo.command-bus :as bus]
    [freememo.cloze :as cloze]
+   [freememo.overlapping :as overlap]
    [freememo.icons :as icons]
    [freememo.tooltip :as tooltip]
    [freememo.optimistic :as opt]
@@ -122,7 +123,13 @@
        (set! (.-innerHTML tmp) (or html ""))
        (and (str/blank? (.-textContent tmp))
             (zero? (.-length (.querySelectorAll tmp "img")))))
-     :clj (str/blank? html)))
+     ;; The JVM reads the same content test from the markup: no text once the
+     ;; tags and &nbsp; go, and no <img>. An empty Quill line is <p><br></p>.
+     :clj (let [html (or html "")]
+            (and (str/blank? (-> html
+                                 (str/replace #"<[^>]*>" "")
+                                 (str/replace #"(?i)&nbsp;|&#160;" " ")))
+                 (not (re-find #"(?i)<img[\s>]" html))))))
 
 (defn ol-items->html
   "Build QuillField mount HTML from a stored items vector — one <p> block per
@@ -491,17 +498,40 @@
               (dom/On "change" (fn [e] (reset! !reveal (-> e .-target .-checked))) nil))
             (dom/text "Reveal-all card")))))))
 
+(defn field-validation-error
+  "The message a Basic or Cloze text field shows instead of saving, or nil.
+   The one copy of the field rules, for the Edit Card modal
+   (edit-validation-error) and the Card Page (freememo.card-page-save).
+
+   Pre : `field` is :question, :answer or :cloze, `html` the field's HTML.
+   Post: Basic: a blank Question or Answer gives its message, the words of
+         cards/update-card. Cloze: a blank Cloze text gives its message, and
+         any other text gets cloze/validate. The Back Extra (:answer of a
+         cloze) is never refused. Overlapping: `html` of :ol-items is the
+         item vector, refused when empty or past overlapping/max-items. nil
+         for every other kind and field."
+  [kind field html]
+  (case [kind field]
+    ["overlapping" :ol-items]
+    (cond (empty? html) "Add at least one list item"
+          (> (count html) overlap/max-items)
+          (str "An Overlapping card holds at most " overlap/max-items " list items"))
+    ["basic" :question] (when (blank-html? html) "Question cannot be empty")
+    ["basic" :answer] (when (blank-html? html) "Answer cannot be empty")
+    ["cloze" :cloze] (if (blank-html? html) "Cloze text cannot be empty" (cloze/validate html))
+    nil))
+
 (defn edit-validation-error
   "The message the edit modal must show instead of saving, or nil to proceed.
    Pre : `fields` is a card-fields map (see composed-card). `items` is already
          parsed, because that parse is CLJS DOM work the caller does once and
          hands to both this and edit-fields.
-   Post: nil, or a string a user can act on."
+   Post: nil, or a string a user can act on: the first field-validation-error
+         in the order Question, Answer, Cloze text."
   [kind fields items]
-  (cond
-    (= kind "overlapping") (when (empty? items) "Add at least one list item")
-    (= kind "cloze")       (cloze/validate (:cloze fields))
-    (= kind "basic")       (when (blank-html? (:question fields)) "Question can't be empty")))
+  (if (= kind "overlapping")
+    (field-validation-error kind :ol-items items)
+    (some #(field-validation-error kind % (get fields %)) [:question :answer :cloze])))
 
 (defn edit-fields
   "The edit modal's live values as the plain map save-card-edit!* takes.
@@ -528,23 +558,31 @@
          sanitize or shape a field differently from Save without any test
          noticing — the two write the same row.
 
+   `opts` is `{:write-version? bool}`, default true: the modal's one version
+   per Save. A Card Page save after the first of its visit passes false
+   (ADR-0011, `freememo.card-visit/ordered-card-write!`).
+
    Body-level reader conditional, not whole-form: the bare symbol is named
    inside (e/server (e/Offload #(…))) in a reactive body, which CLJS compiles,
    so the var must exist on both peers."
-  [user-id card-id kind fields]
-  #?(:clj
-     (if (= kind "overlapping")
-       (cards/update-overlapping-card user-id card-id (:ol fields))
-       (let [clean-q (sanitize-card-field (:question fields))
-             clean-a (sanitize-card-field (:answer fields))
-             clean-c (sanitize-card-field (:cloze fields))
-             updated (if (= kind "basic")
-                       {:question clean-q :answer clean-a}
-                       (cond-> {:cloze clean-c}
-                         (and clean-a (not (str/blank? clean-a)))
-                         (assoc :answer clean-a)))]
-         (cards/update-card user-id card-id updated)))
-     :cljs nil))
+  ([user-id card-id kind fields]
+   (save-card-edit!* user-id card-id kind fields {:write-version? true}))
+  ([user-id card-id kind fields opts]
+   #?(:clj
+      (if (= kind "overlapping")
+        (cards/update-overlapping-card user-id card-id (:ol fields) opts)
+        (let [clean-q (sanitize-card-field (:question fields))
+              clean-a (sanitize-card-field (:answer fields))
+              clean-c (sanitize-card-field (:cloze fields))
+              ;; A blank Back Extra is written as nil, so emptying it clears
+              ;; it (update-card refuses a blank Answer only beside a Question).
+              updated (if (= kind "basic")
+                        {:question clean-q :answer clean-a}
+                        (cond-> {:cloze clean-c}
+                          (contains? fields :answer)
+                          (assoc :answer (when-not (blank-html? clean-a) clean-a))))]
+          (cards/update-card user-id card-id updated opts)))
+      :cljs nil)))
 
 (e/defn CopyCardButton
   "Create copy… — commit the card being edited, then hand its content to a

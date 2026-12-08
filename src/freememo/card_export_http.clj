@@ -66,7 +66,9 @@
 
 ;; ── Request parsing ────────────────────────────────────────────────
 
-(def ^:private opts-keys #{:text :kinds :origins :flags :overlay-ids :sort-col :sort-dir})
+;; :doc is the Source Document filter. The query narrows the reader's own cards
+;; by it, so a client value cannot reach another account's.
+(def ^:private opts-keys #{:text :kinds :origins :flags :overlay-ids :sort-col :sort-dir :doc})
 
 (defn parse-opts
   "The Library filter opts posted as EDN, or nil when they are not a map of
