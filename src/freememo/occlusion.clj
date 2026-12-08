@@ -120,7 +120,8 @@
 
 (defn update-group!
   "Full reconcile of a group edit (see db/reconcile-occlusion-group!).
-   payload = {:group-id :mode :geometry :io-fields}
+   payload = {:group-id :mode :geometry :io-fields}, and an optional
+   :write-version? (default true, ADR-0011) that the reconcile takes as is.
    Post: {:success true :added-ids [..] :removed [{:id :anki-note-id} ..]}."
   [user-id payload]
   (try
@@ -130,7 +131,8 @@
                    {:group-id (:group-id payload)
                     :mode (:mode payload)
                     :geometry (checked-geometry (:geometry payload))
-                    :io-fields (sanitize-io-fields (:io-fields payload))})]
+                    :io-fields (sanitize-io-fields (:io-fields payload))
+                    :write-version? (:write-version? payload true)})]
       (assoc result :success true))
     (catch Exception e
       (tel/error! {:id ::update-group! :data {:group-id (:group-id payload)}} e)

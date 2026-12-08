@@ -528,23 +528,29 @@
          sanitize or shape a field differently from Save without any test
          noticing — the two write the same row.
 
+   `opts` is `{:write-version? bool}`, default true: the modal's one version
+   per Save. A Card Page save after the first of its visit passes false
+   (ADR-0011, `freememo.card-visit/ordered-card-write!`).
+
    Body-level reader conditional, not whole-form: the bare symbol is named
    inside (e/server (e/Offload #(…))) in a reactive body, which CLJS compiles,
    so the var must exist on both peers."
-  [user-id card-id kind fields]
-  #?(:clj
-     (if (= kind "overlapping")
-       (cards/update-overlapping-card user-id card-id (:ol fields))
-       (let [clean-q (sanitize-card-field (:question fields))
-             clean-a (sanitize-card-field (:answer fields))
-             clean-c (sanitize-card-field (:cloze fields))
-             updated (if (= kind "basic")
-                       {:question clean-q :answer clean-a}
-                       (cond-> {:cloze clean-c}
-                         (and clean-a (not (str/blank? clean-a)))
-                         (assoc :answer clean-a)))]
-         (cards/update-card user-id card-id updated)))
-     :cljs nil))
+  ([user-id card-id kind fields]
+   (save-card-edit!* user-id card-id kind fields {:write-version? true}))
+  ([user-id card-id kind fields opts]
+   #?(:clj
+      (if (= kind "overlapping")
+        (cards/update-overlapping-card user-id card-id (:ol fields) opts)
+        (let [clean-q (sanitize-card-field (:question fields))
+              clean-a (sanitize-card-field (:answer fields))
+              clean-c (sanitize-card-field (:cloze fields))
+              updated (if (= kind "basic")
+                        {:question clean-q :answer clean-a}
+                        (cond-> {:cloze clean-c}
+                          (and clean-a (not (str/blank? clean-a)))
+                          (assoc :answer clean-a)))]
+          (cards/update-card user-id card-id updated opts)))
+      :cljs nil)))
 
 (e/defn CopyCardButton
   "Create copy… — commit the card being edited, then hand its content to a
