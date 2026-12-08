@@ -145,3 +145,62 @@
                  (topic 2 1 "basic" :has_children false)]
           out (hsp/build-rows (first items) 2 (group-by :topics/parent_id items) #{} items 6)]
       (is (= [false true] (mapv #(boolean (:current? %)) out))))))
+
+(deftest the-topic-under-a-card-is-the-row-its-card-row-sits-under
+  ;; plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md D2: a card
+  ;; address mounts the topic whose row the card's row sits under, by the
+  ;; same rule build-rows flattens page topics with.
+  (testing "a card on an extract sits under the extract"
+    (is (= 3 (hsp/row-topic-id {:topic-id 3 :topic-kind "basic" :topic-parent-id 2
+                                :root-id 1 :root-kind "pdf"}))))
+  (testing "a card on a hidden PDF, EPUB or web page topic sits under the Source Document"
+    (doseq [kind ["pdf" "epub" "web" "wikipedia"]]
+      (is (= 1 (hsp/row-topic-id {:topic-id 2 :topic-kind "page" :topic-parent-id 1
+                                  :root-id 1 :root-kind kind}))
+          kind)))
+  (testing "a card on a Source Document sits under the Source Document"
+    (is (= 1 (hsp/row-topic-id {:topic-id 1 :topic-kind "pdf" :topic-parent-id nil
+                                :root-id 1 :root-kind "pdf"}))))
+  (testing "a page topic is shown when its root does not flatten pages"
+    (is (= 2 (hsp/row-topic-id {:topic-id 2 :topic-kind "page" :topic-parent-id 1
+                                :root-id 1 :root-kind "basic"}))))
+  (testing "build-rows agrees: the hidden page's card sits under the root's row"
+    (let [items [(topic 1 nil "epub" :has_children true :has_cards false :cards [])
+                 (topic 2 1 "page" :page_number 1 :has_children false :has_cards true
+                        :cards [(card 20 2 1.0)])]
+          out (vec (rows items 1 #{}))
+          parent-of (fn [i] (->> (subvec out 0 i) reverse
+                                 (some #(when (and (:topic %) (< (:depth %) (:depth (out i))))
+                                          (:topics/id (:topic %))))))
+          card-at (first (keep-indexed (fn [i r] (when (:card r) i)) out))]
+      (is (= (parent-of card-at)
+             (hsp/row-topic-id {:topic-id 2 :topic-kind "page" :topic-parent-id 1
+                                :root-id 1 :root-kind "epub"}))))))
+
+(deftest a-card-row-is-current-as-soon-as-the-client-selects-it
+  ;; plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md D5: the
+  ;; card's row is current at once, before the Card Page shows. The rows the
+  ;; server built for the last selection still say which topic is open, so
+  ;; the client marks the current row from the card it selected.
+  (let [items [(topic 1 nil "basic" :has_children true :has_cards true
+                      :cards [(card 5 1 1.0) (card 6 1 2.0)])]
+        built (vec (rows items 1 #{}))
+        [topic-row card-5 card-6] built
+        current (fn [card-id cards?]
+                  (mapv #(hsp/shown-current? % card-id cards?) built))]
+    (testing "the rows the server built carry the open topic apart from the card"
+      (is (:open-topic? topic-row))
+      (is (not-any? :open-topic? [card-5 card-6])))
+    (testing "a topic address: the open topic's row is current"
+      (is (= [true false false] (current nil true))))
+    (testing "a card selected on rows built without it: its row alone is current"
+      (is (= [false true false] (current 5 true)))
+      (is (= [false false true] (current 6 true))))
+    (testing "rows built for card 5 give card 6 at once, and the topic back at once"
+      (let [built-5 (vec (hsp/build-rows (first items) 1 (group-by :topics/parent_id items) #{} items 5))]
+        (is (= [false false true] (mapv #(hsp/shown-current? % 6 true) built-5)))
+        (is (= [true false false] (mapv #(hsp/shown-current? % nil true) built-5)))))
+    (testing "an occlusion group's row is current for any of its masks"
+      (is (hsp/shown-current? {:card {:member-ids [7 8]}} 8 true)))
+    (testing "with the mode off the panel lists no cards, so the topic stays current"
+      (is (hsp/shown-current? topic-row 5 false)))))

@@ -92,6 +92,101 @@
   [nav]
   (list 'viewer 'card (:card-id nav)))
 
+(defn viewer-page?
+  "True for the Viewer sub-routes that mount the one topic page: a topic
+   address and a card address
+   (plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md, One Viewer
+   branch). A switch between them changes values, not branches."
+  [vtype]
+  (contains? #{"topic" "card"} (some-> vtype str)))
+
+(defn viewer-address
+  "The parse of a Viewer route `route`, the segments after `viewer`:
+   /viewer/topic/<id>[/<page>], /viewer/topic/<id>/walkthrough/<id> and
+   /viewer/card/<id>. Every id goes through `route-id`, so a word or a
+   missing segment reads as nil.
+   Post: {:card? :topic-id :page :walkthrough-id :card-id}, or nil for any
+         other sub-route. A card address names only its card (D12)."
+  [route]
+  (let [[vtype a b c] route]
+    (case (some-> vtype str)
+      "topic" (let [walkthrough-id (when (= "walkthrough" (str b)) (route-id c))]
+                {:card? false :topic-id (route-id a)
+                 :page (when-not walkthrough-id (route-id b))
+                 :walkthrough-id walkthrough-id :card-id nil})
+      "card" {:card? true :topic-id nil :page nil :walkthrough-id nil
+              :card-id (route-id a)}
+      nil)))
+
+(defn answer-for?
+  "True when `answer`, the latest card read ({:card-id :view}, or nil while
+   it is pending), is the read of card `card-id`. Until then the Viewer and a
+   session's card layer keep what they showed (D5 of
+   plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md)."
+  [card-id answer]
+  (and (some? answer) (= card-id (:card-id answer))))
+
+(defn viewer-shown
+  "What the Viewer's one topic page shows, after `shown` (this step's last
+   result, or nil) at `address` (viewer-address), with `answer` the latest
+   card read: nil while it is pending, else {:card-id :view}, :view nil for a
+   card the reader may not open.
+
+   A topic address shows {:topic-id :page} at once. A card address keeps
+   `shown` (the topic body, or the previous card) until the answer for its
+   own card arrives (D5), then shows {:topic-id :page :card-id :view}: the
+   topic is the one the card's row sits under (D2, card-view's
+   :under-topic-id). Its page is the one already shown when that topic is
+   already shown, so a PDF keeps its page, else nil, so a cold load falls
+   back to the last page. A card that reads nil, and a card address with no
+   id, give {:not-found? true} (D17)."
+  [shown address answer]
+  (cond
+    (not (:card? address))
+    {:topic-id (:topic-id address) :page (:page address)}
+
+    (nil? (:card-id address))
+    {:not-found? true}
+
+    (answer-for? (:card-id address) answer)
+    (if-some [view (:view answer)]
+      (let [topic-id (:under-topic-id view)]
+        {:topic-id topic-id
+         :page (when (= topic-id (:topic-id shown)) (:page shown))
+         :card-id (:card-id address)
+         :view view})
+      {:not-found? true})
+
+    :else shown))
+
+(defn viewer-state
+  "Which page the Viewer mounts for `shown` (viewer-shown): :not-found for a
+   card that read nil and for a topic the reader may not open (`authorized?`
+   not true), :pending while a cold card address waits for its card, and
+   :ready for the topic page."
+  [shown authorized?]
+  (cond
+    (:not-found? shown) :not-found
+    (nil? shown) :pending
+    (true? authorized?) :ready
+    :else :not-found))
+
+(defn viewer-title
+  "The tab title's subject of a Viewer `address` (D16): the card on a card
+   address, the walkthrough on its sub-route, else the topic."
+  [address]
+  (cond
+    (:card? address) [:card (:card-id address)]
+    (:walkthrough-id address) [:walkthrough (:walkthrough-id address)]
+    :else [:topic (:topic-id address)]))
+
+(defn latch!
+  "Store `v` in `!a` when it differs. The Viewer keeps viewer-shown's last
+   result this way. Returns nil."
+  [!a v]
+  (when (not= @!a v) (reset! !a v))
+  nil)
+
 (defn nav-learn-session []
   {:type :learn-session})
 

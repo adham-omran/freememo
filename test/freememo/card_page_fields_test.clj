@@ -12,7 +12,8 @@
 
 (deftest the-view-is-plain-data-of-the-card
   (is (nil? (fields/card-view nil)))
-  (is (= {:id 5 :member-ids [5] :topic-id 12 :root-id 3 :kind "basic" :kind-label "Basic"
+  (is (= {:id 5 :member-ids [5] :topic-id 12 :under-topic-id 12 :root-id 3
+          :kind "basic" :kind-label "Basic"
           :sync-state :unsynced :question "<p>Q</p>" :answer "" :cloze ""}
          (fields/card-view basic-row))
       "no other column crosses the wire, and an empty field reads as \"\"")
@@ -47,3 +48,17 @@
 (deftest a-route-id-that-is-not-an-integer-reads-no-card
   (is (nil? (fields/card-view* 0 1 nil)))
   (is (nil? (fields/card-view* 0 1 'abc))))
+
+(deftest the-card-view-names-the-topic-its-row-sits-under
+  ;; plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md D2: the
+  ;; Viewer mounts this topic under the card. get-card-for-user gives the
+  ;; topic's kind and parent and the root's kind.
+  (let [row (assoc basic-row :flashcards/topic_id 2 :flashcards/root_topic_id 1)]
+    (testing "a card on a hidden page topic sits under its Source Document"
+      (is (= 1 (:under-topic-id (fields/card-view
+                                  (assoc row :topic_kind "page" :topic_parent_id 1
+                                         :root_kind "pdf"))))))
+    (testing "a card on an extract sits under the extract"
+      (is (= 2 (:under-topic-id (fields/card-view
+                                  (assoc row :topic_kind "basic" :topic_parent_id 1
+                                         :root_kind "pdf"))))))))

@@ -31,7 +31,13 @@
     (when (some? kind)
       (bus/publish-ctx! {:topic-kind kind}))))
 
-(e/defn TopicPage [user-id enc-key topic-id navigate! llm-enabled? queue-ctx url-page]
+(e/defn TopicPage
+  "One topic's page. `viewer-card` is nil, or on a Viewer card address the
+   route's card and the card shown over the hidden body
+   (dctx/viewer-card, main/ViewerPage). A switch between a topic address and
+   a card address changes only this value, so nothing here remounts
+   (ADR-0013)."
+  [user-id enc-key topic-id navigate! llm-enabled? queue-ctx url-page viewer-card]
   (e/client
     (dom/div
       ;; `.topic-page` draws a spinner in index.css while this div is still
@@ -62,6 +68,7 @@
           ;; viewer. The providers already derive through plain fns for this
           ;; reason (see topic-state/topic-facts); this keeps a future `if`
           ;; there from costing a rebuild.
-          (DocumentRoot (e/Reconcile (merge resolved layout view cards)))
+          (DocumentRoot (e/Reconcile (merge resolved layout view cards
+                                          {:viewer-card viewer-card})))
           ;; Last, so its value is the body's and it is never skipped.
           (PublishTopicKind (:kind resolved)))))))

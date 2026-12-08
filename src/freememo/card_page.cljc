@@ -1,14 +1,16 @@
 (ns freememo.card-page
   "The Card Page (plans/supermemo-like-view-of-cards.md D3, D12, D28): one
-   card at /viewer/card/<id>, a Viewer sub-route. In a Learn Session or a
-   Subset Review the same CardPageBody shows in place of the topic body
-   instead, and the route does not change (D8, SessionCardPage,
-   freememo.session-card).
+   card at /viewer/card/<id>, a Viewer sub-route. It shows in the one card
+   layer (SessionCardPage) over the hidden topic body, in the Viewer as in a
+   Learn Session or a Subset Review (ADR-0013,
+   plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md): on a card
+   address the Viewer mounts the topic page of the topic the card's row sits
+   under, and only this layer mounts and unmounts on a switch. In a session
+   the route does not change (D8, freememo.session-card).
 
-   The Hierarchy Panel stays on the left, rooted at the card's Source
-   Document, with the path down to the card's topic open and the card's row
-   current. The card's fields take the place of the topic body
-   (freememo.card-page-fields). A small bar above them shows the card's kind,
+   The topic page's Hierarchy Panel, toolbars and Reading Assistant stay,
+   and the panel's current row is the card's. The card's fields take the
+   place of the topic body only (freememo.card-page-fields). A small bar above them shows the card's kind,
    its sync state, History, Copy, Delete and Open topic (D12, ticket 08).
 
    History, Copy and Delete act on what the card's row acts on
@@ -33,14 +35,10 @@
    [freememo.card-copy :as card-copy]
    [freememo.card-page-fields :refer [CardFields] :as fields]
    [freememo.card-page-save :as save]
-   [freememo.command-bus :as bus]
-   [freememo.doc-context :as dctx]
-   [freememo.hierarchy-side-panel :refer [HierarchySidePanel card-badge]]
-   [freememo.navigation :as nav]
+   [freememo.hierarchy-side-panel :refer [card-badge]]
    [freememo.optimistic :as opt]
    [freememo.session-card :as session-card]
    [freememo.target-modals :as target-modals]
-   [freememo.topic-state :as ts]
    #?(:clj [freememo.user-state :as us])))
 
 (defn copy-card!
@@ -63,30 +61,36 @@
   nil)
 
 (defn leave-to
-  "What Open topic and Delete do after them: in a session (`back!` set),
-   show the session topic's body (D8); on the route, open the card's topic
-   with `navigate!`. nil when neither can act."
-  [back! navigate! topic-id]
-  (or back!
-      (when navigate! #(navigate! :viewer (nav/nav-topic topic-id nil)))))
+  "What Open topic and Delete do after them, by the leave rule `leave`
+   (session-card/layer, session-card/leave-step): in a session
+   (:show-body) `back!` shows the session topic's body and the route stays
+   (D8); in the Viewer (:open-topic) `navigate!` opens the card's topic
+   (D10). nil when neither can act."
+  [leave back! navigate! topic-id]
+  (let [[step & args] (session-card/leave-step leave topic-id)]
+    (case step
+      :show-body back!
+      :navigate (when navigate! #(apply navigate! args))
+      nil)))
 
 (defn leave-label
-  "The words of the bar's last button: Back to topic in a session, where it
-   shows the session topic's body again, Open topic on the route."
-  [back!]
-  (if back! "Back to topic" "Open topic"))
+  "The words of the bar's last button: Back to topic in a session
+   (:show-body), where it shows the session topic's body again, Open topic
+   in the Viewer (:open-topic)."
+  [leave]
+  (if (= :show-body leave) "Back to topic" "Open topic"))
 
 (e/defn CardPageBar
   "The bar above the fields: the kind badge, the sync state, History, Copy,
    Delete and Open topic. Open topic opens the card's topic. The browser's
    Back returns there too, because the click on the card row pushed this
-   page. In a Learn Session or a Subset Review (`back!` set) the last
-   button is Back to topic, which shows the session topic's body again, and
-   the route does not change (D8)."
-  [view navigate! back!]
+   page. In a Learn Session or a Subset Review (`leave` :show-body) the
+   last button is Back to topic, which shows the session topic's body again,
+   and the route does not change (D8)."
+  [view navigate! leave]
   (e/client
     (let [[_ badge-class] (card-badge (:kind view))
-          leave! (leave-to back! navigate! (:topic-id view))
+          leave! (leave-to leave session-card/back! navigate! (:topic-id view))
           sync-state (:sync-state view)
           subject (fields/bar-subject view)
           history-scope (:history-scope subject)]
@@ -114,72 +118,78 @@
           (dom/On "click" (fn [_] (delete-card! subject leave!)) nil))
         (dom/button
           (dom/props {:class "btn btn-secondary btn-sm card-page__open-topic" :type "button"})
-          (dom/text (leave-label back!))
+          (dom/text (leave-label leave))
           (dom/On "click" (fn [_] (when leave! (leave!))) nil))))))
 
 (e/defn CardPageBody
-  "The Card Page itself: the bar and the card's fields. The route
-   (CardPage) and a session's Topic View (SessionCardPage) mount this one
-   component. `back!` is nil on the route; in a session it shows the topic
-   body again (D8)."
-  [user-id view navigate! back!]
+  "The Card Page itself: the bar and the card's fields, mounted by the one
+   card layer (SessionCardPage). `leave` is the leave rule of
+   session-card/layer: :open-topic in the Viewer, :show-body in a session
+   (D8)."
+  [user-id view navigate! leave]
   (e/client
     (dom/div
       (dom/props {:class "card-page"})
-      (CardPageBar view navigate! back!)
+      (CardPageBar view navigate! leave)
       (CardFields user-id view navigate!))))
 
-(e/defn CardView
-  "The card-view of `user-id`'s card `card-id`, or nil for a missing card,
-   another account's card and a card whose document is gone or staged (D3).
+(defn card-answer*
+  "The Viewer's card read: {:card-id :view}, with the card id inside the one
+   server value, so that a read still holding the previous card's view never
+   passes for the new card's (navigation/viewer-shown)."
+  [rev user-id card-id]
+  {:card-id card-id :view (fields/card-view* rev user-id card-id)})
+
+(e/defn CardAnswer
+  "The card layer's read of card `card-id`, in the Viewer (main/ViewerPage)
+   and in a session (document-view/DocumentColumns): nil while no card is
+   shown (`card-id` nil) and while the read is pending, then card-answer*. A
+   client `(peek (e/as-vec …))` with the gate inside it, so each caller mounts
+   it once and a pending read reads nil and never empties the page
+   (docs/electric-patterns.md, An Empty `e/Offload` Empties Everything
+   Downstream). A caller's `(when card-id (CardAnswer …))` would mount a new
+   `e/as-vec` on each switch from a topic to a card, empty until the server
+   answered, and that unmounted the whole topic page
+   (ticket 04 of plans/i-don-t-like-how-much-mounting-and-unmounting-happ/issues/).
    The card and tree channels read it again, so a card deleted elsewhere
-   reads nil."
+   reads a nil view."
   [user-id card-id]
-  (e/server
-    (let [rev (+ (e/watch (us/get-atom user-id :card-mutations))
-                (e/watch (us/get-atom user-id :tree-mutations)))]
-      (e/Offload #(fields/card-view* rev user-id card-id)))))
+  (e/client
+    (peek (e/as-vec
+            (when card-id
+              (e/server
+                (let [rev (+ (e/watch (us/get-atom user-id :card-mutations))
+                            (e/watch (us/get-atom user-id :tree-mutations)))]
+                  (e/Offload #(card-answer* rev user-id card-id)))))))))
 
 (e/defn SessionCardPage
-  "The Card Page of `card-id` in place of the topic body, inside a Learn
-   Session's or a Subset Review's Topic View (D8). The route does not
-   change, the session does not end, and the session owns the title. Back to
-   topic shows the body again (session-card/back!). A card that reads nil (it
-   was deleted) says so, with Back to topic."
-  [user-id card-id navigate!]
-  (e/client
-    (let [view (CardView user-id card-id)]
-      (dom/div
-        (dom/props {:class "session-card-page"})
-        (if (some? view)
-          (CardPageBody user-id view navigate! session-card/back!)
-          (dom/div
-            (dom/props {:class "card-page card-page--gone"})
-            (dom/p (dom/text "This card is not available."))
-            (dom/button
-              (dom/props {:class "btn btn-secondary btn-sm card-page__open-topic" :type "button"})
-              (dom/text (leave-label session-card/back!))
-              (dom/On "click" (fn [_] (session-card/back!)) nil))))))))
+  "The one card layer: the Card Page of the shown card over the
+   hidden topic body, last in the document view's content column. Its input
+   comes from one place, session-card/layer: in a Learn Session or a Subset
+   Review the session's card state, with `leave` :show-body (D8: the route
+   does not change, the session does not end, and the session owns the
+   title); in the Viewer the route's card, with `leave` :open-topic (D10,
+   plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md).
 
-(e/defn CardPage
-  "The Card Page of the card in `view` (card-page-fields/card-view, never nil:
-   the route shows the Not Found Page instead).
+   The field list inside mounts once per card (CardFields), and its unmount
+   writes the Pending Edit and ends the visit (ADR-0011), so nothing here
+   keys it on anything but the card. A card that reads nil (it was deleted)
+   says so in a session, with Back to topic.
 
-   Cards in Hierarchy is the reader's setting, read here as on a topic page,
-   so the panel lists cards only while it is on. With it off the panel shows
-   its topics, with the card's topic current, and the page still shows. The
-   palette's Toggle Cards in Hierarchy works here too."
-  [user-id view navigate!]
+   `view` is the card's view, which the caller already read: the Viewer's
+   arrived card (navigation/viewer-shown), a session's held card
+   (session-card/held). So the layer mounts with its data and the column is
+   never empty. A nil view is a card that reads nil."
+  [user-id view leave navigate!]
   (e/client
-    (let [{:keys [cards-in-hierarchy? toggle-cards-in-hierarchy!]} (ts/CardsInHierarchyState user-id)]
-      (bus/publish-ctx! {:toggle-cards-in-hierarchy! toggle-cards-in-hierarchy!})
-      ;; A topic page publishes the same key as it mounts, so this unmount
-      ;; removes only its own value.
-      (e/on-unmount #(bus/retract-ctx-value! :toggle-cards-in-hierarchy!
-                       toggle-cards-in-hierarchy!))
-      (binding [dctx/cards-in-hierarchy? cards-in-hierarchy?
-                dctx/toggle-cards-in-hierarchy! toggle-cards-in-hierarchy!]
+    (dom/div
+      (dom/props {:class "session-card-page"})
+      (if (some? view)
+        (CardPageBody user-id view navigate! leave)
         (dom/div
-          (dom/props {:class "document-columns card-page-columns"})
-          (HierarchySidePanel user-id (:topic-id view) (:root-id view) navigate! nil (:id view) nil)
-          (CardPageBody user-id view navigate! nil))))))
+          (dom/props {:class "card-page card-page--gone"})
+          (dom/p (dom/text "This card is not available."))
+          (dom/button
+            (dom/props {:class "btn btn-secondary btn-sm card-page__open-topic" :type "button"})
+            (dom/text (leave-label :show-body))
+            (dom/On "click" (fn [_] (session-card/back!)) nil)))))))
