@@ -22,6 +22,7 @@
    [freememo.navigation :as nav]
    [freememo.pin-side-panel :refer [PinsBody]]
    [freememo.command-bus :as bus]
+   [freememo.doc-context :as dctx]
    [freememo.util :as util]
    [freememo.tree-dnd :as tree-dnd]
    [freememo.viewport :as viewport]
@@ -561,6 +562,32 @@
                    (dom/text "No items."))))))
             (reveal-current! scroll-node !revealed shape row-height))))))))
 
+(e/defn CardsInHierarchyToggle
+  "The Hierarchy Panel header's switch for Cards in Hierarchy
+   (plans/supermemo-like-view-of-cards.md D17). It runs the toggle that the
+   document context holds, the one the palette's Toggle Cards in Hierarchy
+   runs. Turning the mode on also shows the Hierarchy tab (D18).
+   `aria-pressed` and the pressed modifier class show the current state.
+   Context menu: none. The button acts on no subject, so it builds no target
+   (docs/feature-obligations.md, A new surface owes the context menu a
+   decision)."
+  [show-left-pane!]
+  (e/client
+    (let [on? (boolean dctx/cards-in-hierarchy?)
+          toggle! dctx/toggle-cards-in-hierarchy!]
+      (dom/button
+        (dom/props {:class (str "side-panel__mode-toggle"
+                             (when on? " side-panel__mode-toggle--on"))
+                    :type "button"
+                    :aria-pressed (str on?)})
+        (tooltip/Tooltip! "Cards in Hierarchy" :aria? true)
+        (dom/text "Cards")
+        (dom/On "click"
+          (fn [_]
+            (when (and toggle! (true? (toggle!)))
+              (show-left-pane! "hierarchy")))
+          nil)))))
+
 (e/defn HierarchySidePanel [user-id page-topic-id root-topic-id navigate! !nav-target]
   (e/client
     ;; Frame isolation — remounts only when root-topic-id changes (i.e. when
@@ -648,7 +675,8 @@
                                 :aria-selected (str selected?)})
                     (dom/text (:label entry))
                     (dom/On "click"
-                      (fn [_] (reset! !tab id) (reset! !tab-save id)) nil))))))
+                      (fn [_] (reset! !tab id) (reset! !tab-save id)) nil)))))
+            (CardsInHierarchyToggle show-left-pane!))
           (e/fn []
             (case tab
               "pins" (PinsBody page-topic-id user-id)

@@ -72,6 +72,9 @@
 (def ZOTERO_ENABLED "zotero_enabled")
 (def CARD_SPLIT "card_split")
 (def CARD_TABLE_OPEN "card_table_open")
+;; Cards in Hierarchy (plans/supermemo-like-view-of-cards.md D13). Account-wide
+;; and carries no topic id, so account transfer needs no prefix entry.
+(def CARDS_IN_HIERARCHY "cards_in_hierarchy")
 (def ASSISTANT_MODEL "assistant_model")
 (def ASSISTANT_REASONING "assistant_reasoning")
 (def ASSISTANT_FULL_HEIGHT "assistant_full_height")
@@ -1138,6 +1141,24 @@
     (catch Exception e
       (tel/error! {:id ::save-card-table-open} e)
       {:success false :error "Failed to save card table visibility"})))
+
+(defn get-cards-in-hierarchy
+  "Whether the reader has Cards in Hierarchy on. Missing means false: the mode
+   removes the Card Table, so it stays off until the reader turns it on
+   (plans/supermemo-like-view-of-cards.md D14). It never changes the Card
+   Table setting, so turning it off restores the reader's earlier choice."
+  [user-id]
+  (= "true" (db/get-setting user-id CARDS_IN_HIERARCHY)))
+
+(defn save-cards-in-hierarchy
+  "Persist the Cards in Hierarchy mode."
+  [user-id on?]
+  (try
+    (db/set-setting user-id CARDS_IN_HIERARCHY (str (boolean on?)))
+    {:success true}
+    (catch Exception e
+      (tel/error! {:id ::save-cards-in-hierarchy} e)
+      {:success false :error "Failed to save Cards in Hierarchy"})))
 
 ;; --- FSRS scheduling config (quiz Review flow) ---------------------------
 ;; Only retention / daily caps / fuzz are user-tunable; learning steps and

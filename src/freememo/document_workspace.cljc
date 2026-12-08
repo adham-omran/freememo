@@ -36,19 +36,39 @@
           nil)
         (dom/On "dblclick" (fn [_] (reset-split!)) nil)))))
 
+(defn card-table-mounted?
+  "Whether the Viewer mounts the Card Table and its split divider.
+   Forge structure and a Google Doc root have no cards, so never there
+   (plans/repository-home.md §4.1.2). While Cards in Hierarchy is on, never
+   either: the Hierarchy Panel lists the cards instead, and the Card Table
+   setting is left as it is, so turning the mode off restores it
+   (plans/supermemo-like-view-of-cards.md D2)."
+  [{:keys [cards-in-hierarchy? card-table-open? structure?]}]
+  (boolean (and card-table-open? (not cards-in-hierarchy?) (not structure?))))
+
+(defn card-table-toggle
+  "The Card Table toggle to publish, or nil where no Card Table can mount, so
+   the palette hides Toggle Card Table View there (its preparer reads it)."
+  [cards-in-hierarchy? structure? toggle!]
+  (when-not (or cards-in-hierarchy? structure?) toggle!))
+
 (e/defn DocumentMainColumn [assistant-inside?]
   (e/client
-    (let [;; Forge structure and a Google Doc root have no cards, so no card
-          ;; table and no toggle for one (plans/repository-home.md §4.1.2).
-          structure? (topic-kinds/home-kind? dctx/kind)
-          card-table-open? (and dctx/card-table-open? (not structure?))
-          toggle-card-table! (when-not structure? dctx/toggle-card-table!)
+    (let [structure? (topic-kinds/home-kind? dctx/kind)
+          card-table-open? (card-table-mounted?
+                             {:cards-in-hierarchy? dctx/cards-in-hierarchy?
+                              :card-table-open? dctx/card-table-open?
+                              :structure? structure?})
+          ;; No toggle where no Card Table can mount, so the palette hides it.
+          toggle-card-table! (card-table-toggle dctx/cards-in-hierarchy? structure?
+                               dctx/toggle-card-table!)
           ;; Published only on a document with a source pane, so the palette
           ;; lists :toggle-editor-pane nowhere else (its preparer reads it).
           toggle-editor-pane! (when dctx/has-source-pane? dctx/toggle-editor-hidden!)
           editor-hidden? dctx/editor-hidden?]
-      (bus/publish-ctx! {:toggle-card-table! toggle-card-table!})
-      (e/on-unmount #(bus/retract-ctx! [:toggle-card-table!]))
+      (bus/publish-ctx! {:toggle-card-table! toggle-card-table!
+                         :toggle-cards-in-hierarchy! dctx/toggle-cards-in-hierarchy!})
+      (e/on-unmount #(bus/retract-ctx! [:toggle-card-table! :toggle-cards-in-hierarchy!]))
       ;; :export-topic-cards exports this topic and its descendants: the whole
       ;; document in a PDF, else the topic on screen. Not dctx/topic-id — this
       ;; column is outside both document_view frames that bind it, so it reads
@@ -62,7 +82,7 @@
         (dom/props {:class "document-workspace__main"})
         (DocumentColumns assistant-inside? card-table-open?)
         (when card-table-open?
-        (DocumentSplitDivider))
+          (DocumentSplitDivider))
         (when card-table-open?
           (BottomPanel))))))
 

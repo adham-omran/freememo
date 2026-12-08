@@ -568,6 +568,12 @@
                        :when #{:viewer} :views #{}}
      :toggle-card-table-view {:label "Toggle Card Table View" :class :query :exec :client
                               :when #{:viewer} :views #{}}
+     ;; Cards in Hierarchy (plans/supermemo-like-view-of-cards.md D16). One
+     ;; global settings row, read once at open, so :views stays empty, as for
+     ;; :toggle-card-table-view. No chord. The document workspace publishes the
+     ;; toggle, and command-bus's preparer hides the entry without it.
+     :toggle-cards-in-hierarchy {:label "Toggle Cards in Hierarchy" :class :query :exec :client
+                                 :when #{:viewer} :views #{}}
      ;; Opens the Export cards dialog for the topic on screen and its
      ;; descendants (plans/card-export-csv-tsv.md §6.3). Writes nothing. The
      ;; preparer reads the topic DocumentMainColumn publishes.

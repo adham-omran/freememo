@@ -710,6 +710,9 @@
             {:label "Re-nest topics"
              :detail "Use Hierarchy, the default left-panel tab. Drag a row by its ⠿ grip to a new parent. Switch to Pins for saved images. Press Esc to cancel a move."
              :commands #{:move-topic :show-hierarchy :show-pins}}
+            {:label "Show cards in the hierarchy"
+             :detail "Run Toggle Cards in Hierarchy from the command palette, or press Cards in the Hierarchy panel's header. The card table goes away and the Hierarchy panel opens. Run it again to bring the card table back as you left it. The choice holds for every document and stays after a reload. Library → Cards still lists every card."
+             :commands #{:toggle-cards-in-hierarchy}}
             {:label "Review a subset"
              :detail "In Library → Documents, a document's ⋯ menu → Review studies just that topic's children."
              :commands #{:open-subset-review :review-topic}}
