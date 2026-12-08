@@ -825,7 +825,10 @@
      (when (and (contains? updated-fields :question)
              (str/blank? (:question updated-fields)))
        (throw (ex-info "Question cannot be empty" {})))
-     (when (and (contains? updated-fields :answer)
+     ;; A Basic update carries its Question. A cloze's Answer is its Back
+     ;; Extra, which may be empty.
+     (when (and (contains? updated-fields :question)
+             (contains? updated-fields :answer)
              (str/blank? (:answer updated-fields)))
        (throw (ex-info "Answer cannot be empty" {})))
      (when (and (contains? updated-fields :cloze)
