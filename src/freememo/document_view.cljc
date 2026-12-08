@@ -202,13 +202,16 @@
    out as a row (left-right) or column (top-bottom). Own e/defn for the 64KB
    method cap. Reads ambient doc-context; PdfSplitPane reads it too.
 
-   `session-card-id` is nil, or in a Learn Session or a Subset Review the card
-   whose Card Page shows in place of the topic body (D8 of
-   plans/supermemo-like-view-of-cards.md). The body stays mounted and is
-   hidden in CSS under the page, like the editor toggle: Quill, its Pending
-   Edit, the PDF pane and the scroll survive, so Back to topic shows the
-   body as it was, and Next still saves the topic's edit first."
-  [session-card-id]
+   `shown-card-id` is nil, or the card whose Card Page shows in place of the
+   topic body, and `leave` its leave rule, both from session-card/layer: in a
+   Learn Session or a Subset Review the session's card (D8 of
+   plans/supermemo-like-view-of-cards.md), in the Viewer the route's card
+   (plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md). The body
+   stays mounted and is hidden in CSS under the page, like the editor
+   toggle: Quill, its Pending Edit, the PDF pane and the scroll survive, so
+   Back to topic shows the body as it was, and Next still saves the topic's
+   edit first."
+  [shown-card-id leave]
   (e/client
     (let [user-id dctx/user-id page-topic-id dctx/page-topic-id kind dctx/kind
           is-pdf? dctx/is-pdf? top-bottom? dctx/top-bottom?
@@ -223,7 +226,7 @@
                            (walkthrough-state/open-on (e/watch walkthrough-state/!route)
                              page-topic-id))]
       (dom/div
-        (dom/props {:class (session-card/content-class session-card-id)
+        (dom/props {:class (session-card/content-class shown-card-id)
                     :style {:flex "1" :display "flex" :flex-direction "column"
                             :position "relative"
                             :min-width "0" :min-height "0" :overflow "hidden"}})
@@ -292,10 +295,10 @@
                 dctx/is-poem? (PoemPane)
                 (= kind "gdoc-snapshot") (GdocSnapshotPane)
                 :else (EditorPane)))))
-        ;; A session's card, over the hidden body (D8). Last form: it gates
+        ;; The one card layer, over the hidden body (D8). Last form: it gates
         ;; nothing before it.
-        (when session-card-id
-          (SessionCardPage user-id session-card-id navigate!))))))
+        (when shown-card-id
+          (SessionCardPage user-id shown-card-id leave navigate!))))))
 
 (e/defn DocumentColumns
   "Resizable top region of a document view: left panel, content, and optional
@@ -309,8 +312,13 @@
           is-pdf? dctx/is-pdf? top-pct dctx/top-pct
           target-page dctx/target-page !nav-target dctx/!nav-target
           in-session? (some? dctx/queue-ctx)
-          session-card-id (when in-session?
-                            (session-card/shown (e/watch session-card/!state) page-topic-id))
+          ;; One place gives the shown card and its leave rule to the panel,
+          ;; the content column and the card layer. Outside a session the
+          ;; route's card is nil for now: the Viewer's card address still
+          ;; mounts CardPage (main/ViewerContent).
+          {shown-card-id :card-id leave :leave}
+          (session-card/layer in-session? (e/watch session-card/!state)
+            page-topic-id nil)
           open-card! (session-card/opener in-session? page-topic-id)]
       (dom/div
         ;; The content region fills the workspace when the card table is closed.
@@ -329,10 +337,10 @@
         ;; a Subset Review (a queue context) a card row shows the card in
         ;; place of the body, and its row is current (D8).
         (HierarchySidePanel user-id page-topic-id root-topic-id navigate!
-          (when is-pdf? !nav-target) session-card-id open-card!)
+          (when is-pdf? !nav-target) shown-card-id open-card!)
 
         ;; MIDDLE: content column.
-        (ContentColumn session-card-id)
+        (ContentColumn shown-card-id leave)
 
         ;; RIGHT: collapsible assistant panel.
         (when show-assistant?
