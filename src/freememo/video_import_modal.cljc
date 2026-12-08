@@ -741,7 +741,8 @@
           true
           nil
           (if error "failure" "success")
-          error)))))
+          error
+          nil)))))
 
 (e/defn NavigateWhenDone
   "Leave the modal for the uploaded content once the transfer completes.

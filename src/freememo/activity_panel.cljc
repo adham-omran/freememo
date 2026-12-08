@@ -68,7 +68,11 @@
 ;; stay out of the reactive body's bytecode.
 ;; ---------------------------------------------------------------------------
 
-(defn- mb [n] (str (.toFixed (/ (double n) 1048576.0) 1) " MB"))
+(defn- mb
+  "`n` bytes as megabytes with one decimal. Portable, so the JVM tests the line."
+  [n]
+  (let [x (/ (double n) 1048576.0)]
+    (str #?(:cljs (.toFixed x 1) :clj (format "%.1f" x)) " MB")))
 
 (defn progress-text
   "The proportion, read in the unit its type declares, or nil when there is none.
@@ -107,9 +111,15 @@
     outcome))
 
 (defn status-line
-  "The one line under the label: a proportion when there is one, else the phase."
-  [{:keys [phase] :as activity}]
-  (or (progress-text activity) phase))
+  "The one line under the label: a proportion when there is one, else the phase.
+   A type whose phase names the item in flight (`:phase-with-progress?`) shows
+   both, as `phase (proportion)`."
+  [{:keys [phase phase-with-progress?] :as activity}]
+  (let [progress (progress-text activity)]
+    (cond
+      (and phase-with-progress? progress (not-empty phase)) (str phase " (" progress ")")
+      progress progress
+      :else phase)))
 
 (defn finished-line
   "The one line under a finished row's label: why it failed, else what it did,

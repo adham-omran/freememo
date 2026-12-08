@@ -28,10 +28,25 @@
 
    So the files go one at a time: the next upload starts only after the commit
    of the last one returned. The batch never touches `!staging-upload`, so it
-   publishes no per-file Activity row (the batch's own row is ticket 05)."
+   publishes no per-file Activity row.
+
+   Cancel and the quota stop are events of the pure step: `cancel-batch!`
+   applies `{:event :cancel}`, and an upload or commit reply with the code
+   `over-quota` stops the batch. Either way the file in flight finishes and no
+   further file starts (D8, D9).
+
+   The batch has ONE Activity monitor row (D10), `ImportBatchActivity`, a
+   pushed-tier `import-batch` row mirrored from the app root through
+   `ActivityMirror`, keyed by the `:run-id` that `start-batch!` mints. Its
+   canceller is `cancel-batch!`, so Cancel in the monitor stops the batch from
+   any tab of the app. It reads `!activity`, not `!batch`, so a dialog that
+   forgets a finished batch cannot unmount the row before it closes. The row is
+   unrecoverable while it runs, so the leave warning knows a batch runs: a
+   closed browser tab stops it after the file in flight."
   (:require
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
+   [freememo.activity-client :as ac]
    [freememo.file-selection :as sel]
    [freememo.import-batch :as batch]
    [freememo.import-types :as itypes]
@@ -45,6 +60,21 @@
 (defonce !batch
   ;; nil, or a `freememo.import-batch` value. Only one batch at a time.
   (atom nil))
+
+(defonce !activity
+  ;; nil, or the last started batch's `batch/activity-reading` with its
+  ;; `:run-id`. Kept after `discard!`, so the Activity row can still close.
+  (atom nil))
+
+(defn- publish-activity!
+  "Mirror a started batch into `!activity`. A draft, or no batch, leaves the
+   last run's reading in place."
+  [_ _ _ b]
+  (when-some [run-id (:run-id b)]
+    (reset! !activity (assoc (batch/activity-reading b) :run-id run-id))))
+
+(defonce ^:private activity-watch
+  (do (add-watch !batch ::activity publish-activity!) :installed))
 
 ;; ── Client runner ──────────────────────────────────────────────────
 
@@ -81,7 +111,8 @@
       `import-modal/upload-epub!`.
 
       Post: `on-progress` gets [sent total] per chunk, then exactly one of
-            `on-reply` [finalize-reply] or `on-error` [message].
+            `on-reply` [finalize-reply] or `on-error` [message code], where
+            code is the server's code, such as \"over-quota\", or nil.
             `cu/upload!` has POSTed `abort` before a failure reaches
             `on-error`, so no reservation survives it."
      [^js file on-progress on-reply on-error]
@@ -92,9 +123,10 @@
                       :finalize-params {}
                       :on-progress on-progress})
        (.then (fn [^js d] (on-reply (js->clj d :keywordize-keys true))))
-       (.catch (fn [e]
+       (.catch (fn [^js e]
                  (on-error (or (some-> e .-message not-empty)
-                             "The upload failed. Import the file again.")))))
+                             "The upload failed. Import the file again.")
+                   (some-> e .-code)))))
      nil))
 
 #?(:cljs
@@ -124,7 +156,11 @@
        (let [row (first (filter #(= id (:id %)) (:entries new)))
              progress! (fn [sent total]
                          (apply-event! {:event :progress :id id :sent sent :total total}))
-             error! (fn [message] (apply-event! {:event :error :id id :error message}))]
+             error! (fn
+                     ([message] (apply-event! {:event :error :id id :error message}))
+                     ([message code]
+                      (apply-event! (cond-> {:event :error :id id :error message}
+                                      code (assoc :code code)))))]
          (if-some [file (:file row)]
            (case (:transport (batch/route (:kind row)))
              :epub-session
@@ -189,12 +225,26 @@
   nil)
 
 (defn start-batch!
-  "The reader confirmed the draft: start it and upload its first file."
+  "The reader confirmed the draft: start it under a new run id, the work key
+   of its Activity row, and upload its first file."
   []
-  #?(:cljs (let [[old new] (swap-vals! !batch (fn [b] (when b (batch/start b))))]
+  #?(:cljs (let [run-id (str (random-uuid))
+                 [old new] (swap-vals! !batch
+                             (fn [b]
+                               (when b
+                                 (let [s (batch/start b)]
+                                   (cond-> s (batch/running? s) (assoc :run-id run-id))))))]
              (dispatch! old new)
              nil)
      :clj nil))
+
+(defn cancel-batch!
+  "Stop the running batch before its next file (D9). The file in flight
+   finishes, the files already imported stay, and every row that did not run
+   reads Not imported. The dialog's Cancel and the Activity row's Cancel both
+   call this."
+  []
+  (apply-event! {:event :cancel}))
 
 (defn discard!
   "Forget a draft or a finished batch. A running batch is never dropped."
@@ -257,6 +307,34 @@
           (when (some? r)
             (commit-result! id upload-id r)))))))
 
+;; ── Activity monitor row ───────────────────────────────────────────
+
+(e/defn ImportBatchActivity
+  "Mirror the batch into its one Activity monitor row (D10). Mounted at the
+   APP ROOT, beside `ImportBatchRunner`, so the row outlives the dialog.
+
+   The row reads `File k of n: name`, with the bytes of that file as its
+   progress, so it keeps reporting while bytes move. Its canceller is
+   `cancel-batch!`, built here in client scope and handed to `ActivityMirror`,
+   which keeps it on this peer: it never appears inside an `e/server` form.
+   `unrecoverable?` is true, so the leave warning arms while the batch runs.
+   The row ends in success, failure or cancelled (`batch/activity-reading`)."
+  [user-id]
+  (e/client
+    (let [{:keys [run-id running? phase done total outcome error summary]}
+          (e/watch !activity)]
+      (when (some? run-id)
+        (ac/ActivityMirror user-id "import-batch" run-id
+          (boolean running?)
+          phase
+          done total
+          (fn [] (cancel-batch!))
+          true
+          nil
+          outcome
+          error
+          summary)))))
+
 ;; ── Dialog ─────────────────────────────────────────────────────────
 
 (defn- row-status
@@ -270,6 +348,7 @@
     :staged "Importing"
     :done "Done"
     :failed (str "Failed: " error)
+    :not-imported "Not imported"
     ""))
 
 (e/defn BatchRow
@@ -447,15 +526,26 @@
         (dom/text (str "Import " n (if (= 1 n) " file" " files")))
         (dom/On "click" (fn [_] (when (pos? n) (start-batch!))) nil)))))
 
+(defn results-text
+  "The line at the end of a batch: why it stopped, if it stopped, then the
+   counts."
+  [{:keys [done failed not-imported stopped]}]
+  (str (case stopped
+         :cancelled "Import cancelled. "
+         :over-quota "Your storage is full, so the import stopped. "
+         "")
+    "Imported " done (if (= 1 done) " file" " files")
+    (when (pos? failed) (str ", " failed " failed"))
+    (when (pos? not-imported) (str ", " not-imported " not imported"))
+    "."))
+
 (e/defn BatchResults
   "The end of the batch: the counts, and one button that opens the Library."
-  [{:keys [done failed]} open-library! close!]
+  [summary open-library! close!]
   (e/client
     (dom/p
       (dom/props {:class "import-batch__total" :role "status"})
-      (dom/text (str "Imported " done (if (= 1 done) " file" " files")
-                  (when (pos? failed) (str ", " failed " failed"))
-                  ".")))
+      (dom/text (results-text summary)))
     (dom/div
       (dom/props {:class "import-batch__actions"})
       (dom/button
@@ -467,13 +557,22 @@
         (dom/text "Open Library")
         (dom/On "click" (fn [_] (open-library!)) nil)))))
 
-(e/defn BatchRunningActions [close!]
+(e/defn BatchRunningActions
+  "The running view's note and its two buttons. Cancel stops the batch before
+   its next file, and once pressed it reads that the batch is stopping."
+  [stopped close!]
   (e/client
     (dom/p
       (dom/props {:class "import-batch__note"})
-      (dom/text "The import goes on if you close this dialog or change tab."))
+      (dom/text (if stopped
+                  "The import stops when the current file is done. The files already imported stay."
+                  "The import goes on if you close this dialog or change tab.")))
     (dom/div
       (dom/props {:class "import-batch__actions"})
+      (dom/button
+        (dom/props {:type "button" :class "btn btn-secondary" :disabled (some? stopped)})
+        (dom/text (if stopped "Stopping" "Cancel import"))
+        (dom/On "click" (fn [_] (cancel-batch!)) nil))
       (dom/button
         (dom/props {:type "button" :class "btn btn-secondary"})
         (dom/text "Close")
@@ -527,7 +626,7 @@
           (when (and (= :draft phase) (batch/holds-epub? b))
             (BatchImageChoice (:image-mode b)))
           (case phase
-            :running (BatchRunningActions close!)
+            :running (BatchRunningActions (:stopped b) close!)
             :finished (BatchResults (batch/summary b) open-library! close!)
             (BatchDraftActions (batch/import-count b) (batch/total-size b) close!)))))))
 
@@ -539,7 +638,7 @@
   (e/client
     (let [b (e/watch !batch)
           phase (:phase b)
-          {:keys [index count done failed]} (batch/summary b)]
+          {:keys [index count] :as summary} (batch/summary b)]
       (dom/div
         (dom/props {:class "import-batch-status" :role "status"
                     :style {:display (if (#{:running :finished} phase) "" "none")}})
@@ -548,9 +647,7 @@
                       :running (str "Importing " count " files"
                                  (when index (str ": file " index " of " count))
                                  ". A new batch can start when this one ends.")
-                      :finished (str "Import finished: " done " of " count " files imported"
-                                  (when (pos? failed) (str ", " failed " failed"))
-                                  ".")
+                      :finished (results-text summary)
                       "")))
         (dom/button
           (dom/props {:type "button" :class "btn btn-sm btn-secondary"})

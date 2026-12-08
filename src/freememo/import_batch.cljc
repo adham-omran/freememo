@@ -23,8 +23,16 @@
        :staged     uploaded, the commit is running, with `:upload-id` (a
                    staged upload's id or an EPUB session's id), or with
                    `:text` for an HTML or Markdown file
-       :done       a root Source Document, with `:topic-id`
-       :failed     with `:error`
+       :done          a root Source Document, with `:topic-id`
+       :failed        with `:error`
+       :not-imported  never ran, because the batch stopped first (D8, D9)
+
+   `:stopped` is nil while nothing stopped the batch, `:cancelled` after the
+   reader's Cancel, or `:over-quota` after a reply with the code `over-quota`
+   (D8, D21). It is the cancel flag the runner reads before each file: a
+   stopped batch starts no further file, the file in flight finishes, and
+   every row still waiting reads Not imported. `:run-id` names the batch's one
+   Activity monitor row (D10).
 
    The files the batch leaves out sit apart, under `:excluded`, each with
    `:status :excluded` and its `:reason`. They never upload, and `File k of n`
@@ -311,16 +319,29 @@
   [batch]
   (boolean (some #(= "EPUB" (:kind %)) (:entries batch))))
 
+(defn- stop
+  "The running `batch`, stopped for `reason` unless it already stopped: no row
+   that waits will run, and each reads Not imported. The file in flight is left
+   to finish. The first stop wins, so a cancel then a full quota stays a cancel."
+  [batch reason]
+  (if (or (not= :running (:phase batch)) (:stopped batch))
+    batch
+    (-> batch
+      (assoc :stopped reason)
+      (update :entries
+        (fn [es] (mapv #(if (= :waiting (:status %)) (assoc % :status :not-imported) %) es))))))
+
 (defn- advance
-  "Start the next file when none is in flight, or finish the batch when no file
-   waits. Post: at most one row is in flight."
-  [{:keys [phase entries] :as batch}]
+  "Start the next file when none is in flight and the batch has not stopped, or
+   finish the batch when no file will start. Post: at most one row is in flight."
+  [{:keys [phase entries stopped] :as batch}]
   (cond
     (not= :running phase) batch
     (some (comp in-flight :status) entries) batch
     :else
-    (if-some [i (first (keep-indexed (fn [i e] (when (= :waiting (:status e)) i))
-                         entries))]
+    (if-some [i (when-not stopped
+                  (first (keep-indexed (fn [i e] (when (= :waiting (:status e)) i))
+                           entries)))]
       (update-in batch [:entries i]
         (fn [e] (assoc e :status :uploading :sent 0 :total (:size e))))
       (assoc batch :phase :finished))))
@@ -339,23 +360,44 @@
   (update batch :entries
     (fn [es] (mapv (fn [e] (if (and (= id (:id e)) (ok? e)) (f e) e)) es))))
 
+(def over-quota-code
+  "The `code` of an upload or commit reply refused for the storage quota."
+  "over-quota")
+
+(defn- quota-stop
+  "`after`, the batch once `ev` moved its row out of `before`, stopped when
+   `ev` failed that row with the code `over-quota` (D8). Any other failure
+   fails only its row, and an event that moved nothing (a replay) stops
+   nothing."
+  [before ev after]
+  (if (and (= over-quota-code (or (:code ev) (get-in ev [:result :code])))
+        (not= before after))
+    (stop after :over-quota)
+    after))
+
 (defn step
   "The batch after `event`. Each event names its row by `:id`:
 
      {:event :progress  :id :sent :total}
      {:event :staged    :id :upload-id}         a staged upload or an EPUB session
      {:event :staged    :id :text {:format :title :content}}   HTML or Markdown
-     {:event :committed :id :upload-id? :result {:ok true :topic-id N}|{:ok false :error S}}
-     {:event :error     :id :error}
+     {:event :committed :id :upload-id? :result {:ok true :topic-id N}|{:ok false :error S :code C?}}
+     {:event :error     :id :error :code C?}
+     {:event :cancel}                           the reader's Cancel, from any tab
 
    Post: an event moves only its own row, and only from the status it can
          follow, so a late or replayed event (a second commit result, a progress
          after an error) changes nothing. After a row ends, the next file
-         starts, and when none waits the batch is finished. A failed row never
-         stops the batch."
+         starts, and when none waits the batch is finished. A failed row stops
+         the batch only when its code is `over-quota` (D8). `:cancel` stops a
+         running batch before its next file (D9). A stopped batch marks every
+         waiting row Not imported and finishes when the file in flight ends."
   [batch {:keys [event id] :as ev}]
   (advance
     (case event
+      :cancel
+      (stop batch :cancelled)
+
       :progress
       (update-row batch id #(= :uploading (:status %))
         #(assoc % :sent (:sent ev) :total (:total ev)))
@@ -366,17 +408,19 @@
            (:text ev) (assoc :text (:text ev))))
 
       :committed
-      (update-row batch id
-        #(and (in-flight (:status %)) (= (:upload-id ev) (:upload-id %)))
-        (fn [e]
-          (let [{:keys [ok topic-id error]} (:result ev)]
-            (if ok
-              (assoc e :status :done :topic-id topic-id)
-              (assoc e :status :failed :error (or error "The import failed."))))))
+      (quota-stop batch ev
+        (update-row batch id
+          #(and (in-flight (:status %)) (= (:upload-id ev) (:upload-id %)))
+          (fn [e]
+            (let [{:keys [ok topic-id error]} (:result ev)]
+              (if ok
+                (assoc e :status :done :topic-id topic-id)
+                (assoc e :status :failed :error (or error "The import failed.")))))))
 
       :error
-      (update-row batch id #(in-flight (:status %))
-        #(assoc % :status :failed :error (or (:error ev) "The upload failed.")))
+      (quota-stop batch ev
+        (update-row batch id #(in-flight (:status %))
+          #(assoc % :status :failed :error (or (:error ev) "The upload failed."))))
 
       batch)))
 
@@ -459,7 +503,8 @@
          was not JSON (a proxy's 413 or 502).
    Post: `:staged` for a staged upload, `:staged` with `:text` for the text of
          an HTML or Markdown file with the suggested title, `:committed` for a reply that
-         names a topic already, and `:error` with a cause otherwise."
+         names a topic already, and `:error` with a cause otherwise. An error
+         carries the reply's `:code`, so `over-quota` stops the batch."
   [id http-status reply]
   (cond
     (and (:success reply) (:upload_id reply))
@@ -480,9 +525,10 @@
     {:event :error :id id :error "Unexpected reply from the server."}
 
     :else
-    {:event :error :id id
-     :error (or (not-empty (:error reply))
-              (str "The upload failed (HTTP " http-status ")."))}))
+    (cond-> {:event :error :id id
+             :error (or (not-empty (:error reply))
+                      (str "The upload failed (HTTP " http-status ")."))}
+      (:code reply) (assoc :code (:code reply)))))
 
 (defn session-reply->event
   "The event for the finalize reply of an EPUB upload session about row `id`.
@@ -505,15 +551,17 @@
   {:event :committed :id id
    :result (if (and (:success reply) (:doc_id reply))
              {:ok true :topic-id (:doc_id reply)}
-             {:ok false :error (or (not-empty (:error reply)) "The import failed.")})})
+             (cond-> {:ok false :error (or (not-empty (:error reply)) "The import failed.")}
+               (:code reply) (assoc :code (:code reply))))})
 
 (defn summary
   "What the running view shows: the file in flight as `File k of n` with its
    percentage, and the counts of done and failed rows.
 
-   Post: {:index k :count n :name S :percent P :done N :failed N}. `:index` and
-         `:name` are nil when no file is in flight."
-  [{:keys [entries]}]
+   Post: {:index k :count n :name S :percent P :done N :failed N
+          :not-imported N :stopped R}. `:index` and `:name` are nil when no
+         file is in flight, and `:stopped` is the batch's `:stopped`."
+  [{:keys [entries stopped]}]
   (let [i (first (keep-indexed (fn [i e] (when (in-flight (:status e)) i)) entries))
         e (when i (nth entries i))
         {:keys [sent total]} e]
@@ -524,7 +572,45 @@
                 (long (quot (* 100 (min sent total)) total))
                 0)
      :done (count (filter #(= :done (:status %)) entries))
-     :failed (count (filter #(= :failed (:status %)) entries))}))
+     :failed (count (filter #(= :failed (:status %)) entries))
+     :not-imported (count (filter #(= :not-imported (:status %)) entries))
+     :stopped stopped}))
+
+(defn- failure-text
+  "The error of a batch that ended with failed rows: the one quota error that
+   stopped it, or the failed files with their errors."
+  [{:keys [entries stopped]}]
+  (let [failed (filter #(= :failed (:status %)) entries)]
+    (if (= :over-quota stopped)
+      (:error (last failed))
+      (str (count failed) " of " (count entries) " files failed: "
+        (str/join ", " (map #(str (:name %) " (" (:error %) ")") failed))))))
+
+(defn activity-reading
+  "What the batch's one Activity monitor row shows (D10), from the batch `b`.
+
+   Post: {:running? R :phase P :done D :total T :outcome O :error E :summary S}.
+         While a file is in flight, P reads `File k of n: name`, and D and T
+         are the bytes of that file, so the row keeps reporting while bytes
+         move. Once the batch ends, O is `cancelled` after a Cancel, `failure`
+         when a row failed (E names why), and `success` otherwise. S counts
+         the files imported. A draft or no batch is not running."
+  [b]
+  (let [{:keys [index name done not-imported] n :count} (summary b)
+        row (when index (nth (:entries b) (dec index)))
+        failed? (some #(= :failed (:status %)) (:entries b))
+        outcome (cond (= :cancelled (:stopped b)) "cancelled"
+                      failed? "failure"
+                      :else "success")]
+    {:running? (running? b)
+     :phase (if index (str "File " index " of " n ": " name) "Finishing")
+     :done (when row (:sent row))
+     :total (when row (:total row))
+     :outcome outcome
+     :error (when (and failed? (not= "cancelled" outcome)) (failure-text b))
+     :summary (str "Imported " done " of " n " files"
+                (when (pos? not-imported) (str ", " not-imported " not imported"))
+                ".")}))
 
 (defn total-size
   "The bytes of every row, for the draft list's total (D20: a size, no cost)."

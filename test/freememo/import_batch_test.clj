@@ -422,3 +422,97 @@
     (is (= [:uploading] (statuses s)))
     (is (= 1 (:count (batch/summary s))))
     (is (empty? (:excluded (batch/remove-entry d (id doc)))))))
+
+;; ── Cancel and the storage-quota stop (ticket 05) ─────────────────
+
+(def ^:private d (f "d.pdf"))
+
+(deftest over-quota-stops-the-batch-and-marks-the-rest-not-imported
+  (testing "an upload refused for the quota"
+    (let [s (run-events [a b c]
+              [{:event :staged :id (id a) :upload-id "u1"}
+               {:event :committed :id (id a) :upload-id "u1" :result {:ok true :topic-id 1}}
+               {:event :error :id (id b) :code "over-quota"
+                :error "Not enough storage: this file needs 9 MB and only 1 MB is free"}])]
+      (is (= :finished (:phase s)))
+      (is (= :over-quota (:stopped s)))
+      (is (= [:done :failed :not-imported] (statuses s)))
+      (is (re-find #"storage" (:error (second (:entries s)))) "its row shows the error")
+      (is (nil? (batch/to-upload nil s)) "no further file starts")))
+  (testing "a commit refused for the quota"
+    (let [s (run-events [a b c]
+              [{:event :staged :id (id a) :upload-id "u1"}
+               {:event :committed :id (id a) :upload-id "u1"
+                :result {:ok false :code "over-quota" :error "Storage quota exceeded"}}])]
+      (is (= :over-quota (:stopped s)))
+      (is (= [:failed :not-imported :not-imported] (statuses s)))))
+  (testing "any other error fails only its row"
+    (let [s (run-events [a b]
+              [{:event :error :id (id a) :code "file-too-large" :error "Too large"}])]
+      (is (nil? (:stopped s)))
+      (is (= [:failed :uploading] (statuses s))))))
+
+(deftest cancel-during-a-file-lets-it-finish-and-marks-the-rest-not-imported
+  (let [s1 (run-events [a b c d]
+             [{:event :staged :id (id a) :upload-id "u1"}
+              {:event :committed :id (id a) :upload-id "u1" :result {:ok true :topic-id 1}}
+              {:event :progress :id (id b) :sent 10 :total 100}
+              {:event :cancel}])]
+    (testing "the file in flight goes on, and no row after it will run"
+      (is (= :running (:phase s1)))
+      (is (= :cancelled (:stopped s1)))
+      (is (= [:done :uploading :not-imported :not-imported] (statuses s1))))
+    (let [s2 (reduce batch/step s1
+               [{:event :staged :id (id b) :upload-id "u2"}
+                {:event :committed :id (id b) :upload-id "u2" :result {:ok true :topic-id 2}}])]
+      (testing "the file in flight finishes, and the batch ends with no next file"
+        (is (= :finished (:phase s2)))
+        (is (= [:done :done :not-imported :not-imported] (statuses s2)))
+        (is (nil? (batch/to-upload s1 s2))))
+      (testing "the summary counts what did not run"
+        (is (= {:done 2 :failed 0 :not-imported 2 :stopped :cancelled}
+              (select-keys (batch/summary s2) [:done :failed :not-imported :stopped])))))))
+
+(deftest cancel-changes-only-a-running-batch
+  (let [dr (batch/new-batch [a b])]
+    (is (= dr (batch/step dr {:event :cancel})) "a draft has nothing to cancel"))
+  (let [s (run-events [a] [{:event :error :id (id a) :error "x"}])]
+    (is (= :finished (:phase s)))
+    (is (= s (batch/step s {:event :cancel})) "a finished batch stays as it ended"))
+  (testing "a second cancel, or a quota stop after a cancel, keeps the first stop"
+    (let [s (run-events [a b] [{:event :cancel} {:event :cancel}
+                               {:event :error :id (id a) :code "over-quota" :error "full"}])]
+      (is (= :cancelled (:stopped s)))
+      (is (= [:failed :not-imported] (statuses s))))))
+
+(deftest the-reply-codes-reach-the-events
+  (is (= "over-quota"
+        (:code (batch/upload-reply->event (id a) 507
+                 {:success false :code "over-quota" :error "Not enough storage"}))))
+  (is (= "over-quota"
+        (get-in (batch/paste-reply->event (id a)
+                  {:success false :code "over-quota" :error "Storage quota exceeded"})
+          [:result :code]))))
+
+(deftest the-activity-row-reads-file-k-of-n-and-the-file-name
+  (let [s (run-events [a b c] [{:event :error :id (id a) :error "x"}
+                               {:event :progress :id (id b) :sent 5 :total 10}])]
+    (is (= {:running? true :phase "File 2 of 3: b.mp3" :done 5 :total 10}
+          (select-keys (batch/activity-reading s) [:running? :phase :done :total]))))
+  (testing "it ends in success, failure or cancelled"
+    (let [ok (run-events [a] [{:event :staged :id (id a) :upload-id "u"}
+                              {:event :committed :id (id a) :upload-id "u"
+                               :result {:ok true :topic-id 1}}])
+          quota (run-events [a b] [{:event :error :id (id a) :code "over-quota"
+                                    :error "Storage quota exceeded"}])
+          failed (run-events [a] [{:event :error :id (id a) :error "Not a PDF"}])
+          cancelled (run-events [a b] [{:event :cancel}
+                                       {:event :error :id (id a) :error "x"}])]
+      (is (= {:running? false :outcome "success" :error nil :summary "Imported 1 of 1 files."}
+            (select-keys (batch/activity-reading ok) [:running? :outcome :error :summary])))
+      (is (= "failure" (:outcome (batch/activity-reading quota))))
+      (is (= "Storage quota exceeded" (:error (batch/activity-reading quota))))
+      (is (= "failure" (:outcome (batch/activity-reading failed))))
+      (is (re-find #"a.pdf" (:error (batch/activity-reading failed))))
+      (is (= "cancelled" (:outcome (batch/activity-reading cancelled))))
+      (is (nil? (:error (batch/activity-reading cancelled)))))))

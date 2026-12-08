@@ -186,6 +186,9 @@
    column made a SECOND tab offer a button that `activity/cancel!` answers with
    `:client-owned`. See `plans/anki-sync-client-peer-crash.md`.
 
+   `summary` is nil, or what the finished row says it did (\"Imported 3 of 5
+   files.\"), which the panel shows when the row has no error.
+
    Pre : mounted inside `e/client`; `type` is a `:pushed`-tier registry type;
          `work-key` was composed through the registry (violation = caller bug).
    Post: at most one row per (user, type, work-key) is in flight, and it
@@ -200,7 +203,7 @@
          server form. Whether it also costs fewer transfers than naming the
          fields individually is unmeasured, and is not why it is written this
          way."
-  [user-id type work-key running? phase done total cancel unrecoverable? subject-id outcome error]
+  [user-id type work-key running? phase done total cancel unrecoverable? subject-id outcome error summary]
   (e/client
     (let [!id (atom nil)
           id (e/watch !id)]
@@ -242,7 +245,7 @@
       (when (and (not running?) (some? id))
         (let [[t _] (e/Token id)]
           (when t
-            (let [closing {:error error :done done :total total}]
+            (let [closing {:error error :summary summary :done done :total total}]
               (case (e/server (terminate!* user-id id (or outcome "success") closing))
                 (do (e/on-unmount
                       (fn [] (unregister-driver! id) (reset! !id nil)))
