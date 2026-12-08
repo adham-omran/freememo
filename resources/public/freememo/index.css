@@ -7474,6 +7474,16 @@ form[aria-busy="true"] {
     color: var(--color-text-primary);
 }
 .hierarchy-row-cell--done .hierarchy-row-title { text-decoration: line-through; }
+/* A card row under Cards in Hierarchy (HierarchyCardRow). It opens nothing
+   yet, so it shows no pointer. Its badge is a .type-badge-<kind> modifier. */
+.hierarchy-row-cell--card { cursor: default; }
+.hierarchy-row-cell--card .type-badge { flex-shrink: 0; }
+/* The Card Table's unsynced dot, as a class: the warning colour. */
+.hierarchy-row-unsynced {
+    flex-shrink: 0;
+    font-size: 10px;
+    color: var(--color-warning);
+}
 
 /* ── Accessibility (WCAG 2.2 AA pass) ────────────────────────── */
 
