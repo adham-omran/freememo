@@ -207,8 +207,12 @@ _Avoid_: SuperMemo mode, SuperMemo view, item view, tree cards
 
 **Card Page**:
 The page that opens one card, or one group of cards made together, with every
-field of the card open for editing. Each edit saves itself.
-_Avoid_: Card view, element window, card editor, Edit Card modal
+field of the card open for editing. Each edit saves itself. In the **Viewer**,
+a **Learn Session** and a **Subset Review** it takes the place of the topic
+body only: the toolbars, the **Hierarchy Panel** and the panes around the body
+stay as they were, and leaving the card shows the body as the reader left it.
+_Avoid_: Card view, element window, card editor, Edit Card modal, element (for
+a card or a topic)
 
 **Selected Passage**:
 The text a reader has selected when they run a card action such as Add new
