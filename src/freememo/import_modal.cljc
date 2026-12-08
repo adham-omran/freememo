@@ -1543,20 +1543,26 @@
               ;; bounded by the single-request cap. One number for four types
               ;; would understate EPUB by an order of magnitude, which is the
               ;; drift `ceilings*` exists to prevent — so the line names both.
+              ;; Audio is offered too: this picker takes an Import Batch (D12),
+              ;; and a batch carries audio (D3). One audio file takes
+              ;; `handle-file`'s multipart branch, under the audio ceiling.
               :file (let [doc-cap (when-some [n (:document ceilings)]
                                     (when (pos? n) (format-mb n)))
                           epub-cap (when-some [n (:epub ceilings)]
-                                     (when (pos? n) (format-mb n)))]
+                                     (when (pos? n) (format-mb n)))
+                          audio-cap (when-some [n (:audio ceilings)]
+                                      (when (pos? n) (format-mb n)))]
                       (FilePicker !file !file-input handle-file pick-files
-                                  (itypes/accept-attr ["PDF" "EPUB" "HTML" "Markdown"])
+                                  (itypes/accept-attr ["PDF" "EPUB" "HTML" "Markdown" "Audio"])
                                   (cond
-                                    (and doc-cap epub-cap)
+                                    (and doc-cap epub-cap audio-cap)
                                     (str "PDF, HTML or Markdown up to " doc-cap
-                                         ". EPUB up to " epub-cap ".")
+                                         ". EPUB up to " epub-cap
+                                         ". Audio up to " audio-cap ".")
                                     doc-cap
-                                    (str "PDF, EPUB, HTML, or Markdown. Maximum " doc-cap ".")
+                                    (str "PDF, EPUB, HTML, Markdown or audio. Maximum " doc-cap ".")
                                     :else
-                                    "PDF, EPUB, HTML, or Markdown.")))
+                                    "PDF, EPUB, HTML, Markdown or audio.")))
               ;; A code base arrives as a .zip. Its FLOW still comes from the
               ;; archive's entry names at finalize (ct/classify-archive), so an
               ;; account export dropped here imports as an account — the label
