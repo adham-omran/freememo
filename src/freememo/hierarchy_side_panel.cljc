@@ -164,6 +164,32 @@
 
 (def ^:private pdf-like-kinds #{"pdf" "epub" "web" "wikipedia"})
 
+(defn flattens-pages?
+  "True when a scope root of kind `root-kind` flattens its `page` children
+   away (build-rows): the panel shows a PDF's, an EPUB's or a web document's
+   extracts directly under it."
+  [root-kind]
+  (contains? pdf-like-kinds root-kind))
+
+(defn hidden-page?
+  "True when a topic of kind `kind` is a page the panel flattens away under
+   a root of kind `root-kind` (build-rows, row-topic-id)."
+  [root-kind kind]
+  (and (flattens-pages? root-kind) (= "page" kind)))
+
+(defn row-topic-id
+  "The topic whose row a card's row sits under in the panel
+   (plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md D2): the
+   card's own topic, or the Source Document `root-id` when the card's topic
+   is a page child of the root that the panel flattens away (hidden-page?,
+   the rule build-rows flattens with). The Viewer mounts this topic under a
+   card address."
+  [{:keys [topic-id topic-kind topic-parent-id root-id root-kind]}]
+  (if (and (some? root-id) (= topic-parent-id root-id)
+           (hidden-page? root-kind topic-kind))
+    root-id
+    topic-id))
+
 (defn card-row-view
   "What a card row renders, as plain data: no :members, no label source, so
    only this crosses the wire for each windowed card row.
@@ -256,14 +282,14 @@
     (letfn [(flattened-pages [node depth]
               ;; No `poem` (poem-reader-spec row 2.4.2): this flattens a
               ;; root's `page` children away, and a poem has no children.
-              (when (and (zero? depth) (pdf-like-kinds (:topics/kind node)))
-                (filter #(= "page" (:topics/kind %))
+              (when (zero? depth)
+                (filter #(hidden-page? (:topics/kind node) (:topics/kind %))
                   (get children-map (:topics/id node)))))
             (child-nodes [node depth]
               (let [raw (vec (get children-map (:topics/id node)))]
-                (if (and (zero? depth) (pdf-like-kinds (:topics/kind node)))
+                (if (and (zero? depth) (flattens-pages? (:topics/kind node)))
                   (vec (mapcat (fn [c]
-                                 (if (= "page" (:topics/kind c))
+                                 (if (hidden-page? (:topics/kind node) (:topics/kind c))
                                    (get children-map (:topics/id c))
                                    [c]))
                          raw))

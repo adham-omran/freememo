@@ -54,22 +54,31 @@
 
 (deftest a-session-shows-its-card-only-over-the-topic-it-was-opened-on
   (let [state (session-card/open nil 10 7)]
-    (is (= {:card-id 7 :leave :show-body}
+    (is (= {:card-id 7 :current-card-id 7 :view nil :leave :show-body}
            (session-card/layer true state 10 nil)))
     (testing "the next topic's body shows, whatever the state still says"
-      (is (= {:card-id nil :leave :show-body}
+      (is (= {:card-id nil :current-card-id nil :view nil :leave :show-body}
              (session-card/layer true state 11 nil))))
     (testing "a session ignores the route's card"
-      (is (= {:card-id nil :leave :show-body}
-             (session-card/layer true nil 10 99))))))
+      (is (= {:card-id nil :current-card-id nil :view nil :leave :show-body}
+             (session-card/layer true nil 10 {:route-card-id 99 :card-id 99
+                                              :view {:id 99}}))))))
 
 (deftest the-viewer-shows-the-route-card
   (testing "with no card on the route the body shows"
-    (is (= {:card-id nil :leave :open-topic}
+    (is (= {:card-id nil :current-card-id nil :view nil :leave :open-topic}
            (session-card/layer false nil 10 nil))))
-  (testing "a card on the route shows, and the session state is ignored"
-    (is (= {:card-id 7 :leave :open-topic}
-           (session-card/layer false (session-card/open nil 10 8) 10 7)))))
+  (testing "a card on the route shows once it arrived, and the session state is ignored"
+    (is (= {:card-id 7 :current-card-id 7 :view {:id 7} :leave :open-topic}
+           (session-card/layer false (session-card/open nil 10 8) 10
+             {:route-card-id 7 :card-id 7 :view {:id 7}}))))
+  (testing "the route's card row is current at once, while the body or the
+            previous card still shows (D5)"
+    (is (= {:card-id nil :current-card-id 7 :view nil :leave :open-topic}
+           (session-card/layer false nil 10 {:route-card-id 7})))
+    (is (= {:card-id 6 :current-card-id 7 :view {:id 6} :leave :open-topic}
+           (session-card/layer false nil 10
+             {:route-card-id 7 :card-id 6 :view {:id 6}})))))
 
 (deftest a-session-leave-shows-the-body-and-keeps-the-route
   (is (= [:show-body] (session-card/leave-step :show-body 3))))
