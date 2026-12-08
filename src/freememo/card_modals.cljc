@@ -122,7 +122,13 @@
        (set! (.-innerHTML tmp) (or html ""))
        (and (str/blank? (.-textContent tmp))
             (zero? (.-length (.querySelectorAll tmp "img")))))
-     :clj (str/blank? html)))
+     ;; The JVM reads the same content test from the markup: no text once the
+     ;; tags and &nbsp; go, and no <img>. An empty Quill line is <p><br></p>.
+     :clj (let [html (or html "")]
+            (and (str/blank? (-> html
+                                 (str/replace #"<[^>]*>" "")
+                                 (str/replace #"(?i)&nbsp;|&#160;" " ")))
+                 (not (re-find #"(?i)<img[\s>]" html))))))
 
 (defn ol-items->html
   "Build QuillField mount HTML from a stored items vector — one <p> block per
@@ -491,17 +497,34 @@
               (dom/On "change" (fn [e] (reset! !reveal (-> e .-target .-checked))) nil))
             (dom/text "Reveal-all card")))))))
 
+(defn field-validation-error
+  "The message a Basic or Cloze text field shows instead of saving, or nil.
+   The one copy of the field rules, for the Edit Card modal
+   (edit-validation-error) and the Card Page (freememo.card-page-save).
+
+   Pre : `field` is :question, :answer or :cloze, `html` the field's HTML.
+   Post: Basic: a blank Question or Answer gives its message, the words of
+         cards/update-card. Cloze: a blank Cloze text gives its message, and
+         any other text gets cloze/validate. The Back Extra (:answer of a
+         cloze) is never refused. nil for every other kind and field."
+  [kind field html]
+  (case [kind field]
+    ["basic" :question] (when (blank-html? html) "Question cannot be empty")
+    ["basic" :answer] (when (blank-html? html) "Answer cannot be empty")
+    ["cloze" :cloze] (if (blank-html? html) "Cloze text cannot be empty" (cloze/validate html))
+    nil))
+
 (defn edit-validation-error
   "The message the edit modal must show instead of saving, or nil to proceed.
    Pre : `fields` is a card-fields map (see composed-card). `items` is already
          parsed, because that parse is CLJS DOM work the caller does once and
          hands to both this and edit-fields.
-   Post: nil, or a string a user can act on."
+   Post: nil, or a string a user can act on: the first field-validation-error
+         in the order Question, Answer, Cloze text."
   [kind fields items]
-  (cond
-    (= kind "overlapping") (when (empty? items) "Add at least one list item")
-    (= kind "cloze")       (cloze/validate (:cloze fields))
-    (= kind "basic")       (when (blank-html? (:question fields)) "Question can't be empty")))
+  (if (= kind "overlapping")
+    (when (empty? items) "Add at least one list item")
+    (some #(field-validation-error kind % (get fields %)) [:question :answer :cloze])))
 
 (defn edit-fields
   "The edit modal's live values as the plain map save-card-edit!* takes.
@@ -544,11 +567,13 @@
         (let [clean-q (sanitize-card-field (:question fields))
               clean-a (sanitize-card-field (:answer fields))
               clean-c (sanitize-card-field (:cloze fields))
+              ;; A blank Back Extra is written as nil, so emptying it clears
+              ;; it (update-card refuses a blank Answer only beside a Question).
               updated (if (= kind "basic")
                         {:question clean-q :answer clean-a}
                         (cond-> {:cloze clean-c}
-                          (and clean-a (not (str/blank? clean-a)))
-                          (assoc :answer clean-a)))]
+                          (contains? fields :answer)
+                          (assoc :answer (when-not (blank-html? clean-a) clean-a))))]
           (cards/update-card user-id card-id updated opts)))
       :cljs nil)))
 

@@ -20,6 +20,7 @@
             [freememo.topic-page :refer [TopicPage]]
             [freememo.card-page :refer [CardPage]]
             [freememo.card-page-fields :as card-page-fields]
+            [freememo.card-page-save :refer [CardEditSaver]]
             [freememo.walkthrough-screen :refer [WalkthroughRoute]]
             [freememo.knowledge-page :refer [KnowledgePage]]
             [freememo.graph-page :refer [GraphPage]]
@@ -468,6 +469,11 @@
                   ;; a fixed overlay, so it never covers the page it is about
                   ;; (plans/remove-toasts.md 1.2).
                   (FailureBanners user-id navigate!)
+
+                  ;; Card Page saves, above every route, so leaving a card
+                  ;; does not cancel the save of its last edit
+                  ;; (freememo.card-page-save).
+                  (CardEditSaver user-id)
 
                   ;; Storage warning banner — appears when usage exceeds 80%.
                   (let [refresh (e/server (e/watch (us/get-atom user-id :refresh)))

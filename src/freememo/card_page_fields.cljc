@@ -8,10 +8,11 @@
    add the other kinds and the saves (docs/electric-patterns.md, § State Maps
    for Split Namespaces).
 
-   This ticket (04) shows the fields of a Basic card (Question, Answer) and a
-   Cloze card (Cloze text, Back Extra) in the Edit Card modal's QuillField.
-   They are editable, but nothing saves yet (ticket 05). The other kinds show
-   a line that says their fields come later (tickets 06, 07).
+   It shows the fields of a Basic card (Question, Answer) and a Cloze card
+   (Cloze text, Back Extra) in the Edit Card modal's QuillField. Each edit
+   saves itself through freememo.card-page-save (ticket 05), and a field the
+   rules refuse shows its message beside it. The other kinds show a line that
+   says their fields come later (tickets 06, 07).
 
    Undo (D32): Cmd-Z is Quill's own undo inside the field. The page writes no
    app-level undo entry. History is the way back to an older version."
@@ -19,8 +20,10 @@
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
    [freememo.card-components :as cc]
+   [freememo.card-page-save :as save]
    [freememo.card-row-label :as card-label]
    [freememo.context-menu-surface :as menu-surface]
+   [freememo.inline-error :refer [InlineError]]
    [freememo.quill-field :refer [QuillField]]
    #?(:clj [freememo.db :as db])
    #?(:clj [freememo.settings :as settings])))
@@ -68,9 +71,9 @@
      :kind (:flashcards/kind card)
      :kind-label (card-label/kind-label (:flashcards/kind card))
      :sync-state (cc/sync-state card)
-     :question (or (:flashcards/question card) "")
-     :answer (or (:flashcards/answer card) "")
-     :cloze (or (:flashcards/cloze card) "")}))
+     :question (:question (save/stored-fields card))
+     :answer (:answer (save/stored-fields card))
+     :cloze (:cloze (save/stored-fields card))}))
 
 (defn card-view*
   "Server read behind the Card Page route. `_rev` is the watched card and
@@ -89,13 +92,19 @@
      :cljs nil))
 
 (e/defn CardTextField
-  "One text field of the Card Page: its label and the Edit Card modal's
-   QuillField, keyed by the card and the field, so moving to another card
-   mounts the new card's text."
-  [card-id spec value font-size]
+  "One text field of the Card Page: its label, the Edit Card modal's
+   QuillField and the message beside it.
+
+   Each user edit is the card's Pending Edit and saves itself
+   (card-page-save/note-edit!). `server-value` is the field's text from the
+   card channel: a field with no Pending Edit reloads a new one (D27), which
+   remounts its Quill through the load count in the field key. The page's own
+   save does not reload it."
+  [card-id kind spec server-value font-size]
   (e/client
     (let [{:keys [field label placeholder cloze?]} spec
-          !text (atom value)]
+          load (save/observe! card-id field server-value)
+          ?error (get-in (e/watch save/!cards) [card-id :errors field])]
       (dom/div
         (dom/props {:class "card-page__field"})
         (dom/label
@@ -103,21 +112,25 @@
           (dom/text label))
         (dom/div
           (dom/props {:class "card-page__editor" :style {:font-size font-size}})
-          ;; Nothing saves yet (ticket 05): the edit stays in the field.
-          (QuillField value (fn [html] (reset! !text html))
-            placeholder [:card-page field card-id] nil cloze? nil))))))
+          (QuillField (:html load) (fn [html] (save/note-edit! card-id kind field html))
+            placeholder [:card-page field card-id (:n load)] nil cloze? nil))
+        (InlineError ?error)))))
 
 (e/defn CardFields
   "The fields of the card in `view` (card-view), by kind (D11).
+
+   One frame per card: its mount opens the card's entry in
+   card-page-save/!cards, and its unmount (another row, Open topic, Back,
+   another route) leaves it, so the Pending Edit is written and the visit ends.
+   main/Main's CardEditSaver sends the save, so it outlives this page.
+
    Context menu: each field is a QuillField, which builds its own field target.
    The page lends the card's topic to it, as the Edit Card modal does, so a
    field's image rows can pin to that topic (docs/feature-obligations.md, A new
    surface owes the context menu a decision)."
   [user-id view]
   (e/client
-    (let [specs (field-specs (:kind view))
-          card-id (:id view)
-          font-size (e/server (card-font-size* user-id))]
+    (let [font-size (e/server (card-font-size* user-id))]
       (dom/div
         (dom/props {:class "card-page__fields"})
         (menu-surface/provide-facts! dom/node
@@ -125,9 +138,15 @@
         ;; An element of its own, mounted always (docs/electric-patterns.md).
         (dom/div
           (dom/props {:class "card-page__field-list"})
-          (e/for [spec (e/diff-by :field specs)]
-            (CardTextField card-id spec (get view (:field spec)) font-size)))
-        (when-not (seq specs)
+          (e/for [card-id (e/diff-by identity [(:id view)])]
+            (let [opened (e/snapshot (save/open-card! view))
+                  kind (:kind view)]
+              (e/on-unmount #(save/leave! opened))
+              (e/for [spec (e/diff-by :field (field-specs kind))]
+                ;; `opened`, not `card-id`: the field reads the entry that
+                ;; open-card! made, so it waits for it.
+                (CardTextField opened kind spec (get view (:field spec)) font-size)))))
+        (when-not (seq (field-specs (:kind view)))
           (dom/p
             (dom/props {:class "card-page__later"})
             (dom/text "This page does not show the fields of " (:kind-label view)
