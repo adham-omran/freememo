@@ -18,6 +18,8 @@
             [freememo.curriculum-page :refer [CurriculumPage]]
             [freememo.learn-session :refer [LearnSession]]
             [freememo.topic-page :refer [TopicPage]]
+            [freememo.card-page :refer [CardPage]]
+            [freememo.card-page-fields :as card-page-fields]
             [freememo.walkthrough-screen :refer [WalkthroughRoute]]
             [freememo.knowledge-page :refer [KnowledgePage]]
             [freememo.graph-page :refer [GraphPage]]
@@ -148,6 +150,9 @@
        ;; Nav-destination count moves (plans/commit-range-walkthrough.md
        ;; §6.6.7.1). ViewerContent reads the two segments after the id.
        :walkthrough (list 'viewer 'topic (:topic-id nav-map) 'walkthrough (:walkthrough-id nav-map))
+       ;; /viewer/card/<id>: a card's Card Page, a Viewer sub-route, so the
+       ;; Routes count does not move (plans/supermemo-like-view-of-cards.md D3).
+       :card (nav/card-route nav-map)
        :learn-session (list 'viewer 'learn-session)
        ;; /schedule/<id>. One extra segment, read back by `r/pop` in
        ;; SchedulePage, so a forecast survives a reload and is linkable.
@@ -266,6 +271,29 @@
                 (PageTitle user-id (if walkthrough-id
                                      [:walkthrough walkthrough-id]
                                      [:topic topic-id]))))
+
+            card
+            (r/pop
+              ;; /viewer/card/<id>. Only an integer reaches the database
+              ;; (nav/route-id). A missing card, another account's card and a
+              ;; card whose document is gone or staged all read nil, so the
+              ;; page leaks nothing about which (D3). The card and tree
+              ;; channels read it again, so a card deleted elsewhere shows
+              ;; the Not Found Page.
+              (let [[card-seg] r/route
+                    card-id (nav/route-id card-seg)
+                    view (when card-id
+                           (e/server
+                             (let [rev (+ (e/watch (us/get-atom user-id :card-mutations))
+                                         (e/watch (us/get-atom user-id :tree-mutations)))]
+                               (e/Offload #(card-page-fields/card-view* rev user-id card-id)))))]
+                (if (nil? view)
+                  (NotFoundPage navigate!)
+                  (dom/div
+                    (dom/props {:style {:height "100%" :display "flex" :flex-direction "column" :overflow "hidden"}})
+                    (CardPage user-id view navigate!)))
+                ;; The route owns the title, as for a topic.
+                (PageTitle user-id [:card card-id])))
 
             learn-session
             ;; Freeze the queue for the session: fetch once on mount, do NOT watch

@@ -116,3 +116,32 @@
              (mapv :fresh? (hsp/panel-window out 0 10 #{[:card 5]})))))
     (testing "the DOM keys differ too"
       (is (= 2 (count (distinct (map hsp/dom-row-key out))))))))
+
+(deftest the-selected-card-row-is-current
+  ;; The Card Page (plans/supermemo-like-view-of-cards.md D12): the panel is
+  ;; opened at the card's topic, and the card's row is the current one, so the
+  ;; reveal scrolls to it and the topic row can be clicked to open the topic.
+  (let [items [(topic 1 nil "basic" :has_children true :has_cards false :cards [])
+               (topic 2 1 "basic" :has_children false :has_cards true
+                      :cards [(card 5 2 1.0) (card 6 2 2.0)])]
+        root (first items)
+        out (hsp/build-rows root 2 (group-by :topics/parent_id items) #{} items 6)]
+    (is (= [[0 :topic 1] [1 :topic 2] [2 :card [:card 5]] [2 :card [:card 6]]]
+           (shape out)))
+    (is (= [false false false true] (mapv #(boolean (:current? %)) out)))
+    (is (= 3 (hsp/current-index out)))
+    (testing "the card's topic stays open, its arrow down"
+      (is (true? (:expanded-display? (nth out 1))))))
+  (testing "a card in a group selects the group's row"
+    (let [items [(topic 1 nil "basic" :has_children false :has_cards true
+                        :cards [(card 7 1 1.0 :flashcards/occlusion_group_id 3
+                                      :flashcards/kind "occlusion")
+                                (card 8 1 1.0 :flashcards/occlusion_group_id 3
+                                      :flashcards/kind "occlusion")])]
+          out (hsp/build-rows (first items) 1 (group-by :topics/parent_id items) #{} items 8)]
+      (is (= [false true] (mapv #(boolean (:current? %)) out)))))
+  (testing "with the mode off the card's topic row is current"
+    (let [items [(topic 1 nil "basic" :has_children true)
+                 (topic 2 1 "basic" :has_children false)]
+          out (hsp/build-rows (first items) 2 (group-by :topics/parent_id items) #{} items 6)]
+      (is (= [false true] (mapv #(boolean (:current? %)) out))))))

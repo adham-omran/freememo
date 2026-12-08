@@ -308,7 +308,7 @@
         ;; LEFT: hierarchy side panel. Viewer commands can reveal it at every
         ;; viewport, including the mobile Learn reader.
         (HierarchySidePanel user-id page-topic-id root-topic-id navigate!
-          (when is-pdf? !nav-target))
+          (when is-pdf? !nav-target) nil)
 
         ;; MIDDLE: content column.
         (ContentColumn)

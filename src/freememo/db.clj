@@ -8263,6 +8263,35 @@
                              [:= :root.user_id user-id]
                              [:= :f.id [:any [:lift (long-array card-ids)]]]]})))))
 
+(defn get-card-for-user
+  "One card for its Card Page (plans/supermemo-like-view-of-cards.md D3).
+
+   Pre : card-id is an integer (navigation/route-id); a route never passes a
+         word.
+   Post: the whole flashcard row, as get-flashcards-by-ids gives it, plus
+         :page_number, or nil. nil for a missing id, another account's card,
+         and a card whose topic or Source Document is staged for delete, so
+         the caller's Not Found Page leaks nothing about which. A deleted
+         document took its cards with it (ON DELETE CASCADE)."
+  [user-id card-id]
+  (some-> (jdbc/execute-one! ds
+            (sql/format {:select (into [[:f.*]
+                                        [[:coalesce :t.page_number :parent.page_number] :page_number]]
+                                   card-group-selects)
+                         :from [[:flashcards :f]]
+                         :join [[:topics :t] [:= :f.topic_id :t.id]
+                                [:topics :root] [:= :f.root_topic_id :root.id]]
+                         :left-join [[:topics :parent] [:= :t.parent_id :parent.id]
+                                     [:occlusion_groups :og] [:= :f.occlusion_group_id :og.id]
+                                     [:score_groups :sg] [:= :f.score_group_id :sg.id]]
+                         :where [:and
+                                 [:= :root.user_id user-id]
+                                 [:= :f.id card-id]
+                                 [:is :t.staged_delete_id nil]
+                                 [:is :root.staged_delete_id nil]]}))
+    normalize-flashcard-row
+    strip-foreign-jsonb))
+
 (defn- fully-deleted-groups-of
   "Rows of `group-table` that deleting `card-ids` would leave with no member.
    fk-col is the flashcards column referencing that table (unqualified keyword).

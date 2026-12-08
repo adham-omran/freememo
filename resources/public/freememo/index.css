@@ -7474,9 +7474,10 @@ form[aria-busy="true"] {
     color: var(--color-text-primary);
 }
 .hierarchy-row-cell--done .hierarchy-row-title { text-decoration: line-through; }
-/* A card row under Cards in Hierarchy (HierarchyCardRow). It opens nothing
-   yet, so it shows no pointer. Its badge is a .type-badge-<kind> modifier. */
-.hierarchy-row-cell--card { cursor: default; }
+/* A card row under Cards in Hierarchy (HierarchyCardRow). A click opens its
+   Card Page, except on the row of the card already open. Its badge is a .type-badge-<kind> modifier. */
+.hierarchy-row-cell--card { cursor: pointer; }
+.hierarchy-row-cell--card.hierarchy-row-cell--current { cursor: default; }
 .hierarchy-row-cell--card .type-badge { flex-shrink: 0; }
 /* The Card Table's unsynced dot, as a class: the warning colour. */
 .hierarchy-row-unsynced {
@@ -10695,4 +10696,52 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
 .source-line:focus-visible {
     outline: 2px solid var(--color-primary);
     outline-offset: -2px;
+}
+
+/* The Card Page (freememo.card-page, plans/supermemo-like-view-of-cards.md
+   D12): the Hierarchy Panel on the left, the card's bar and fields where the
+   topic body would be. */
+.card-page {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    padding: var(--sp-4) var(--sp-6);
+    gap: var(--sp-4);
+}
+.card-page__bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--color-border);
+    font-size: 13px;
+}
+.card-page__sync { color: var(--color-text-secondary); }
+.card-page__sync--unsynced,
+.card-page__sync--modified { color: var(--color-warning); }
+.card-page__open-topic { margin-left: auto; }
+.card-page__fields,
+.card-page__field-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+}
+.card-page__field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+}
+.card-page__label {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--color-text-secondary);
+}
+.card-page__later {
+    margin: 0;
+    color: var(--color-text-secondary);
+    font-size: 14px;
 }
