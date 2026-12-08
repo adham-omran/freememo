@@ -405,15 +405,22 @@
   (swap! !cards update card-id remove-item idx (edit-args card-id "overlapping"))
   nil)
 
+(defn leave-card
+  "`cards` (card-id -> entry) after the reader left card `card-id`'s page on
+   page load `client-id` (`leave`). A card with no entry is left as it is.
+   Leaving twice keeps the one save: the second leave keeps the first one's
+   save, so the leave of a session's Next and the page's unmount send one."
+  [cards card-id client-id]
+  (if (contains? cards card-id)
+    (if-let [entry (leave (get cards card-id) client-id)]
+      (assoc cards card-id entry)
+      (dissoc cards card-id))
+    cards))
+
 (defn leave!
   "The reader left card `card-id`'s page."
   [card-id]
-  (swap! !cards (fn [cards]
-                  (if (contains? cards card-id)
-                    (if-let [entry (leave (get cards card-id) editor/client-id)]
-                      (assoc cards card-id entry)
-                      (dissoc cards card-id))
-                    cards)))
+  (swap! !cards leave-card card-id editor/client-id)
   nil)
 
 (defn discard!

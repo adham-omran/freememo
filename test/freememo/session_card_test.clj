@@ -1,0 +1,64 @@
+(ns freememo.session-card-test
+  "What the body of a Learn Session or a Subset Review shows when a card row
+   is clicked (plans/supermemo-like-view-of-cards.md D8;
+   plans/supermemo-like-view-of-cards/issues/10-open-a-card-in-a-learn-session-or-subset-review.md).
+   No database."
+  (:require [clojure.test :refer [deftest is testing]]
+            [freememo.card-page :as card-page]
+            [freememo.card-page-save :as save]
+            [freememo.session-card :as session-card]))
+
+(def ^:private basic-view
+  {:id 7 :kind "basic" :question "<p>Q</p>" :answer "<p>A</p>" :cloze ""})
+
+(defn- typed
+  "Card 7's entry after the reader typed into its Answer."
+  []
+  (save/note-edit (save/open-card nil basic-view)
+    {:card-id 7 :kind "basic" :field :answer :html "<p>A2</p>"
+     :client-id "c" :edit-seq 1 :edit-id "e1"}))
+
+(deftest the-body-shows-the-topic-until-a-card-row-is-clicked
+  (is (= [:topic 10] (session-card/body nil 10))))
+
+(deftest a-card-click-shows-the-card-and-back-to-topic-shows-the-body
+  (let [opened (session-card/open nil 10 7)]
+    (is (= [:card 7] (session-card/body opened 10)))
+    (testing "another card row shows that card"
+      (is (= [:card 8] (session-card/body (session-card/open opened 10 8) 10))))
+    (is (= [:topic 10] (session-card/body (session-card/back opened) 10)))))
+
+(deftest next-with-a-card-open-writes-the-edit-then-shows-the-next-topic
+  (let [state (session-card/open nil 10 7)
+        {:keys [cards state]} (session-card/leave-shown {7 (typed)} state "c")]
+    (testing "the card's Pending Edit is handed to the saver, and ends the visit"
+      (is (= {:question "<p>Q</p>" :answer "<p>A2</p>" :cloze ""}
+             (get-in cards [7 :edit :fields])))
+      (is (true? (get-in cards [7 :edit :end-visit?]))))
+    (testing "the current topic and the next one show their body"
+      (is (= [:topic 10] (session-card/body state 10)))
+      (is (= [:topic 11] (session-card/body state 11))))))
+
+(deftest a-card-opened-over-one-topic-never-covers-the-next
+  (is (= [:topic 11] (session-card/body (session-card/open nil 10 7) 11))))
+
+(deftest leaving-with-no-card-open-changes-nothing
+  (let [cards {7 (typed)}]
+    (is (= {:cards cards :state nil} (session-card/leave-shown cards nil "c")))))
+
+(deftest leaving-twice-sends-one-save
+  (testing "the leave of Next, then the leave of the page's unmount, keep one save"
+    (let [once (save/leave-card {7 (typed)} 7 "c")]
+      (is (= once (save/leave-card once 7 "c"))))))
+
+(deftest the-bar-goes-back-to-the-topic-in-a-session-and-opens-the-topic-on-the-route
+  (let [back! (fn [] :back)
+        opened (atom nil)
+        navigate! (fn [& args] (reset! opened args))]
+    (testing "in a session the last button is Back to topic, and it shows the body"
+      (is (= "Back to topic" (card-page/leave-label back!)))
+      (is (identical? back! (card-page/leave-to back! navigate! 3))))
+    (testing "on the route it is Open topic, and it opens the card's topic"
+      (is (= "Open topic" (card-page/leave-label nil)))
+      ((card-page/leave-to nil navigate! 3))
+      (is (= :viewer (first @opened))))))
