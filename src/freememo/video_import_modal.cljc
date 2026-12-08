@@ -23,6 +23,7 @@
    [freememo.navigation :as nav]
    [freememo.commands :as commands]
    [freememo.document-picker :as picker]
+   [freememo.file-selection :as sel]
    #?(:clj [freememo.option-queries :as options])
    [freememo.video-format :refer [format-bytes format-ms]]
    #?(:cljs [freememo.video-upload :as vu])
@@ -150,43 +151,23 @@
    :clj
    (defn file-name [_f] ""))
 
-#?(:cljs
-   (defn file-identity
-     "What makes two picks the same file.
-
-      A `File` carries no id, so this is the strongest key available. It is not
-      a guarantee — two genuinely different files could share all three — but a
-      collision costs the user one re-pick, where a missed duplicate costs them
-      a second upload of the same bytes and a second quota reservation."
-     [^js f]
-     [(.-name f) (.-size f) (.-lastModified f)])
-   :clj
-   (defn file-identity [_f] nil))
+(defn file-identity
+  "The `freememo.file-selection/file-identity` of a browser `File`. The
+   durations map is keyed by it."
+  [f]
+  (sel/file-identity (sel/file->entry f)))
 
 (defn add-to-selection
-  "Merge `incoming` into the already-staged `staged`, sorting the outcome.
+  "Merge the `File`s `incoming` into the staged `File`s `staged` by the shared
+   rules (`freememo.file-selection/add-to-selection`), accepting only videos.
 
-   Three-way split rather than two: a duplicate is neither accepted nor a wrong
-   file type, and telling the user \"already staged\" is different from telling
-   them \"not a video\".
-
-   Pre:  `staged` holds files this function has already accepted.
-   Post: {:accepted [file …] :rejected [name …] :duplicates [name …]}, where
-         `:accepted` is `staged` followed by the new files in pick order, and no
-         two entries share a `file-identity`.
-   Invariant: every caller replaces the whole selection with `:accepted` — a
-   caller that conjes onto its own list instead would reintroduce duplicates."
+   Post: {:accepted [File …] :rejected [name …] :duplicates [name …]}, where
+         `:accepted` is `staged` followed by the new files in PICK order. The
+         video import does not sort: its playlist order is the user's."
   [staged incoming]
-  (let [seen (volatile! (set (map file-identity staged)))]
-    (reduce (fn [acc f]
-              (let [nm (file-name f)]
-                (cond
-                  (not (video-file? nm)) (update acc :rejected conj nm)
-                  (contains? @seen (file-identity f)) (update acc :duplicates conj nm)
-                  :else (do (vswap! seen conj (file-identity f))
-                            (update acc :accepted conj f)))))
-      {:accepted (vec staged) :rejected [] :duplicates []}
-      incoming)))
+  (update (sel/add-to-selection video-file?
+            (mapv sel/file->entry staged) (mapv sel/file->entry incoming))
+    :accepted #(mapv :file %)))
 
 (defn selection-duration
   "Total known duration of a selection, and how much of it is unknown (§15.3 5.5).
@@ -210,15 +191,6 @@
                 identities)]
     {:seconds (reduce + 0.0 known)
      :unknown (- (count identities) (count known))}))
-
-(defn remove-from-selection
-  "Drop the file at `idx`. Index, not identity: `add-to-selection` guarantees the
-   vector is duplicate-free, so position is unambiguous and cheaper than
-   re-deriving a key. Out-of-range leaves the selection untouched."
-  [staged idx]
-  (if (and (nat-int? idx) (< idx (count staged)))
-    (into (subvec staged 0 idx) (subvec staged (inc idx)))
-    staged))
 
 ;; ---------------------------------------------------------------------------
 ;; Target — where the uploaded videos land
@@ -950,7 +922,7 @@
                             (reset! !files (:accepted outcome))
                             (probe-durations! !durations (:accepted outcome))
                             (reset! !error (selection-message outcome))))
-          remove-file! (fn [idx] (swap! !files remove-from-selection idx))]
+          remove-file! (fn [idx] (swap! !files sel/remove-from-selection idx))]
 
       ;; Files the intake area already collected (spec §6.7.1). A video cannot
       ;; upload straight from a drop: the target, the transcribe flag and the
