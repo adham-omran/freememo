@@ -29,6 +29,9 @@
    [freememo.navigation :as nav]
    [freememo.command-bus :as bus]
    [freememo.import-modal :refer [ImportModal]]
+   [freememo.import-batch :as batch]
+   [freememo.import-batch-dialog :as batch-dialog :refer [ImportBatchModal BatchStatusLine]]
+   [freememo.file-selection :as sel]
    [freememo.forge-import-modal :refer [ForgeImportModal]]
    [freememo.video-import-modal :refer [VideoImportModal]]
    [freememo.zotero-picker-modal :refer [ZoteroPickerModal]]
@@ -158,60 +161,8 @@
    :clj
    (defn file-vec [_file-list] []))
 
-#?(:cljs (defn- file-name [^js f] (.-name f))
-   :clj  (defn- file-name [_f] ""))
-
-(defn plan-drop
-  "What a dropped or picked set of files means. Pure — the reactive layer only
-   applies the result.
-
-   Pre : `files` is a vector of Files (possibly empty).
-   Post: exactly one of
-           {:action :none}
-           {:action :video  :files [F …]}          — stage them all (§6.9.1)
-           {:action :single :file F :message S?}   — import one, name the rest
-           {:action :message :message S}           — import nothing (§6.8, §6.9.3)
-   Invariant: `:single` never carries a video file, and `:video` never carries
-         anything else — a mixed drop is a `:message`, because no flow can take
-         two transports at once."
-  [files]
-  (let [named (mapv (fn [f] [f (file-name f)]) files)
-        unknown (remove (fn [[_ n]] (itypes/group-for n)) named)
-        transports (into #{} (map (fn [[_ n]] (itypes/transport-for n)) named))]
-    (cond
-      (empty? files)
-      {:action :none}
-
-      ;; §6.8 — one unreadable file refuses the whole drop. Importing the
-      ;; readable part of a mixed selection would hide the refusal.
-      (seq unknown)
-      {:action :message :message (itypes/rejection-message (second (first unknown)))}
-
-      ;; §6.9.3 — mixed transports. Naming the groups is what tells the user to
-      ;; drop them separately.
-      (> (count transports) 1)
-      {:action :message
-       :message (str "Drop one kind of file at a time. This selection holds "
-                  (->> named
-                    (map (comp :label itypes/group-for second))
-                    distinct sort
-                    (str/join " and "))
-                  ".")}
-
-      ;; §6.9.1 — every video in the selection stages together, because a
-      ;; playlist is the one import that takes more than one file.
-      (= #{:video-session} transports)
-      {:action :video :files files}
-
-      ;; §6.9.2 — one file imports, and the message names what the page skipped.
-      :else
-      (let [[f _] (first named)
-            skipped (mapv second (rest named))]
-        (cond-> {:action :single :file f}
-          (seq skipped)
-          (assoc :message (str "Imported the first file. FreeMemo did not use "
-                            (str/join ", " skipped)
-                            " — drop one file at a time for these.")))))))
+;; `plan-drop` lives in `freememo.import-batch`, pure over selection entries,
+;; so the JVM tests it. `on-files!` below maps its result back to Files.
 
 ;; ── Clipboard routing ──────────────────────────────────────────────
 
@@ -471,15 +422,22 @@
                         (create-live-doc! navigate!)
                         (reset! !open-source id)))
           ;; One entry point for a drop and for the file dialog: `plan-drop` owns
-          ;; the rules, and this fn only applies them.
+          ;; the rules, and this fn only applies them. Each entry carries its
+          ;; File under `:file`, which is how a plan maps back to Files.
           on-files! (fn [files]
-                      (let [plan (plan-drop files)]
+                      (let [plan (batch/plan-drop (mapv sel/file->entry files))]
                         (reset! !message (:message plan))
                         (case (:action plan)
-                          :video (do (reset! !intake-files (:files plan))
+                          :video (do (reset! !intake-files (mapv :file (:entries plan)))
                                      (reset! !open-source :video))
-                          :single (do (reset! !intake {:file (:file plan)})
+                          :single (do (reset! !intake {:file (:file (:entry plan))})
                                       (reset! !open-source :upload))
+                          ;; Only one batch at a time: the status line says
+                          ;; one runs, and this message says why nothing opened.
+                          :batch (if (batch-dialog/open-draft! (:entries plan))
+                                   (reset! !open-source :batch)
+                                   (reset! !message
+                                     "An import of several files is running. Drop these files again when it ends."))
                           nil)))
           on-clipboard! (fn [text html]
                           (when-some [plan (plan-paste text html)]
@@ -525,6 +483,7 @@
           (IntakeArea (e/watch !dragging?) (e/server (itypes/chips ceilings))
             open-file-dialog!)
           (IntakeFileInput !file-input on-files!)
+          (BatchStatusLine (fn [] (reset! !open-source :batch)))
 
           (when-some [msg (e/watch !message)]
             (dom/div (dom/props {:class "import-message"}) (dom/text msg)))
@@ -548,6 +507,9 @@
           :paste     (ImportModal !open-source user-id :paste navigate! !intake)
           :new-topic (ImportModal !open-source user-id :new-topic navigate! !intake)
           :video     (VideoImportModal !open-source user-id navigate! !intake-files)
+          ;; An Import Batch: its state is module level in `batch-dialog`, so
+          ;; the dialog reads it rather than an intake atom.
+          :batch     (ImportBatchModal !open-source navigate!)
           :poem      (ImportModal !open-source user-id :poem navigate! !intake)
           :zotero    (ZoteroPickerModal !open-source user-id navigate!)
           :gdoc      (GdocImportModal !open-source user-id navigate!)
