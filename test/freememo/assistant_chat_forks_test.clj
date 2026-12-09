@@ -165,6 +165,7 @@
                 db/get-kg-facts-context (fn [& _] [])
                 db/get-fact-mastery (fn [& _] {})
                 db/question-doc-ref (fn [& _] nil)
+                db/question-document-topic (fn [& _] nil)
                 db/latest-assistant-checkpoint
                 (fn [_ chat-id _] (when (= 3 chat-id)
                                     {:summary "A1 so far." :covered_through_message_id 9}))
@@ -207,6 +208,35 @@
         (is (= (inc last-own) (.indexOf ^java.util.List sent a))
           "the first branch follows the last transcript message")
         (is (= {:role "user" :content "Combine them?"} (last sent)))))))
+
+(deftest a-branch-turn-names-its-attached-images
+  (testing "a turn with text and images renders its text, then \"[image]\" once per image (D9)"
+    (let [reads (atom [])]
+      (with-branches
+        (fn []
+          (with-redefs [db/get-assistant-messages
+                        (fn [chat-id]
+                          (mapv #(cond-> (messages %)
+                                   (= 7 %) (assoc :assistant_messages/content ""))
+                            (own-ids chat-id)))
+                        db/get-assistant-message-images
+                        (fn [ids]
+                          (swap! reads conj ids)
+                          (select-keys {5 [101 102] 7 [103]} ids))]
+            (let [sent (get-in (answer-request 7 root-chat 77 "Combine them?" nil {:model "m"}
+                                 false true)
+                         [:provider-request :messages])
+                  branch? #(str/starts-with? (str (:content %)) "# Branch ")
+                  [a a1] (filter branch? sent)]
+              (is (str/includes? (:content a)
+                    "Learner: m5 [image] [image]\n\nAssistant: m6\n\nLearner: [image]\n\nAssistant: m8")
+                "an image-only turn renders \"[image]\" alone")
+              (is (str/includes? (:content a1) "Assistant: m10"))
+              (is (not (str/includes? (:content a1) "[image]")))
+              (is (every? string? (map :content (filter branch? sent)))
+                "no image_url part in any branch message")
+              (is (some #(= [5 7] %) @reads)
+                "one read names every user row of the branch"))))))))
 
 (deftest a-side-question-reads-no-branch
   (with-branches

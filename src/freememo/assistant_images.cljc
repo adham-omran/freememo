@@ -70,6 +70,22 @@
   "The text that takes the place of an image the outgoing copy cannot send."
   "[image omitted]")
 
+(def branch-image-text
+  "The text that names one Attached Image of a branch's user turn in the
+   branch step, which sends the branch as text only
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D9)."
+  "[image]")
+
+(defn branch-turn-text
+  "The text of a branch's user turn: `text`, then `branch-image-text` once
+   for each of `media-ids`, joined by spaces. An image-only turn is the
+   markers alone. A turn with no image is `text` unchanged."
+  [text media-ids]
+  (if (seq media-ids)
+    (str/join " " (cond->> (repeat (count media-ids) branch-image-text)
+                    (not (str/blank? text)) (cons (str/trim text))))
+    text))
+
 (def body-image-not-sent-text
   "The text that takes the place of a Body Image in a source turn when the
    image itself is not sent
