@@ -940,11 +940,15 @@
 
 (def max-request-body-bytes
   "The largest serialized body, in bytes, an assistant request may leave the
-   server with: 45 MiB. A Local Install sends every AI request through the
-   freememo.net AI proxy, whose body limit is 50 MiB, and every turn after the
-   checkpoint sends its images again (D7, D14). The 5 MiB under it is room for
-   the proxy's own fields and for `:stream`, which transport adds."
-  (* 45 1024 1024))
+   server with: 18 MiB, one limit for every model. Google limits a whole
+   request with inline image bytes to 20 MB, and the Balanced preset is a
+   Gemini model. A Local Install sends every AI request through the
+   freememo.net AI proxy, whose body limit is 50 MiB. Every turn after the
+   checkpoint sends its images again, and the sources carry up to
+   `images/max-body-images-per-request` Body Images (D7, D14). The room under
+   20 MB is for the proxy's own fields and for `:stream`, which transport
+   adds (plans/fix-images-uploaded-being-omitted-from-the-context.md, D6)."
+  (* 18 1024 1024))
 
 (defn- json-bytes
   "The UTF-8 byte count of `x` serialized as JSON, as transport sends it."
@@ -985,13 +989,15 @@
   (tel/log! {:level :warn :id ::request-images-omitted
              :data {:run-id run-id :omitted omitted
                     :bytes-before bytes-before :bytes-after bytes-after}}
-    "Assistant request too large for the AI proxy: oldest images omitted"))
+    "Assistant request past its size limit: oldest images omitted"))
 
 (defn- omit-oldest-images
   "`request` with its oldest data-URL image parts, earliest in message order,
    replaced by the text part `images/omitted-image-text`, until its body is at
-   most `max-request-body-bytes`. `request` itself when it already fits. Logs
-   each time it omits for run `run-id` (D14)."
+   most `max-request-body-bytes`. `request` itself when it already fits.
+   Sources come before the transcript, so the Body Images of the sources go
+   before the reader's Attached Images (fix-images-uploaded-being-omitted-
+   from-the-context.md, D6). Logs each time it omits for run `run-id` (D14)."
   [run-id request]
   (let [limit (long max-request-body-bytes)
         before (request-body-bytes request)]

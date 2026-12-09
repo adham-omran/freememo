@@ -377,8 +377,11 @@
 (defn- content-of [request i] (get-in request [:messages i :content]))
 
 (deftest the-limit-names-the-proxys-limit
-  (is (= (* 45 1024 1024) assistant/max-request-body-bytes))
-  (is (str/includes? (:doc (meta #'assistant/max-request-body-bytes)) "50 MiB")))
+  (is (= (* 18 1024 1024) assistant/max-request-body-bytes)
+    "one limit for every model, under Google's 20 MB (D6)")
+  (let [doc (:doc (meta #'assistant/max-request-body-bytes))]
+    (is (str/includes? doc "50 MiB") "the AI proxy's limit")
+    (is (str/includes? doc "20 MB") "Google's limit for a request with inline images")))
 
 (deftest an-oversized-request-omits-its-oldest-images-first
   (let [logs (atom [])]
@@ -747,3 +750,36 @@
        (is (= ["/api/media/31"] (image-urls messages)))
        (is (= 4100 budget/image-tokens))
        (is (= 4100 (- (budget/request-tokens messages) (budget/request-tokens without)))))))
+
+;; ── The guard drops Body Images before Attached Images (ticket 04, D6) ─────
+
+(defn- answer-sent
+  "The request that leaves the server for a new turn on page 51, whose Body
+   Image is media 31, with Attached Image 11, under the guard's limit `limit`."
+  [limit]
+  (with-redefs [assistant/max-request-body-bytes limit
+                assistant/log-images-omitted! (fn [_] nil)]
+    (let [result (atom nil)]
+      (with-transport {}
+        (fn [sent _]
+          (with-redefs [db/get-media (fn [id]
+                                       (assoc (media id) :bytes (byte-array 3000 (byte id))))]
+            (is (:ok (assistant/start-answer-run! 7 128 51 "And this?" [] "client-1" nil [11])))
+            (reset! result @sent))))
+      @result)))
+
+(deftest the-guard-drops-a-body-image-before-an-attached-image
+  (let [whole (answer-sent Long/MAX_VALUE)
+        [body attached] (image-urls (:messages whole))
+        sent (answer-sent (dec (body-bytes whole)))
+        messages (:messages sent)
+        [source] (source-turns messages)
+        urls (image-urls messages)]
+    (is (and (str/starts-with? body "data:") (str/starts-with? attached "data:"))
+      "under no limit both images leave as data URLs")
+    (is (some #{{:type "text" :text "[image omitted]"}} (:content source))
+      "the Body Image in the source turn is replaced")
+    (is (= [attached] urls) "the reader's Attached Image is kept")
+    (is (= "user" (:role (peek messages))))
+    (is (some #{attached} (map #(get-in % [:image_url :url]) (:content (peek messages))))
+      "in the transcript's new turn")))
