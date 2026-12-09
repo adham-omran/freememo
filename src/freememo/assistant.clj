@@ -266,35 +266,63 @@
       section-title (str section-title ", " excerpt)
       :else (str "Source " excerpt))))
 
+(defn- settle-source
+  "Source `source` once the request knows which Body Images it sends: `sent`
+   is the set of their media ids. A sent image keeps its label, and the model
+   sees the image after its header line (`source-turn-content`, D2). Its
+   `:snapshot-content` keeps its alt text, else "image", for the record. Any other image reads as
+   `images/body-image-marker`, and its label ends with
+   `images/body-image-not-sent-label`, so the Sources table shows that the
+   model did not see it (D7). Any other source is unchanged. Idempotent: it
+   rebuilds both fields from the image's own data each time."
+  [sent source]
+  (if-let [{:keys [media-id alt label text]} (::body-image source)]
+    (if (contains? sent media-id)
+      (assoc source :display-label label :snapshot-content text ::sent-media-id media-id)
+      (-> (dissoc source ::sent-media-id)
+        (assoc :display-label (str label images/body-image-not-sent-label)
+          :snapshot-content (images/body-image-marker alt))))
+    source))
+
+(defn- public-source
+  "`source` without the keys only the request builder reads."
+  [source]
+  (dissoc source ::body-image ::sent-media-id))
+
 (defn- blocks-evidence
   "Build evidence for `blocks` from `evidence-excerpt/evidence-blocks`.
    `:snapshot-content` is the text the model reads, and it is never HTML. A model
    copies an entity such as `&lt;` into its answer verbatim, and the answer's
    Markdown renderer then shows the entity instead of `<`. `:quoted-html` keeps
    the markup for the citation display.
-   A Body Image block is not sent in this build: the model reads its
-   `images/body-image-marker`, and its label ends with
-   `images/body-image-not-sent-label`, so the Sources table shows that the
-   model did not see it (plans/fix-images-uploaded-being-omitted-from-the-context.md
-   D2, D7)."
+   A Body Image block also carries `::body-image`, what `settle-source` needs
+   to render it once the request knows whether it is sent. It reads as not
+   sent until then (plans/fix-images-uploaded-being-omitted-from-the-context.md
+   D2, D4, D7)."
   [blocks {:keys [document-topic-id page-topic-id page-number document-title
                   source-revision]} first-index]
   (mapv
     (fn [offset block]
-      {:citation-key (evidence-key (+ first-index offset))
-       :document-topic-id document-topic-id
-       :page-topic-id page-topic-id
-       :page-number page-number
-       :anchor (:anchor block)
-       :document-title document-title
-       :display-label (cond-> (evidence-display-label block page-number)
-                        (:image? block) (str images/body-image-not-sent-label))
-       :source-revision source-revision
-       :quoted-text (:text block)
-       :quoted-html (:html block)
-       :snapshot-content (if (:image? block)
-                           (images/body-image-marker (:alt block))
-                           (:text block))})
+      (let [label (evidence-display-label block page-number)]
+        (cond->> {:citation-key (evidence-key (+ first-index offset))
+                  :document-topic-id document-topic-id
+                  :page-topic-id page-topic-id
+                  :page-number page-number
+                  :anchor (:anchor block)
+                  :document-title document-title
+                  :display-label label
+                  :source-revision source-revision
+                  :quoted-text (:text block)
+                  :quoted-html (:html block)
+                  :snapshot-content (:text block)}
+          (:image? block)
+          (merge {::body-image {:media-id (images/url-media-id (:src block))
+                                :src (:src block)
+                                :alt (:alt block)
+                                :label label
+                                :text (:text block)}})
+          (:image? block)
+          (settle-source #{}))))
     (range)
     blocks))
 
@@ -303,14 +331,61 @@
   [content location first-index]
   (blocks-evidence (evidence-excerpt/evidence-blocks content) location first-index))
 
+(defn- source-header
+  "The line that introduces source `source` to the model."
+  [source]
+  (str "Source " (:citation-key source) " — " (:document-title source)
+    (when-let [page (:page-number source)] (str ", page " page))
+    " — " (:display-label source)))
+
 (defn- evidence-message-content [sources]
   (->> sources
     (map (fn [source]
-           (str "Source " (:citation-key source) " — " (:document-title source)
-             (when-let [page (:page-number source)] (str ", page " page))
-             " — " (:display-label source) "\n"
-             (:snapshot-content source))))
+           (str (source-header source) "\n" (:snapshot-content source))))
     (str/join "\n\n")))
+
+(defn- source-turn-content
+  "The content of one source turn that shows `sources`, then `notes`.
+   Post: a string, as before Body Images were sent, when no source is a sent
+         image. Else a vector of parts in document order: one text part for
+         each run of other sources, rendered as the string would be, and for
+         each sent image its header line as a text part, then the
+         `images/media-part` that names its media. The notes end the last text
+         part, or follow an image as a text part of their own (D2)."
+  [sources notes]
+  (let [notes (remove nil? notes)]
+    (if (not-any? ::sent-media-id sources)
+      (str/join "\n\n" (cons (evidence-message-content sources) notes))
+      (let [runs (reduce (fn [runs source]
+                           (if (or (::sent-media-id source)
+                                 (empty? runs)
+                                 (::sent-media-id (first (peek runs))))
+                             (conj runs [source])
+                             (update runs (dec (count runs)) conj source)))
+                   [] sources)
+            parts (into []
+                    (mapcat (fn [run]
+                              (if-let [id (::sent-media-id (first run))]
+                                [{:type "text" :text (source-header (first run))}
+                                 (images/media-part id)]
+                                [{:type "text" :text (evidence-message-content run)}])))
+                    runs)]
+        (cond
+          (empty? notes) parts
+          (= "text" (:type (peek parts)))
+          (update-in parts [(dec (count parts)) :text]
+            #(str/join "\n\n" (cons % notes)))
+          :else (conj parts {:type "text" :text (str/join "\n\n" notes)}))))))
+
+(defn- source-turn
+  "One source turn that shows `sources` then `notes`, as no Body Image is sent.
+   It keeps both, so `settle-turn` renders it again once the request knows
+   which images go."
+  [sources notes]
+  {:role "user"
+   :content (source-turn-content sources notes)
+   ::sources sources
+   ::notes notes})
 
 (defn- repo-file?
   "True for a file imported from a git forge. Same test as topic-state's
@@ -417,12 +492,10 @@
                         (blocks-evidence blocks location (+ first-index (count evidence))))
                       (update :notes conj (cut-note label blocks omitted)))))
           {:evidence [] :notes []}
-          kept)
-        content (evidence-message-content evidence)]
-    {:messages (if (str/blank? content)
+          kept)]
+    {:messages (if (empty? evidence)
                  []
-                 [{:role "user"
-                   :content (str/join "\n\n" (cons content (remove nil? notes)))}])
+                 [(source-turn evidence notes)])
      :evidence evidence
      :next-index (+ first-index (count evidence))}))
 
@@ -531,13 +604,10 @@
   [packet parts]
   (reduce
     (fn [{:keys [messages evidence next-index] :as packet} {:keys [blocks note] :as part}]
-      (let [sources (blocks-evidence blocks (:location part) next-index)
-            rendered (evidence-message-content sources)]
-        (if (str/blank? rendered)
+      (let [sources (blocks-evidence blocks (:location part) next-index)]
+        (if (empty? sources)
           packet
-          {:messages (conj messages {:role "user"
-                                     :content (cond-> rendered
-                                                note (str "\n\n" note))})
+          {:messages (conj messages (source-turn sources [note]))
            :evidence (into evidence sources)
            :next-index (+ next-index (count sources))})))
     packet
@@ -594,12 +664,40 @@
     {:messages [] :evidence [] :next-index first-index}
     (or ref-topic-ids [])))
 
+(defn- sent-body-images
+  "The media ids of the Body Images among `sources` that go to the model for
+   `user-id` (`images/body-image-sent?`). Their media rows are read in one
+   query, without their bytes, and only when some image names a media row."
+  [user-id sources]
+  (let [candidates (into [] (comp (keep ::body-image) (filter :media-id)) sources)
+        rows (if (seq candidates)
+               (db/get-media-info-for-user user-id (into [] (distinct) (map :media-id candidates)))
+               {})]
+    (into #{}
+      (keep (fn [{:keys [media-id src]}]
+              (when (images/body-image-sent? user-id src (get rows media-id))
+                media-id)))
+      candidates)))
+
+(defn- settle-turn
+  "Source turn `message` rendered again with the Body Images `sent`, without
+   the keys only the request builder reads. Any other message is unchanged."
+  [sent message]
+  (if-let [sources (::sources message)]
+    {:role (:role message)
+     :content (source-turn-content (mapv #(settle-source sent %) sources) (::notes message))}
+    message))
+
 (defn- run-source-packet
   "Resolve grounded fact evidence, current reading sources, and @ references.
    Keys follow the order of the request: the facts, then the current topic,
    then the references. The facts message names its own key, so a key numbered
    after any source would change that message whenever the source did.
    Post: every source shown to the model has one retained evidence record.
+   The Body Images of all the sources are settled at once, after one read of
+   their media rows (`sent-body-images`): each source turn names a sent image
+   by its `/api/media/<id>` part, and `outgoing-request` swaps in its bytes
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D2, D8).
    :current-messages are the current topic's source turns, and
    :reference-messages are the @ references' source turns."
   [user-id ctx mode ref-topic-ids]
@@ -620,12 +718,14 @@
         current (if (:pdf? ctx)
                   (pdf-context-packet ctx root-title first-source-index)
                   (topic-context-packet user-id ctx root-title first-source-index))
-        refs (reference-context-packet user-id ref-topic-ids (:next-index current))]
-    {:current-messages (:messages current)
-     :reference-messages (:messages refs)
+        refs (reference-context-packet user-id ref-topic-ids (:next-index current))
+        sent (sent-body-images user-id (concat (:evidence current) (:evidence refs)))
+        settle (fn [sources] (mapv (comp public-source #(settle-source sent %)) sources))]
+    {:current-messages (mapv #(settle-turn sent %) (:messages current))
+     :reference-messages (mapv #(settle-turn sent %) (:messages refs))
      :evidence (-> (if facts-source [facts-source] [])
-                 (into (:evidence current))
-                 (into (:evidence refs)))
+                 (into (settle (:evidence current)))
+                 (into (settle (:evidence refs))))
      :grounding-suffix (when grounding
                          (str grounding "\n\nEvidence key for these established facts: "
                            "[evidence:" (:citation-key facts-source) "]."))}))
@@ -892,16 +992,23 @@
                      (into own))}))))
 
 (defn- with-cache-breakpoint
-  "`messages` with a `cache_control` breakpoint on the last one. Its text
-   becomes one text part, so the text the model reads does not change.
+  "`messages` with a `cache_control` breakpoint on the last one. A string
+   content becomes one text part, so the text the model reads does not
+   change. A content that is already a list of parts, a source turn with a
+   Body Image, keeps its parts and marks the last one
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D2).
    OpenRouter uses only the last breakpoint for Gemini, and caches every
    message up to it. Empty `messages` stay empty."
   [messages]
   (if (seq messages)
     (update messages (dec (count messages))
       (fn [{:keys [content] :as message}]
-        (assoc message :content [{:type "text" :text content
-                                  :cache_control {:type "ephemeral"}}])))
+        (assoc message :content
+          (if (sequential? content)
+            (update (vec content) (dec (count content)) assoc
+              :cache_control {:type "ephemeral"})
+            [{:type "text" :text content
+              :cache_control {:type "ephemeral"}}]))))
     messages))
 
 (defn- request-head
