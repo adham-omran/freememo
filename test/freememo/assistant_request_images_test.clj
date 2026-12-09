@@ -27,7 +27,9 @@
   {1 {:topics/id 1 :topics/kind "repo" :topics/title "grid"}
    42 {:topics/id 42 :topics/kind "code" :topics/title "ir-spec.md"
        :topics/repo_path "grid/docs/ir-spec.md" :topics/page_number 37
-       :topics/content "<p>My note.</p>"}})
+       :topics/content "<p>My note.</p>"}
+   50 {:topics/id 50 :topics/kind "basic" :topics/title "Krebs"
+       :topics/content "<p><img src=\"/api/media/42\" alt=\"Krebs cycle\"></p>"}})
 
 (def ^:private code
   {42 {:source "# IR spec\n\nEvery slot has a signature.\n" :lang "markdown"}})
@@ -376,3 +378,21 @@
           (is (= ["/api/media/21" "/api/media/22"] (image-urls (:messages @stored))))
           (is (not (str/includes? (pr-str @stored) "[image omitted]")))
           (is (str/includes? (pr-str (:messages @sent)) "[image omitted]")))))))
+
+;; ── Body Images (plans/fix-images-uploaded-being-omitted-from-the-context.md
+;;    ticket 01) ──────────────────────────────────────────────────────────────
+
+(deftest a-topic-that-is-only-an-image-gives-a-source-turn-with-its-marker
+  (with-reads {}
+    #(let [r (answer-request 7 chat 50 "What is this?" nil {:model "m"} false true nil [])
+           messages (get-in r [:provider-request :messages])
+           turns (filter (fn [m] (str/includes? (str (:content m)) "[image not sent]")) messages)
+           images (filter (fn [e] (str/includes? (str (:display-label e)) "image 1"))
+                    (:evidence r))]
+       (is (= 1 (count turns)) "one source turn")
+       (is (str/includes? (str (:content (first turns))) "[image not sent] Krebs cycle"))
+       (is (= [] (image-urls messages)) "no image bytes are sent in this ticket")
+       (is (= 1 (count images)) "one evidence record for the image")
+       (is (= "Source image 1 (not sent)" (:display-label (first images))))
+       (is (= "Krebs cycle" (:quoted-text (first images))))
+       (is (= "[image not sent] Krebs cycle" (:snapshot-content (first images)))))))

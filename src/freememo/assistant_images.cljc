@@ -70,6 +70,24 @@
   "The text that takes the place of an image the outgoing copy cannot send."
   "[image omitted]")
 
+(def body-image-not-sent-text
+  "The text that takes the place of a Body Image in a source turn when the
+   image itself is not sent
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D4, D7)."
+  "[image not sent]")
+
+(def body-image-not-sent-label
+  "The end of the evidence label of a Body Image that was not sent (D7)."
+  " (not sent)")
+
+(defn body-image-marker
+  "What the model reads in place of a Body Image that is not sent:
+   `body-image-not-sent-text`, then a space and `alt` when it is not blank."
+  [alt]
+  (if (str/blank? alt)
+    body-image-not-sent-text
+    (str body-image-not-sent-text " " (str/trim alt))))
+
 (defn media-part
   "The `image_url` part that names media row `media-id`."
   [media-id]

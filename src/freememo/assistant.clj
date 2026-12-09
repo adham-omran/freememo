@@ -254,8 +254,12 @@
   (let [text (or text "")]
     (subs text 0 (min 1000 (count text)))))
 
-(defn- evidence-display-label [{:keys [section-title block-index]} page-number]
-  (let [excerpt (str "excerpt " block-index)]
+(defn- evidence-display-label
+  "The label of one source block. A text block is \"excerpt N\" and a Body
+   Image \"image N\", each numbered among its own kind, so an image added to
+   a topic does not renumber its text excerpts."
+  [{:keys [section-title block-index image? image-index]} page-number]
+  (let [excerpt (if image? (str "image " image-index) (str "excerpt " block-index))]
     (cond
       (and page-number section-title) (str "Page " page-number ", " section-title ", " excerpt)
       page-number (str "Page " page-number ", " excerpt)
@@ -267,7 +271,12 @@
    `:snapshot-content` is the text the model reads, and it is never HTML. A model
    copies an entity such as `&lt;` into its answer verbatim, and the answer's
    Markdown renderer then shows the entity instead of `<`. `:quoted-html` keeps
-   the markup for the citation display."
+   the markup for the citation display.
+   A Body Image block is not sent in this build: the model reads its
+   `images/body-image-marker`, and its label ends with
+   `images/body-image-not-sent-label`, so the Sources table shows that the
+   model did not see it (plans/fix-images-uploaded-being-omitted-from-the-context.md
+   D2, D7)."
   [blocks {:keys [document-topic-id page-topic-id page-number document-title
                   source-revision]} first-index]
   (mapv
@@ -278,11 +287,14 @@
        :page-number page-number
        :anchor (:anchor block)
        :document-title document-title
-       :display-label (evidence-display-label block page-number)
+       :display-label (cond-> (evidence-display-label block page-number)
+                        (:image? block) (str images/body-image-not-sent-label))
        :source-revision source-revision
        :quoted-text (:text block)
        :quoted-html (:html block)
-       :snapshot-content (:text block)})
+       :snapshot-content (if (:image? block)
+                           (images/body-image-marker (:alt block))
+                           (:text block))})
     (range)
     blocks))
 
@@ -483,6 +495,8 @@
    in `topics.content`, so it gives two sources: the file, then the notes. Each
    has its own title, so the model can tell them apart. A repo file's
    `page_number` is its place in the tree, not a page, so no label shows it.
+   The file's own source drops its Body Images: its Markdown links are
+   unresolved, so they name nothing the server owns. The notes keep theirs.
    Only the file has a budget, `file-budget` characters. When it is cut, its
    part carries a note that says so. Any other topic gives its content under
    `title`.
@@ -500,7 +514,8 @@
     (if file?
       (let [[kept omitted] (within-budget
                              (some-> (repo-file-html user-id topic)
-                               evidence-excerpt/evidence-blocks)
+                               evidence-excerpt/evidence-blocks
+                               evidence-excerpt/text-blocks)
                              file-budget)]
         [{:blocks kept
           :location (assoc location :document-title path)
