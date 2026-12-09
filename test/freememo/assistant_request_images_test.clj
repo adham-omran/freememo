@@ -597,3 +597,153 @@
       (is (false? (sent? "/api/media/31" (dissoc png-row :byte_size))) "an unknown size"))
     (is (= 5242880 images/body-image-max-bytes))
     (is (= #{"image/png" "image/jpeg" "image/webp"} images/body-image-mime-types))))
+
+;; ── At most 8 Body Images, each counted against its budget (ticket 03, D5) ──
+
+(defn- img [id alt]
+  (str "<p><img src=\"/api/media/" id "\" alt=\"" alt "\"></p>"))
+
+(def ^:private many-media
+  "Eligible PNG rows 101 to 130."
+  (into {} (map (fn [id] [id {:id id :user_id 7 :kind "image" :mime_type "image/png"
+                              :byte_size 1000 :bytes (.getBytes (str "png " id) "UTF-8")}]))
+    (range 101 131)))
+
+(def ^:private many-topics
+  {70 {:topics/id 70 :topics/kind "basic" :topics/title "Ten"
+       :topics/content (apply str "<p>Intro.</p>"
+                         (map #(img (+ 100 %) (str "Alt " %)) (range 1 11)))}
+   71 {:topics/id 71 :topics/kind "basic" :topics/title "Seven"
+       :topics/content (apply str (map #(img (+ 100 %) (str "Seven " %)) (range 1 8)))}
+   72 {:topics/id 72 :topics/kind "basic" :topics/title "Four"
+       :topics/content (apply str (map #(img (+ 110 %) (str "Four " %)) (range 1 5)))}
+   73 {:topics/id 73 :topics/kind "basic" :topics/title "Six"
+       :topics/content (apply str (map #(img (+ 100 %) (str "Six " %)) (range 1 7)))}
+   80 {:topics/id 80 :topics/kind "epub" :topics/title "Atlas" :topics/content nil}})
+
+(def ^:private atlas-chapters
+  "EPUB 80, read at chapter 4: chapter 1 is far and comes first, chapter 4 is
+   the center."
+  [{:topics/id 801 :topics/page_number 1 :topics/title "Far"
+    :topics/content (str "<p>Far text.</p>" (img 121 "Far figure"))}
+   {:topics/id 802 :topics/page_number 2 :topics/title "Two" :topics/content "<p>Two.</p>"}
+   {:topics/id 803 :topics/page_number 3 :topics/title "Three" :topics/content "<p>Three.</p>"}
+   {:topics/id 804 :topics/page_number 4 :topics/title "Center"
+    :topics/content (str "<p>Center text.</p>" (img 122 "Center figure"))}])
+
+(defn- with-many-reads
+  "`with-reads`, with the topics, media and EPUB of this section, and EPUB 80
+   holding `chapters`."
+  ([f] (with-many-reads atlas-chapters f))
+  ([chapters f]
+   (with-reads {}
+     (fn []
+      (let [reads-media db/get-media-info-for-user]
+        (with-redefs [db/get-topic-for-user (fn [_ id] (get (merge topics many-topics) id))
+                      db/get-topic (fn [id] (get (merge topics many-topics) id))
+                      db/get-media (fn [id] (get (merge media many-media) id))
+                      db/get-media-info-for-user
+                      (fn [user-id ids]
+                        (merge (reads-media user-id ids)
+                          (into {} (keep (fn [id] (when-let [m (get many-media id)]
+                                                    [id (dissoc m :bytes)])))
+                            ids)))
+                      db/get-epub-reading-chapter (fn [_] 4)
+                      db/get-epub-chapters (fn [_ start end]
+                                             (filterv #(<= start (:topics/page_number %) end)
+                                               chapters))]
+          (f)))))))
+
+(defn- media-urls [ids] (mapv #(str "/api/media/" %) ids))
+
+(deftest the-cap-is-eight
+  (is (= 8 images/max-body-images-per-request)))
+
+(deftest a-topic-with-ten-images-sends-the-first-eight
+  (with-many-reads
+    #(let [r (page-request 70)
+           messages (get-in r [:provider-request :messages])
+           text (apply str (map plain-text (source-turns messages)))
+           label (fn [alt] (:display-label (first (filter (fn [e] (= alt (:quoted-text e)))
+                                                    (:evidence r)))))]
+       (is (= (media-urls (range 101 109)) (image-urls messages)))
+       (is (str/includes? text "[image not sent] Alt 9"))
+       (is (str/includes? text "[image not sent] Alt 10"))
+       (is (str/ends-with? (label "Alt 9") " (not sent)"))
+       (is (str/ends-with? (label "Alt 10") " (not sent)"))
+       (is (not (str/ends-with? (label "Alt 8") " (not sent)"))))))
+
+(deftest an-epub-window-past-the-cap-sends-its-center-chapters-images-first
+  (with-many-reads
+    #(let [r (page-request 71 [80])
+           messages (get-in r [:provider-request :messages])
+           text (apply str (map plain-text (source-turns messages)))]
+       (is (= (media-urls [101 102 103 104 105 106 107 122]) (image-urls messages))
+         "the current topic's 7, then the center chapter's, not the far one's")
+       (is (str/includes? text "[image not sent] Far figure"))
+       (is (str/includes? text "Far text.") "the far chapter keeps its text"))))
+
+(deftest the-current-topics-images-go-before-a-references
+  (with-many-reads
+    #(let [messages (get-in (page-request 73 [72]) [:provider-request :messages])
+           text (apply str (map plain-text (source-turns messages)))]
+       (is (= (media-urls [101 102 103 104 105 106 111 112]) (image-urls messages)))
+       (is (str/includes? text "[image not sent] Four 3"))
+       (is (str/includes? text "[image not sent] Four 4")))))
+
+(deftest a-window-whose-images-pass-its-budget-keeps-its-text
+  (testing "three images in a short center chapter: two fit in the window budget"
+    (with-many-reads
+      [{:topics/id 804 :topics/page_number 4 :topics/title "Center"
+        :topics/content (str "<p>Center text.</p>" (img 122 "One") (img 123 "Two")
+                          (img 124 "Three") "<p>Closing text.</p>")}]
+      #(let [messages (get-in (page-request 53 [80]) [:provider-request :messages])
+             text (apply str (map plain-text (source-turns messages)))]
+         (is (= (media-urls [122 123]) (image-urls messages)))
+         (is (str/includes? text "[image not sent] Three"))
+         (is (str/includes? text "Center text."))
+         (is (str/includes? text "Closing text.")))))
+  (testing "a center chapter whose text fills the budget sends no image"
+    (let [long-text (str "<p>" (str/join " " (repeat 6000 "word")) "</p>")]
+      (with-many-reads
+        [{:topics/id 804 :topics/page_number 4 :topics/title "Center"
+          :topics/content (str long-text (img 122 "Late") "<p>The end.</p>")}]
+        #(let [messages (get-in (page-request 53 [80]) [:provider-request :messages])
+               text (apply str (map plain-text (source-turns messages)))]
+           (is (= [] (image-urls messages)))
+           (is (str/includes? text "[image not sent] Late"))
+           (is (str/includes? text "The end.") "no text is dropped for the image")))))
+  (testing "a center chapter past the budget is cut, and a sent image counts in the cut"
+    (let [half (str "<p>" (str/join " " (repeat 3000 "<b>word</b>")) "</p>")
+          content (str (img 122 "First") half half "<p>Tail.</p>")]
+      (with-many-reads
+        [{:topics/id 804 :topics/page_number 4 :topics/title "Center"
+          :topics/content content}]
+        #(let [messages (get-in (page-request 53 [80]) [:provider-request :messages])
+               text (apply str (map plain-text (source-turns messages)))]
+           (is (< 40000 (count content)) "the chapter alone passes the window budget")
+           (is (= (media-urls [122]) (image-urls messages)))
+           (is (str/includes? text "is too long to read in one turn"))
+           (is (not (str/includes? text "Tail."))
+             "its text alone, 30,000 characters, would fit, but the image took the room")))))
+  (testing "a farther chapter does not fit beside the center chapter's images"
+    (with-many-reads
+      [{:topics/id 803 :topics/page_number 3 :topics/title "Near"
+        :topics/content (str "<p>" (str/join " " (repeat 1600 "near")) "</p>")}
+       {:topics/id 804 :topics/page_number 4 :topics/title "Center"
+        :topics/content (str "<p>Center text.</p>" (img 122 "One") (img 123 "Two"))}]
+      #(let [messages (get-in (page-request 53 [80]) [:provider-request :messages])
+             text (apply str (map plain-text (source-turns messages)))]
+         (is (= (media-urls [122 123]) (image-urls messages)))
+         (is (not (str/includes? text "near near")) "8,000 characters do not fit after two images, and would fit without them")))))
+
+(deftest a-source-turn-image-counts-as-image-tokens
+  (with-many-reads
+    #(let [messages (get-in (page-request 51) [:provider-request :messages])
+           without (mapv (fn [m] (if (sequential? (:content m))
+                                   (update m :content (fn [c] (filterv (fn [p] (not= "image_url" (:type p))) c)))
+                                   m))
+                     messages)]
+       (is (= ["/api/media/31"] (image-urls messages)))
+       (is (= 4100 budget/image-tokens))
+       (is (= 4100 (- (budget/request-tokens messages) (budget/request-tokens without)))))))

@@ -99,6 +99,16 @@
    (D4). Google lists no GIF, and Z.ai lists JPEG and PNG."
   #{"image/png" "image/jpeg" "image/webp"})
 
+(def max-body-images-per-request
+  "The most Body Images one assistant request sends, counted over all its
+   sources in request order: the current topic's, then each @ reference's.
+   Past it, an image reads as `body-image-marker`. Attached Images do not
+   count against it (`max-per-message`). About 33,000 tokens at the measured
+   worst case (`freememo.assistant-budget/image-tokens`), which fits every
+   preset model (plans/fix-images-uploaded-being-omitted-from-the-context.md
+   D5)."
+  8)
+
 (defn media-part
   "The `image_url` part that names media row `media-id`."
   [media-id]

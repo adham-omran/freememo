@@ -21,7 +21,8 @@
 (defn- packet [topic code]
   (with-redefs [db/get-topic (fn [id] (when (= id (:topics/id topic)) topic))
                 db/get-topic-code (fn [_user-id id]
-                                    (when (= id (:topics/id topic)) code))]
+                                    (when (= id (:topics/id topic)) code))
+                db/get-media-info-for-user (fn [_ _] {})]
     (topic-context-packet 7 {:root-id 1 :page-topic-id (:topics/id topic)}
       "grid" 1)))
 
