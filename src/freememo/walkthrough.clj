@@ -569,7 +569,8 @@
 
 (defn- document-evidence
   "The canvas file's passages as evidence, within `document-budget`. A
-   Markdown file gives its rendered blocks, with heading anchors; code gives
+   Markdown file gives its rendered text blocks, with heading anchors, and no
+   image block, since its links are unresolved; code gives
    chunks of `code-chunk-lines` lines, each its exact text."
   [user-id ref wid first-index]
   (when-let [{:keys [source]} (docref/content user-id ref)]
@@ -577,8 +578,9 @@
                    (mapv (fn [b] {:text (:text b) :html (:html b) :anchor (:anchor b)
                                   :label (str (or (:section-title b) "Passage") ", excerpt "
                                            (:block-index b))})
-                     (evidence-excerpt/evidence-blocks
-                       (repo-md/render source (:path ref) (constantly {}) nil)))
+                     (evidence-excerpt/text-blocks
+                       (evidence-excerpt/evidence-blocks
+                         (repo-md/render source (:path ref) (constantly {}) nil))))
                    (mapv (fn [i chunk] {:text (apply str chunk) :html nil :anchor nil
                                         :label (str "Lines " (inc (* i code-chunk-lines)) "–"
                                                  (+ (* i code-chunk-lines) (count chunk)))})

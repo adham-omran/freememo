@@ -10504,6 +10504,24 @@
                  :from [:media]
                  :where [:= :id id]})))
 
+(defn get-media-info-for-user
+  "The media rows among `ids` that `user-id` owns, without their bytes, in one
+   query: {id {:id :user_id :kind :mime_type :byte_size}}. An id that does not
+   exist, or that another user owns, is absent. The batch form of
+   `get-media-info`, for the Body Images of one assistant request
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D4)."
+  [user-id ids]
+  (if (empty? ids)
+    {}
+    (into {}
+      (map (juxt :id identity))
+      (jdbc/execute! ds
+        (sql/format {:select [:id :user_id :kind :mime_type :byte_size]
+                     :from [:media]
+                     :where [:and [:= :user_id user-id]
+                             [:= :id [:any [:lift (long-array ids)]]]]})
+        {:builder-fn rs/as-unqualified-maps}))))
+
 (defn open-media-stream
   "Stream media `id`'s bytes in chunks. Returns `{:length n :stream in}`, or nil
    when it does not exist. Check ownership first, with `get-media-info`."
