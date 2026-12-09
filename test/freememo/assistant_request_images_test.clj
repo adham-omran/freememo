@@ -755,6 +755,20 @@
            (is (str/includes? text "is too long to read in one turn"))
            (is (not (str/includes? text "Tail."))
              "its text alone, 30,000 characters, would fit, but the image took the room")))))
+  (testing "a sent image counts 16,400 characters, not 16,400 and its tag"
+    (let [images (str (img 122 "One") (img 123 "Two"))
+          ;; The html length leaves 2 * 16,400 + 20 characters of room. Each
+          ;; image's tag is longer than 10, so both fit only when its tag is
+          ;; not counted twice.
+          length (- 40000 (* 2 16400) -20)
+          filler (apply str (repeat (- length (count images) (count "<p></p>")) "x"))
+          content (str "<p>" filler "</p>" images)]
+      (with-many-reads
+        [{:topics/id 804 :topics/page_number 4 :topics/title "Center"
+          :topics/content content}]
+        #(let [messages (get-in (page-request 53 [80]) [:provider-request :messages])]
+           (is (= length (count content)))
+           (is (= (media-urls [122 123]) (image-urls messages)))))))
   (testing "a farther chapter does not fit beside the center chapter's images"
     (with-many-reads
       [{:topics/id 803 :topics/page_number 3 :topics/title "Near"
