@@ -408,6 +408,32 @@
           (is (> bytes-before 10000))
           (is (= (body-bytes sent) bytes-after)))))))
 
+(deftest an-omitted-image-keeps-the-cache-breakpoint
+  (with-redefs [db/get-media (fn [id] (get big-media id))
+                assistant/max-request-body-bytes 3000
+                assistant/log-images-omitted! (fn [_] nil)]
+    (let [breakpoint {:type "ephemeral"}
+          stored {:model "provider/m" :stream true
+                  :messages [{:role "user"
+                              :content [{:type "text" :text "Sources."}
+                                        (assoc (ref-part 21) :cache_control breakpoint)]}]}
+          sent (assistant/outgoing-request 7 stored "run-1")]
+      (is (= [{:type "text" :text "Sources."}
+              {:type "text" :text "[image omitted]" :cache_control breakpoint}]
+            (content-of sent 0))
+        "the guard's text part keeps the breakpoint of the image it replaces (D2)")
+      (is (<= (body-bytes sent) 3000))))
+  (with-redefs [db/get-media (fn [_] nil)]
+    (let [breakpoint {:type "ephemeral"}
+          sent (assistant/outgoing-request 7
+                 {:model "provider/m"
+                  :messages [{:role "user"
+                              :content [(assoc (ref-part 99) :cache_control breakpoint)]}]}
+                 "run-1")]
+      (is (= [{:type "text" :text "[image omitted]" :cache_control breakpoint}]
+            (content-of sent 0))
+        "a gone media row's text part keeps the breakpoint too"))))
+
 (deftest a-request-under-the-limit-is-unchanged
   (let [logs (atom [])]
     (with-redefs [db/get-media (fn [id] (get big-media id))

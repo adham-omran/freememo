@@ -995,21 +995,29 @@
                     :bytes-before bytes-before :bytes-after bytes-after}}
     "Assistant request past its size limit: oldest images omitted"))
 
+(defn- omitted-image-part
+  "The text part `images/omitted-image-text` that stands for image part `p`.
+   It keeps `p`'s `cache_control`, because the cache breakpoint can sit on an
+   image: the last part of a source turn that ends with a Body Image
+   (`with-cache-breakpoint`,
+   plans/fix-images-uploaded-being-omitted-from-the-context.md D2)."
+  [p]
+  (cond-> {:type "text" :text images/omitted-image-text}
+    (:cache_control p) (assoc :cache_control (:cache_control p))))
+
 (defn- omit-oldest-images
   "`request` with its oldest data-URL image parts, earliest in message order,
-   replaced by the text part `images/omitted-image-text`, until its body is at
-   most `max-request-body-bytes`. `request` itself when it already fits.
-   Sources come before the transcript, so the Body Images of the sources go
-   before the reader's Attached Images (fix-images-uploaded-being-omitted-
-   from-the-context.md, D6). Logs each time it omits for run `run-id` (D14)."
+   replaced by the text part `images/omitted-image-text` (`omitted-image-part`),
+   until its body is at most `max-request-body-bytes`. `request` itself when
+   it already fits. Sources come before the transcript, so the Body Images of
+   the sources go before the reader's Attached Images
+   (fix-images-uploaded-being-omitted-from-the-context.md, D6). Logs each time it omits for run `run-id` (D14)."
   [run-id request]
   (let [limit (long max-request-body-bytes)
         before (request-body-bytes request)]
     (if (<= before limit)
       request
-      (let [omitted-part {:type "text" :text images/omitted-image-text}
-            omitted-bytes (json-bytes omitted-part)
-            positions (into [] (comp (map-indexed
+      (let [positions (into [] (comp (map-indexed
                                        (fn [i {:keys [content]}]
                                          (when (sequential? content)
                                            (keep-indexed (fn [j p] (when (data-url-part? p) [i j]))
@@ -1026,9 +1034,10 @@
                 (let [path [:messages (first pos) :content (second pos)]
                       part (get-in request path)
                       part-bytes (+ (json-bytes (assoc-in part [:image_url :url] ""))
-                                   (.length ^String (get-in part [:image_url :url])))]
+                                   (.length ^String (get-in part [:image_url :url])))
+                      omitted-part (omitted-image-part part)]
                   (recur (assoc-in request path omitted-part)
-                    (+ (- size part-bytes) omitted-bytes)
+                    (+ (- size part-bytes) (json-bytes omitted-part))
                     more
                     (inc n)))))]
         (log-images-omitted! {:run-id run-id :omitted n
@@ -1059,7 +1068,7 @@
                 (if-let [media-id (images/part-media-id p)]
                   (if-let [url (url-of media-id)]
                     (assoc-in p [:image_url :url] url)
-                    {:type "text" :text images/omitted-image-text})
+                    (omitted-image-part p))
                   p))]
      (omit-oldest-images run-id
        (update provider-request :messages
