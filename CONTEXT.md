@@ -264,6 +264,20 @@ Assistant. The model sees it together with that message's text. It belongs to
 that one message, so a fork that keeps the message keeps the image.
 _Avoid_: Upload, file, screenshot, attachment (alone)
 
+**Body Image**:
+An image that is part of a topic's body: pasted, dropped or inserted in the
+editor, or brought in by an import. It belongs to the topic, not to a chat. The
+Reading Assistant reads it with the text around it, as it reads the rest of
+the topic.
+_Avoid_: Uploaded image, inline image, figure (alone), Attached Image
+
+**Assistant Context**:
+Everything the model of the Reading Assistant reads for one answer: the open
+topic or the reading window of a PDF or book, the topics the reader
+@-references, the chat's earlier turns or the summary that replaced them, and
+their Attached Images and Body Images.
+_Avoid_: Context (alone), prompt, sources (for the whole)
+
 ## Navigation
 
 **Not Found Page**:
