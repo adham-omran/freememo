@@ -922,13 +922,17 @@
 
 (defn- text-turns
   "The provider turns of message `rows` after message id `after-id`, as text
-   only. The branch step uses them: a branch turn appears with its text, and
-   its images are not sent."
+   only. The branch step uses them: a branch user turn with Attached Images
+   is its text, then \"[image]\" once per image (`images/branch-turn-text`),
+   and the images are not sent (D9). One read gets the images of every row."
   [rows after-id]
-  (mapv (fn [message]
-          {:role (:assistant_messages/role message)
-           :content (:assistant_messages/content message)})
-    (sendable-rows rows after-id)))
+  (let [rows (sendable-rows rows after-id)
+        images (row-images rows)]
+    (mapv (fn [message]
+            {:role (:assistant_messages/role message)
+             :content (images/branch-turn-text (:assistant_messages/content message)
+                        (get images (:assistant_messages/id message)))})
+      rows)))
 
 (defn- media-data-url
   "The base64 data URL of media row `media-id` of `user-id`, as the OCR lanes

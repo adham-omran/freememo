@@ -783,3 +783,12 @@
     (is (= "user" (:role (peek messages))))
     (is (some #{attached} (map #(get-in % [:image_url :url]) (:content (peek messages))))
       "in the transcript's new turn")))
+
+(deftest a-branch-turn-text-names-each-attached-image
+  (is (= "[image]" images/branch-image-text))
+  (is (= "What is this? [image] [image]" (images/branch-turn-text "What is this?" [1 2]))
+    "the text, then one marker per image, joined by spaces (D9)")
+  (is (= "[image]" (images/branch-turn-text "" [1])) "an image-only turn is the marker alone")
+  (is (= "[image]" (images/branch-turn-text nil [1])))
+  (is (= "Why?" (images/branch-turn-text "Why?" nil)) "a turn with no image is unchanged")
+  (is (= "Why?" (images/branch-turn-text "Why?" []))))
