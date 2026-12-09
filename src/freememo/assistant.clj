@@ -254,35 +254,73 @@
   (let [text (or text "")]
     (subs text 0 (min 1000 (count text)))))
 
-(defn- evidence-display-label [{:keys [section-title block-index]} page-number]
-  (let [excerpt (str "excerpt " block-index)]
+(defn- evidence-display-label
+  "The label of one source block. A text block is \"excerpt N\" and a Body
+   Image \"image N\", each numbered among its own kind, so an image added to
+   a topic does not renumber its text excerpts."
+  [{:keys [section-title block-index image? image-index]} page-number]
+  (let [excerpt (if image? (str "image " image-index) (str "excerpt " block-index))]
     (cond
       (and page-number section-title) (str "Page " page-number ", " section-title ", " excerpt)
       page-number (str "Page " page-number ", " excerpt)
       section-title (str section-title ", " excerpt)
       :else (str "Source " excerpt))))
 
+(defn- settle-source
+  "Source `source` with its Body Image sent when `sent?`. A sent image keeps
+   its label, and the model sees the image after its header line
+   (`source-turn-content`, D2). Its `:snapshot-content` keeps its alt text,
+   else `image`, for the record. Any other image reads as
+   `images/body-image-marker`, and its label ends with
+   `images/body-image-not-sent-label`, so the Sources table shows that the
+   model did not see it (D7). Any other source is unchanged."
+  [sent? source]
+  (if-let [{:keys [media-id alt label text]} (::body-image source)]
+    (if sent?
+      (assoc source :display-label label :snapshot-content text ::sent-media-id media-id)
+      (-> (dissoc source ::sent-media-id)
+        (assoc :display-label (str label images/body-image-not-sent-label)
+          :snapshot-content (images/body-image-marker alt))))
+    source))
+
+(defn- public-source
+  "`source` without the keys only the request builder reads."
+  [source]
+  (dissoc source ::body-image ::sent-media-id))
+
 (defn- blocks-evidence
   "Build evidence for `blocks` from `evidence-excerpt/evidence-blocks`.
    `:snapshot-content` is the text the model reads, and it is never HTML. A model
    copies an entity such as `&lt;` into its answer verbatim, and the answer's
    Markdown renderer then shows the entity instead of `<`. `:quoted-html` keeps
-   the markup for the citation display."
+   the markup for the citation display.
+   A Body Image block also carries `::body-image`. It is sent when its block
+   is marked `:send?` (`claim-images`), and reads as not sent otherwise
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D2, D4, D5,
+   D7)."
   [blocks {:keys [document-topic-id page-topic-id page-number document-title
                   source-revision]} first-index]
   (mapv
     (fn [offset block]
-      {:citation-key (evidence-key (+ first-index offset))
-       :document-topic-id document-topic-id
-       :page-topic-id page-topic-id
-       :page-number page-number
-       :anchor (:anchor block)
-       :document-title document-title
-       :display-label (evidence-display-label block page-number)
-       :source-revision source-revision
-       :quoted-text (:text block)
-       :quoted-html (:html block)
-       :snapshot-content (:text block)})
+      (let [label (evidence-display-label block page-number)]
+        (cond->> {:citation-key (evidence-key (+ first-index offset))
+                  :document-topic-id document-topic-id
+                  :page-topic-id page-topic-id
+                  :page-number page-number
+                  :anchor (:anchor block)
+                  :document-title document-title
+                  :display-label label
+                  :source-revision source-revision
+                  :quoted-text (:text block)
+                  :quoted-html (:html block)
+                  :snapshot-content (:text block)}
+          (:image? block)
+          (merge {::body-image {:media-id (images/url-media-id (:src block))
+                                :alt (:alt block)
+                                :label label
+                                :text (:text block)}})
+          (:image? block)
+          (settle-source (boolean (:send? block))))))
     (range)
     blocks))
 
@@ -291,14 +329,57 @@
   [content location first-index]
   (blocks-evidence (evidence-excerpt/evidence-blocks content) location first-index))
 
+(defn- source-header
+  "The line that introduces source `source` to the model."
+  [source]
+  (str "Source " (:citation-key source) " — " (:document-title source)
+    (when-let [page (:page-number source)] (str ", page " page))
+    " — " (:display-label source)))
+
 (defn- evidence-message-content [sources]
   (->> sources
     (map (fn [source]
-           (str "Source " (:citation-key source) " — " (:document-title source)
-             (when-let [page (:page-number source)] (str ", page " page))
-             " — " (:display-label source) "\n"
-             (:snapshot-content source))))
+           (str (source-header source) "\n" (:snapshot-content source))))
     (str/join "\n\n")))
+
+(defn- source-turn-content
+  "The content of one source turn that shows `sources`, then `notes`.
+   Post: a string, as before Body Images were sent, when no source is a sent
+         image. Else a vector of parts in document order: one text part for
+         each run of other sources, rendered as the string would be, and for
+         each sent image its header line as a text part, then the
+         `images/media-part` that names its media. The notes end the last text
+         part, or follow an image as a text part of their own (D2)."
+  [sources notes]
+  (let [notes (remove nil? notes)]
+    (if (not-any? ::sent-media-id sources)
+      (str/join "\n\n" (cons (evidence-message-content sources) notes))
+      (let [runs (reduce (fn [runs source]
+                           (if (or (::sent-media-id source)
+                                 (empty? runs)
+                                 (::sent-media-id (first (peek runs))))
+                             (conj runs [source])
+                             (update runs (dec (count runs)) conj source)))
+                   [] sources)
+            parts (into []
+                    (mapcat (fn [run]
+                              (if-let [id (::sent-media-id (first run))]
+                                [{:type "text" :text (source-header (first run))}
+                                 (images/media-part id)]
+                                [{:type "text" :text (evidence-message-content run)}])))
+                    runs)]
+        (cond
+          (empty? notes) parts
+          (= "text" (:type (peek parts)))
+          (update-in parts [(dec (count parts)) :text]
+            #(str/join "\n\n" (cons % notes)))
+          :else (conj parts {:type "text" :text (str/join "\n\n" notes)}))))))
+
+(defn- source-turn
+  "One source turn that shows `sources` then `notes`."
+  [sources notes]
+  {:role "user"
+   :content (source-turn-content sources notes)})
 
 (defn- repo-file?
   "True for a file imported from a git forge. Same test as topic-state's
@@ -327,16 +408,82 @@
    text the model reads, not the per-block source labels."
   240000)
 
+(def ^:private body-image-chars
+  "The characters a sent Body Image counts in a source budget: its estimated
+   tokens (`budget/image-tokens`) in characters, never its `img` tag or its alt
+   text (plans/fix-images-uploaded-being-omitted-from-the-context.md D5)."
+  (* budget/image-tokens budget/chars-per-token))
+
+(def ^:private no-images
+  "An image claim that sends no Body Image (`claim-image`)."
+  {:eligible #{} :left 0})
+
+(defn- claim-image
+  "Whether image `block` is sent, and the claim after it.
+   `images` is the claim of one request: {:eligible :left}, the `src`s that
+   may go (`eligible-images`) and how many more go before
+   `images/max-body-images-per-request`. `room` is the characters left in the
+   block's source budget, nil when it has none. `cost` is the characters the
+   image takes of `room` when it goes. An image goes when its `src` is
+   eligible, the cap is not reached, and `cost` fits in `room`.
+   Post: [sent? images']."
+  [images block room cost]
+  (if (and (:image? block)
+        (contains? (:eligible images) (:src block))
+        (pos? (:left images))
+        (or (nil? room) (<= cost room)))
+    [true (update images :left dec)]
+    [false images]))
+
+(defn- tag-counted-image-chars
+  "The characters a sent image `block` adds to a budget that already counted
+   its `img` tag as html: `body-image-chars` less the tag, so the image counts
+   `body-image-chars` in all (D5)."
+  [block]
+  (max 0 (- body-image-chars (count (:html block)))))
+
+(defn- claim-images
+  "`blocks` with each image that goes marked `:send?`, in document order.
+   `room` is the characters left in their budget, nil when they have none.
+   Each sent image takes `(cost block)` of it, `body-image-chars` by default.
+   An image that does not fit reads as its marker, and the blocks after it
+   still claim theirs.
+   Post: [blocks spent images'], `spent` the characters the sent images took."
+  ([blocks room images]
+   (claim-images blocks room images (constantly body-image-chars)))
+  ([blocks room images cost]
+   (reduce (fn [[out spent images] block]
+             (let [chars (cost block)
+                   [sent? images] (claim-image images block (some-> room (- spent)) chars)]
+               (if sent?
+                 [(conj out (assoc block :send? true)) (+ spent chars) images]
+                 [(conj out block) spent images])))
+     [[] 0 images]
+     blocks)))
+
 (defn- within-budget
-  "Split `blocks` where their `:text` passes `budget` characters.
-   Post: [kept omitted], in order. `kept` is the longest prefix that fits, and
-         it holds the first block, so a source is never sent as nothing."
-  [blocks budget]
-  (loop [kept [] total 0 [block & more :as remaining] blocks]
-    (let [total' (+ total (count (:text block)))]
-      (if (and block (or (empty? kept) (<= total' budget)))
-        (recur (conj kept block) total' more)
-        [kept (vec remaining)]))))
+  "Split `blocks` where they pass `budget` characters. A block counts its
+   `:text`. An image that goes counts `body-image-chars` instead, and is
+   marked `:send?` (`claim-image`, against the claim `images`). An image that
+   does not fit is not sent and counts as text, so it never drops the text
+   after it (plans/fix-images-uploaded-being-omitted-from-the-context.md D5).
+   Post: [kept omitted], in order, or [kept omitted images'] with `images`.
+         `kept` is the longest prefix that fits, and it holds the first
+         block, so a source is never sent as nothing."
+  ([blocks budget]
+   (pop (within-budget blocks budget no-images)))
+  ([blocks budget images]
+   (loop [kept [] total 0 images images [block & more :as remaining] blocks]
+     (let [[sent? images'] (if block
+                             (claim-image images block (- budget total)
+                               body-image-chars)
+                             [false images])]
+       (if sent?
+         (recur (conj kept (assoc block :send? true)) (+ total body-image-chars) images' more)
+         (let [total' (+ total (count (:text block)))]
+           (if (and block (or (empty? kept) (<= total' budget)))
+             (recur (conj kept block) total' images more)
+             [kept (vec remaining) images])))))))
 
 (def ^:private max-noted-sections
   "Most section names that a cut note lists."
@@ -365,66 +512,94 @@
         " If the learner asks about a part that was not sent, say that it is past "
         "what you read. Do not say that the source does not contain it."))))
 
+(defn- empty-packet
+  "A packet with no source, whose next key is `first-index`, and the image
+   claim `images`."
+  ([first-index] (empty-packet first-index no-images))
+  ([first-index images]
+   {:messages [] :evidence [] :next-index first-index :images images}))
+
 (defn- window-packet
-  "Build block-level evidence and one rendered source turn for a window of
-   numbered units: the pages of a PDF, or the chapters of an EPUB.
+  "Append block-level evidence and one rendered source turn for a window of
+   units (`window-plan`) to `packet`.
+   Post: Every source block has one evidence key. Units go nearest `center`
+        first while they fit in `max-window-chars`, and the turn shows them in
+        number order. A unit counts the length of its html, and then each of
+        its Body Images that goes counts `body-image-chars` in the room that
+        is left, less its `img` tag, which the html length already counted
+        (`claim-images`, `tag-counted-image-chars`). So the nearest units claim images first,
+        from the packet's claim, and a sent image leaves less room for the
+        units farther out. An image that does not fit reads as its marker and
+        drops no text. The nearest unit always goes. When it alone passes the
+        budget, only its leading blocks that fit go (`within-budget`, which
+        counts a sent image the same way), and the turn ends with a
+        `cut-note`, so the model does not take the cut for the end of the
+        text (plans/fix-images-uploaded-being-omitted-from-the-context.md D5)."
+  [units center {:keys [next-index images] :as packet}]
+  (let [{:keys [kept images]}
+        (->> units
+          (sort-by #(Math/abs (- (int (:number %)) (int center))))
+          (reduce (fn [{:keys [kept total images] :as acc} unit]
+                    (let [length (count (:html unit))]
+                      (cond
+                        (and (seq kept) (> (+ total length) max-window-chars)) acc
+                        ;; Only the nearest unit can pass the budget, and then
+                        ;; it is the only unit kept.
+                        (> length max-window-chars)
+                        (let [[blocks omitted images] (within-budget (:blocks unit)
+                                                        max-window-chars images)]
+                          {:kept (conj kept (assoc unit :blocks blocks :omitted omitted))
+                           :total length
+                           :images images})
+                        :else
+                        (let [[blocks spent images] (claim-images (:blocks unit)
+                                                      (- max-window-chars total length)
+                                                      images tag-counted-image-chars)]
+                          {:kept (conj kept (assoc unit :blocks blocks))
+                           :total (+ total length spent)
+                           :images images}))))
+            {:kept [] :total 0 :images images}))
+        {:keys [evidence notes]}
+        (reduce (fn [{:keys [evidence] :as acc} {:keys [blocks omitted label location]}]
+                  (-> acc
+                    (update :evidence into
+                      (blocks-evidence blocks location (+ next-index (count evidence))))
+                    (update :notes conj (cut-note label blocks omitted))))
+          {:evidence [] :notes []}
+          (sort-by :number kept))]
+    (-> packet
+      (update :messages into (if (empty? evidence) [] [(source-turn evidence notes)]))
+      (update :evidence into evidence)
+      (assoc :next-index (+ next-index (count evidence)) :images images))))
+
+(defn- window-plan
+  "The plan of a window of numbered units: the pages of a PDF, or the chapters
+   of an EPUB. Each unit's html is split into blocks here, once.
    Pre: each unit is {:number :html :label :location}. :location is the unit's
         `blocks-evidence` location, and :label names the unit in a cut note.
         A unit with blank html adds nothing.
-   Post: {:messages :evidence :next-index}. Every source block has one evidence
-        key. Units go nearest `center` first while their html fits in
-        `max-window-chars`, and the turn shows them in number order. The
-        nearest unit always goes. When it alone passes the budget, only its
-        leading blocks that fit go (`within-budget`), and the turn ends with a
-        `cut-note`, so the model does not take the cut for the end of the
-        text."
-  [units center first-index]
-  (let [candidates (->> units
-                     (keep (fn [unit]
-                             (when-let [html (some-> (:html unit) str/trim not-empty)]
-                               (assoc unit :html html))))
-                     (sort-by #(Math/abs (- (int (:number %)) (int center)))))
-        kept (->> candidates
-               (reduce (fn [{:keys [units total]} unit]
-                         (let [length (count (:html unit))]
-                           (if (or (empty? units) (<= (+ total length) max-window-chars))
-                             {:units (conj units unit) :total (+ total length)}
-                             {:units units :total total})))
-                 {:units [] :total 0})
-               :units
-               (sort-by :number))
-        ;; Only the nearest unit can pass the budget, and then it is the only
-        ;; unit kept, so cutting each unit on its own is exact.
-        {:keys [evidence notes]}
-        (reduce (fn [{:keys [evidence] :as acc} {:keys [html label location]}]
-                  (let [[blocks omitted] (within-budget
-                                           (evidence-excerpt/evidence-blocks html)
-                                           max-window-chars)]
-                    (-> acc
-                      (update :evidence into
-                        (blocks-evidence blocks location (+ first-index (count evidence))))
-                      (update :notes conj (cut-note label blocks omitted)))))
-          {:evidence [] :notes []}
-          kept)
-        content (evidence-message-content evidence)]
-    {:messages (if (str/blank? content)
-                 []
-                 [{:role "user"
-                   :content (str/join "\n\n" (cons content (remove nil? notes)))}])
-     :evidence evidence
-     :next-index (+ first-index (count evidence))}))
+   Post: {:blocks :build}, as `build-plans` takes it. :build is
+         `window-packet` of these units."
+  [units center]
+  (let [units (into []
+                (keep (fn [unit]
+                        (when-let [html (some-> (:html unit) str/trim not-empty)]
+                          (assoc unit :html html
+                            :blocks (evidence-excerpt/evidence-blocks html)))))
+                units)]
+    {:blocks (into [] (mapcat :blocks) units)
+     :build #(window-packet units center %)}))
 
-(defn- pdf-context-packet
-  "Build the sources for a window of PDF pages (`window-packet`): the current
-   PDF, or a PDF the learner @-references.
+(defn- pdf-context-plan
+  "The plan of the sources for a window of PDF pages (`window-plan`): the
+   current PDF, or a PDF the learner @-references.
    Pre: ctx carries the PDF's :root-id, a :center-page and a :window.
-   Post: {:messages :evidence :next-index}. The page budget matches the legacy
-   reading window. A page with no text, such as one nobody scanned, adds
-   nothing."
-  [ctx root-title first-index]
+   Post: The page budget matches the legacy reading window. A page with no
+   text, such as one nobody scanned, adds nothing."
+  [ctx root-title]
   (let [center (:center-page ctx)
         window (:window ctx)]
-    (window-packet
+    (window-plan
       (when center
         (map (fn [page]
                (let [n (:topics/page_number page)]
@@ -437,10 +612,10 @@
                              :document-title root-title
                              :source-revision (source-revision page)}}))
           (db/get-context-pages (:root-id ctx) (max 1 (- center window)) (+ center window))))
-      center first-index)))
+      center)))
 
-(defn- epub-reference-packet
-  "Build the sources for an @-referenced EPUB `book` (`window-packet`).
+(defn- epub-reference-plan
+  "The plan of the sources for an @-referenced EPUB `book` (`window-plan`).
    The root holds no text. Each chapter is a `basic` child, and its
    `page_number` is the chapter index (`db/insert-epub-topic!`).
    No reading position is stored for a book, so the window centers on the first
@@ -449,12 +624,12 @@
    counted in chapters.
    Each chapter is its own document, so a citation opens the chapter. A chapter
    index is not a page, so no label shows it."
-  [user-id book first-index]
+  [user-id book]
   (let [book-id (:topics/id book)
         book-title (or (:topics/title book) "Untitled")
         center (or (db/get-epub-reading-chapter book-id) 1)
         window (settings/get-assistant-pdf-window user-id)]
-    (window-packet
+    (window-plan
       (map (fn [chapter]
              (let [title (str book-title " — "
                            (or (:topics/title chapter)
@@ -468,7 +643,7 @@
                            :document-title title
                            :source-revision (source-revision chapter)}}))
         (db/get-epub-chapters book-id (max 1 (- center window)) (+ center window)))
-      center first-index)))
+      center)))
 
 (def ^:private max-reference-file-chars
   "Upper bound on the characters of one @-referenced repo file. A run can carry
@@ -483,6 +658,8 @@
    in `topics.content`, so it gives two sources: the file, then the notes. Each
    has its own title, so the model can tell them apart. A repo file's
    `page_number` is its place in the tree, not a page, so no label shows it.
+   The file's own source drops its Body Images: its Markdown links are
+   unresolved, so they name nothing the server owns. The notes keep theirs.
    Only the file has a budget, `file-budget` characters. When it is cut, its
    part carries a note that says so. Any other topic gives its content under
    `title`.
@@ -500,7 +677,8 @@
     (if file?
       (let [[kept omitted] (within-budget
                              (some-> (repo-file-html user-id topic)
-                               evidence-excerpt/evidence-blocks)
+                               evidence-excerpt/evidence-blocks
+                               evidence-excerpt/text-blocks)
                              file-budget)]
         [{:blocks kept
           :location (assoc location :document-title path)
@@ -512,72 +690,145 @@
 (defn- add-parts
   "Append each part of `parts` to `packet` as its evidence and one rendered
    source turn, which ends with the part's note when it has one. A part whose
-   blocks render blank adds nothing."
+   blocks render blank adds nothing. A topic has no budget of its own for its
+   Body Images, so they go in document order until the packet's claim runs
+   out (`claim-images`, plans/fix-images-uploaded-being-omitted-from-the-context.md
+   D5)."
   [packet parts]
   (reduce
-    (fn [{:keys [messages evidence next-index] :as packet} {:keys [blocks note] :as part}]
-      (let [sources (blocks-evidence blocks (:location part) next-index)
-            rendered (evidence-message-content sources)]
-        (if (str/blank? rendered)
+    (fn [{:keys [messages evidence next-index images] :as packet} {:keys [note] :as part}]
+      (let [[blocks _ images] (claim-images (:blocks part) nil images)
+            sources (blocks-evidence blocks (:location part) next-index)]
+        (if (empty? sources)
           packet
-          {:messages (conj messages {:role "user"
-                                     :content (cond-> rendered
-                                                note (str "\n\n" note))})
-           :evidence (into evidence sources)
-           :next-index (+ next-index (count sources))})))
+          (assoc packet
+            :messages (conj messages (source-turn sources [note]))
+            :evidence (into evidence sources)
+            :next-index (+ next-index (count sources))
+            :images images))))
     packet
     parts))
 
-(defn- topic-context-packet
-  "Build block-level sources for the current non-PDF topic (`topic-parts`).
-   A repo file here has the budget `max-repo-file-chars`."
-  [user-id ctx root-title first-index]
-  (add-parts {:messages [] :evidence [] :next-index first-index}
+(defn- parts-plan
+  "The plan of `parts` (`topic-parts`): :build is `add-parts`."
+  [parts]
+  {:blocks (into [] (mapcat :blocks) parts)
+   :build #(add-parts % parts)})
+
+(defn- topic-context-plan
+  "The plan of block-level sources for the current non-PDF topic
+   (`topic-parts`). A repo file here has the budget `max-repo-file-chars`."
+  [user-id ctx root-title]
+  (parts-plan
     (when-let [topic (some-> (:page-topic-id ctx) db/get-topic)]
       (topic-parts user-id topic (:root-id ctx) root-title max-repo-file-chars))))
 
-(defn- one-reference-packet
-  "The sources that one owned @-referenced `topic` gives, keyed from
-   `first-index`. A referenced topic is its own document, so a citation opens it.
+(defn- one-reference-plan
+  "The plan of the sources that one owned @-referenced `topic` gives.
+   A referenced topic is its own document, so a citation opens it.
    A PDF root holds no text. Its text is in its pages, so it reads as the open
    PDF does: the learner's reading window, centered on the page they last read.
    A PDF they never opened centers on page 1. An EPUB root holds no text
-   either, and reads as a window of its chapters (`epub-reference-packet`).
+   either, and reads as a window of its chapters (`epub-reference-plan`).
    Any other topic reads through `topic-parts`, and a repo file there has the
    budget `max-reference-file-chars`."
-  [user-id topic first-index]
+  [user-id topic]
   (let [topic-id (:topics/id topic)
         title (or (:topics/title topic) "Untitled")]
     (case (:topics/kind topic)
-      "pdf" (pdf-context-packet {:root-id topic-id
-                                 :center-page (settings/get-last-page user-id topic-id)
-                                 :window (settings/get-assistant-pdf-window user-id)}
-              title first-index)
-      "epub" (epub-reference-packet user-id topic first-index)
-      (add-parts {:messages [] :evidence [] :next-index first-index}
-        (topic-parts user-id topic topic-id title max-reference-file-chars)))))
+      "pdf" (pdf-context-plan {:root-id topic-id
+                               :center-page (settings/get-last-page user-id topic-id)
+                               :window (settings/get-assistant-pdf-window user-id)}
+              title)
+      "epub" (epub-reference-plan user-id topic)
+      (parts-plan (topic-parts user-id topic topic-id title max-reference-file-chars)))))
+
+(defn- reference-plans
+  "The plans of the owned @ references `ref-topic-ids`, in their order.
+   A reference that gives no text is logged when it is built. The model then
+   reads nothing for it and the learner sees no error, so the log is the only
+   trace."
+  [user-id ref-topic-ids]
+  (mapv (fn [topic-id]
+          (let [topic (db/get-topic-for-user user-id topic-id)
+                {:keys [build] :as plan} (if topic
+                                           (one-reference-plan user-id topic)
+                                           {:blocks [] :build identity})]
+            (assoc plan :build
+              (fn [packet]
+                (let [packet' (build packet)]
+                  (when (= (count (:evidence packet)) (count (:evidence packet')))
+                    (tel/log! {:level :warn :id ::reference-without-text
+                               :data {:user-id user-id :topic-id topic-id
+                                      :kind (:topics/kind topic)}}
+                      "An @ reference gave the assistant no text"))
+                  packet')))))
+    (or ref-topic-ids [])))
+
+(defn- eligible-images
+  "The `src`s of the Body Images among `blocks` that may go to the model for
+   `user-id` (`images/body-image-sent?`). Their media rows are read in one
+   query, without their bytes, and only when some image names a media row."
+  [user-id blocks]
+  (let [candidates (into []
+                     (comp (filter :image?)
+                       (keep (fn [{:keys [src]}]
+                               (when-let [id (images/url-media-id src)] [id src]))))
+                     blocks)
+        rows (if (seq candidates)
+               (db/get-media-info-for-user user-id (into [] (comp (map first) (distinct))
+                                                     candidates))
+               {})]
+    (into #{}
+      (keep (fn [[id src]]
+              (when (images/body-image-sent? user-id src (get rows id)) src)))
+      candidates)))
+
+(defn- build-plans
+  "Build `plans` in order, keyed from `first-index`, and return one packet
+   {:messages :evidence :next-index} for each.
+   A plan is {:blocks :build}: every block it may show, and a fn that appends
+   its sources to a packet. Plans read the database, and building them does
+   not. The Body Images of all the plans share one claim, so the first ones
+   in request order go and at most `images/max-body-images-per-request` go in
+   all. Their media rows are read once, before any plan is built, because a
+   sent image counts in the budget that decides which text goes
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D4, D5). The
+   evidence drops the keys only the request builder reads."
+  [user-id plans first-index]
+  (let [claim {:eligible (eligible-images user-id (into [] (mapcat :blocks) plans))
+               :left images/max-body-images-per-request}]
+    (first
+      (reduce (fn [[packets {:keys [next-index images]}] {:keys [build]}]
+                (let [packet (build (empty-packet next-index images))]
+                  [(conj packets (-> packet
+                                   (dissoc :images)
+                                   (update :evidence #(mapv public-source %))))
+                   packet]))
+        [[] {:next-index first-index :images claim}]
+        plans))))
+
+(defn- merge-packets
+  "One packet of `packets`, in order, the next key after them, or
+   `first-index` when there are none."
+  [packets first-index]
+  {:messages (into [] (mapcat :messages) packets)
+   :evidence (into [] (mapcat :evidence) packets)
+   :next-index (if (seq packets) (:next-index (peek packets)) first-index)})
+
+(defn- topic-context-packet
+  "The block-level sources of the current non-PDF topic alone
+   (`topic-context-plan`), keyed from `first-index`."
+  [user-id ctx root-title first-index]
+  (merge-packets (build-plans user-id [(topic-context-plan user-id ctx root-title)] first-index)
+    first-index))
 
 (defn- reference-context-packet
-  "Build retained block-level sources for owned @ references, in their order.
-   A reference that gives no text is logged. The model then reads nothing for
-   it and the learner sees no error, so the log is the only trace."
+  "The retained block-level sources of the owned @ references alone
+   (`reference-plans`), in their order, keyed from `first-index`."
   [user-id ref-topic-ids first-index]
-  (reduce
-    (fn [{:keys [messages evidence next-index]} topic-id]
-      (let [topic (db/get-topic-for-user user-id topic-id)
-            one (if topic
-                  (one-reference-packet user-id topic next-index)
-                  {:messages [] :evidence [] :next-index next-index})]
-        (when (empty? (:evidence one))
-          (tel/log! {:level :warn :id ::reference-without-text
-                     :data {:user-id user-id :topic-id topic-id
-                            :kind (:topics/kind topic)}}
-            "An @ reference gave the assistant no text"))
-        {:messages (into messages (:messages one))
-         :evidence (into evidence (:evidence one))
-         :next-index (:next-index one)}))
-    {:messages [] :evidence [] :next-index first-index}
-    (or ref-topic-ids [])))
+  (merge-packets (build-plans user-id (reference-plans user-id ref-topic-ids) first-index)
+    first-index))
 
 (defn- run-source-packet
   "Resolve grounded fact evidence, current reading sources, and @ references.
@@ -585,6 +836,11 @@
    then the references. The facts message names its own key, so a key numbered
    after any source would change that message whenever the source did.
    Post: every source shown to the model has one retained evidence record.
+   The current topic and the references are built together (`build-plans`),
+   so the current topic's Body Images go first, and the request sends at most
+   `images/max-body-images-per-request`. Each source turn names a sent image
+   by its `/api/media/<id>` part, and `outgoing-request` swaps in its bytes
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D2, D5, D8).
    :current-messages are the current topic's source turns, and
    :reference-messages are the @ references' source turns."
   [user-id ctx mode ref-topic-ids]
@@ -602,10 +858,13 @@
                         :quoted-text (evidence-excerpt grounding)
                         :snapshot-content grounding})
         first-source-index (if facts-source 2 1)
-        current (if (:pdf? ctx)
-                  (pdf-context-packet ctx root-title first-source-index)
-                  (topic-context-packet user-id ctx root-title first-source-index))
-        refs (reference-context-packet user-id ref-topic-ids (:next-index current))]
+        current-plan (if (:pdf? ctx)
+                       (pdf-context-plan ctx root-title)
+                       (topic-context-plan user-id ctx root-title))
+        [current & refs] (build-plans user-id
+                           (into [current-plan] (reference-plans user-id ref-topic-ids))
+                           first-source-index)
+        refs (merge-packets (vec refs) (:next-index current))]
     {:current-messages (:messages current)
      :reference-messages (:messages refs)
      :evidence (-> (if facts-source [facts-source] [])
@@ -676,13 +935,17 @@
 
 (defn- text-turns
   "The provider turns of message `rows` after message id `after-id`, as text
-   only. The branch step uses them: a branch turn appears with its text, and
-   its images are not sent."
+   only. The branch step uses them: a branch user turn with Attached Images
+   is its text, then \"[image]\" once per image (`images/branch-turn-text`),
+   and the images are not sent (D9). One read gets the images of every row."
   [rows after-id]
-  (mapv (fn [message]
-          {:role (:assistant_messages/role message)
-           :content (:assistant_messages/content message)})
-    (sendable-rows rows after-id)))
+  (let [rows (sendable-rows rows after-id)
+        images (row-images rows)]
+    (mapv (fn [message]
+            {:role (:assistant_messages/role message)
+             :content (images/branch-turn-text (:assistant_messages/content message)
+                        (get images (:assistant_messages/id message)))})
+      rows)))
 
 (defn- media-data-url
   "The base64 data URL of media row `media-id` of `user-id`, as the OCR lanes
@@ -694,11 +957,15 @@
 
 (def max-request-body-bytes
   "The largest serialized body, in bytes, an assistant request may leave the
-   server with: 45 MiB. A Local Install sends every AI request through the
-   freememo.net AI proxy, whose body limit is 50 MiB, and every turn after the
-   checkpoint sends its images again (D7, D14). The 5 MiB under it is room for
-   the proxy's own fields and for `:stream`, which transport adds."
-  (* 45 1024 1024))
+   server with: 18 MiB, one limit for every model. Google limits a whole
+   request with inline image bytes to 20 MB, and the Balanced preset is a
+   Gemini model. A Local Install sends every AI request through the
+   freememo.net AI proxy, whose body limit is 50 MiB. Every turn after the
+   checkpoint sends its images again, and the sources carry up to
+   `images/max-body-images-per-request` Body Images (D7, D14). The room under
+   20 MB is for the proxy's own fields and for `:stream`, which transport
+   adds (plans/fix-images-uploaded-being-omitted-from-the-context.md, D6)."
+  (* 18 1024 1024))
 
 (defn- json-bytes
   "The UTF-8 byte count of `x` serialized as JSON, as transport sends it."
@@ -739,21 +1006,31 @@
   (tel/log! {:level :warn :id ::request-images-omitted
              :data {:run-id run-id :omitted omitted
                     :bytes-before bytes-before :bytes-after bytes-after}}
-    "Assistant request too large for the AI proxy: oldest images omitted"))
+    "Assistant request past its size limit: oldest images omitted"))
+
+(defn- omitted-image-part
+  "The text part `images/omitted-image-text` that stands for image part `p`.
+   It keeps `p`'s `cache_control`, because the cache breakpoint can sit on an
+   image: the last part of a source turn that ends with a Body Image
+   (`with-cache-breakpoint`,
+   plans/fix-images-uploaded-being-omitted-from-the-context.md D2)."
+  [p]
+  (cond-> {:type "text" :text images/omitted-image-text}
+    (:cache_control p) (assoc :cache_control (:cache_control p))))
 
 (defn- omit-oldest-images
   "`request` with its oldest data-URL image parts, earliest in message order,
-   replaced by the text part `images/omitted-image-text`, until its body is at
-   most `max-request-body-bytes`. `request` itself when it already fits. Logs
-   each time it omits for run `run-id` (D14)."
+   replaced by the text part `images/omitted-image-text` (`omitted-image-part`),
+   until its body is at most `max-request-body-bytes`. `request` itself when
+   it already fits. Sources come before the transcript, so the Body Images of
+   the sources go before the reader's Attached Images
+   (fix-images-uploaded-being-omitted-from-the-context.md, D6). Logs each time it omits for run `run-id` (D14)."
   [run-id request]
   (let [limit (long max-request-body-bytes)
         before (request-body-bytes request)]
     (if (<= before limit)
       request
-      (let [omitted-part {:type "text" :text images/omitted-image-text}
-            omitted-bytes (json-bytes omitted-part)
-            positions (into [] (comp (map-indexed
+      (let [positions (into [] (comp (map-indexed
                                        (fn [i {:keys [content]}]
                                          (when (sequential? content)
                                            (keep-indexed (fn [j p] (when (data-url-part? p) [i j]))
@@ -770,9 +1047,10 @@
                 (let [path [:messages (first pos) :content (second pos)]
                       part (get-in request path)
                       part-bytes (+ (json-bytes (assoc-in part [:image_url :url] ""))
-                                   (.length ^String (get-in part [:image_url :url])))]
+                                   (.length ^String (get-in part [:image_url :url])))
+                      omitted-part (omitted-image-part part)]
                   (recur (assoc-in request path omitted-part)
-                    (+ (- size part-bytes) omitted-bytes)
+                    (+ (- size part-bytes) (json-bytes omitted-part))
                     more
                     (inc n)))))]
         (log-images-omitted! {:run-id run-id :omitted n
@@ -803,7 +1081,7 @@
                 (if-let [media-id (images/part-media-id p)]
                   (if-let [url (url-of media-id)]
                     (assoc-in p [:image_url :url] url)
-                    {:type "text" :text images/omitted-image-text})
+                    (omitted-image-part p))
                   p))]
      (omit-oldest-images run-id
        (update provider-request :messages
@@ -877,16 +1155,23 @@
                      (into own))}))))
 
 (defn- with-cache-breakpoint
-  "`messages` with a `cache_control` breakpoint on the last one. Its text
-   becomes one text part, so the text the model reads does not change.
+  "`messages` with a `cache_control` breakpoint on the last one. A string
+   content becomes one text part, so the text the model reads does not
+   change. A content that is already a list of parts, a source turn with a
+   Body Image, keeps its parts and marks the last one
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D2).
    OpenRouter uses only the last breakpoint for Gemini, and caches every
    message up to it. Empty `messages` stay empty."
   [messages]
   (if (seq messages)
     (update messages (dec (count messages))
       (fn [{:keys [content] :as message}]
-        (assoc message :content [{:type "text" :text content
-                                  :cache_control {:type "ephemeral"}}])))
+        (assoc message :content
+          (if (sequential? content)
+            (update (vec content) (dec (count content)) assoc
+              :cache_control {:type "ephemeral"})
+            [{:type "text" :text content
+              :cache_control {:type "ephemeral"}}]))))
     messages))
 
 (defn- request-head

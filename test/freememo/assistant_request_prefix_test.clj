@@ -20,7 +20,15 @@
        :topics/repo_path "grid/docs/types.md" :topics/page_number 38
        :topics/content ""}
    77 {:topics/id 77 :topics/kind "basic" :topics/title "Reading notes"
-       :topics/content "<p>A referenced note.</p>"}})
+       :topics/content "<p>A referenced note.</p>"}
+   78 {:topics/id 78 :topics/kind "basic" :topics/title "Figures"
+       :topics/content (str "<p>The cycle:</p><p><img src=\"/api/media/31\" alt=\"Krebs\"></p>"
+                         "<p>Its steps.</p><p><img src=\"/api/media/32\" alt=\"Steps\"></p>")}})
+
+(def ^:private media
+  "The media rows of the Body Images of topic 78, without bytes."
+  {31 {:id 31 :user_id 7 :kind "image" :mime_type "image/png" :byte_size 1000}
+   32 {:id 32 :user_id 7 :kind "image" :mime_type "image/jpeg" :byte_size 1000}})
 
 (def ^:private code
   {42 {:source "# IR spec\n\n## Axes\n\nEvery slot has a signature.\n" :lang "markdown"}
@@ -62,7 +70,8 @@
                   db/question-doc-ref (fn [& _] nil)
                   db/question-document-topic (fn [& _] nil)
                   db/get-assistant-messages (fn [_] @!messages)
-                  db/get-assistant-message-images (fn [_] {})]
+                  db/get-assistant-message-images (fn [_] {})
+                  db/get-media-info-for-user (fn [_ ids] (select-keys media ids))]
       (f request! say!))))
 
 (defn- prefix? [shorter longer]
@@ -213,3 +222,31 @@
                             db/get-assistant-message-images (fn [_] {})]
                 (answer-request 7 chat 42 "Q?" nil {:model "m"} false true))]
         (is (not-any? breakpoint? (get-in r [:provider-request :messages])))))))
+
+;; ── A topic with Body Images
+;;    (plans/fix-images-uploaded-being-omitted-from-the-context.md ticket 02) ──
+
+(defn- image-urls [messages]
+  (into [] (comp (mapcat #(when (sequential? (:content %)) (:content %)))
+             (filter #(= "image_url" (:type %)))
+             (map #(get-in % [:image_url :url])))
+    messages))
+
+(deftest a-topic-with-images-keeps-the-prefix-and-the-breakpoint
+  (with-chat {}
+    (fn [request! say!]
+      (let [[first-turn] (request! 78 "First?" [77])]
+        (is (= ["/api/media/31" "/api/media/32"] (image-urls first-turn)))
+        (say! "user" "First?")
+        (say! "assistant" "An answer [evidence:E2].")
+        (let [[second-turn] (request! 78 "Second?" nil)
+              marked (keep-indexed #(when (breakpoint? %2) %1) second-turn)
+              turn (nth second-turn (first marked))]
+          (is (prefix? (drop-last 2 first-turn) second-turn)
+            "everything before the reference is shared, the images included")
+          (is (= 1 (count marked)))
+          (is (= ["/api/media/31" "/api/media/32"] (image-urls [turn]))
+            "the images sit in the cached source turn")
+          (is (= {:type "ephemeral"} (:cache_control (peek (:content turn))))
+            "the breakpoint is on the turn's last part")
+          (is (not-any? #(= "system" (:role %)) (drop (inc (first marked)) second-turn))))))))

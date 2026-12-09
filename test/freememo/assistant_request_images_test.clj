@@ -11,6 +11,7 @@
             [clojure.test :refer [deftest is testing]]
             [freememo.assistant :as assistant]
             [freememo.assistant-budget :as budget]
+            [freememo.assistant-images :as images]
             [freememo.commands :as commands]
             [freememo.credits :as credits]
             [freememo.db :as db]
@@ -27,7 +28,30 @@
   {1 {:topics/id 1 :topics/kind "repo" :topics/title "grid"}
    42 {:topics/id 42 :topics/kind "code" :topics/title "ir-spec.md"
        :topics/repo_path "grid/docs/ir-spec.md" :topics/page_number 37
-       :topics/content "<p>My note.</p>"}})
+       :topics/content "<p>My note.</p>"}
+   50 {:topics/id 50 :topics/kind "basic" :topics/title "Krebs"
+       :topics/content "<p><img src=\"/api/media/42\" alt=\"Krebs cycle\"></p>"}
+   51 {:topics/id 51 :topics/kind "basic" :topics/title "Cycle"
+       :topics/content "<p><img src=\"/api/media/31\" alt=\"Krebs cycle\"></p>"}
+   52 {:topics/id 52 :topics/kind "basic" :topics/title "Cycle"
+       :topics/content (str "<p>Before.</p><p><img src=\"/api/media/32\" alt=\"Diagram\"></p>"
+                         "<p>After.</p>")}
+   53 {:topics/id 53 :topics/kind "basic" :topics/title "Cycle"
+       :topics/content "<p>Before.</p>"}
+   54 {:topics/id 54 :topics/kind "basic" :topics/title "Unsent"
+       :topics/content (str "<p><img src=\"https://example.com/a.png\" alt=\"External\"></p>"
+                         "<p><img src=\"data:image/png;base64,AAAA\" alt=\"Inline\"></p>"
+                         "<p><img src=\"/api/media/33\" alt=\"Animated\"></p>"
+                         "<p><img src=\"/api/media/13\" alt=\"Not yours\"></p>"
+                         "<p><img src=\"/api/media/34\" alt=\"Huge\"></p>")}
+   60 {:topics/id 60 :topics/kind "epub" :topics/title "Book" :topics/content nil}})
+
+(def ^:private chapters
+  "The chapters of EPUB 60: chapter 2 holds a Body Image."
+  [{:topics/id 601 :topics/page_number 1 :topics/title "One"
+    :topics/content "<p>Chapter one.</p>"}
+   {:topics/id 602 :topics/page_number 2 :topics/title "Two"
+    :topics/content "<p>See the figure.</p><figure><img src=\"/api/media/32\" alt=\"Figure\"></figure>"}])
 
 (def ^:private code
   {42 {:source "# IR spec\n\nEvery slot has a signature.\n" :lang "markdown"}})
@@ -48,7 +72,19 @@
    12 {:id 12 :user_id 7 :kind "image" :mime_type "image/jpeg"
        :bytes (.getBytes "jpeg bytes of 12" "UTF-8")}
    13 {:id 13 :user_id 8 :kind "image" :mime_type "image/png"
-       :bytes (.getBytes "another reader's image" "UTF-8")}})
+       :bytes (.getBytes "another reader's image" "UTF-8")}
+   31 {:id 31 :user_id 7 :kind "image" :mime_type "image/png" :byte_size 1000
+       :bytes (.getBytes "png bytes of 31" "UTF-8")}
+   32 {:id 32 :user_id 7 :kind "image" :mime_type "image/webp" :byte_size 1000
+       :bytes (.getBytes "webp bytes of 32" "UTF-8")}
+   33 {:id 33 :user_id 7 :kind "image" :mime_type "image/gif" :byte_size 1000
+       :bytes (.getBytes "gif bytes of 33" "UTF-8")}
+   34 {:id 34 :user_id 7 :kind "image" :mime_type "image/png" :byte_size (* 6 1024 1024)
+       :bytes (.getBytes "a 6 MiB png" "UTF-8")}})
+
+(def ^:private media-reads
+  "Each call of the batched media read, as its ids."
+  (atom []))
 
 (defn- data-url [id]
   (let [{:keys [mime_type bytes]} (media id)]
@@ -98,7 +134,19 @@
                                             ([chat-id through]
                                              (rows-through (get messages chat-id []) through)))
                 db/get-assistant-message-images (fn [ids] (select-keys images ids))
-                db/get-media (fn [id] (get media id))]
+                db/get-media (fn [id] (get media id))
+                db/get-media-info-for-user
+                (fn [user-id ids]
+                  (swap! media-reads conj (vec ids))
+                  (into {} (keep (fn [id]
+                                   (when-let [m (get media id)]
+                                     (when (= user-id (:user_id m))
+                                       [id (dissoc m :bytes)]))))
+                    ids))
+                db/get-epub-reading-chapter (fn [_] 2)
+                db/get-epub-chapters (fn [_ start end]
+                                       (filterv #(<= start (:topics/page_number %) end)
+                                         chapters))]
     (f)))
 
 (defn- request
@@ -329,8 +377,11 @@
 (defn- content-of [request i] (get-in request [:messages i :content]))
 
 (deftest the-limit-names-the-proxys-limit
-  (is (= (* 45 1024 1024) assistant/max-request-body-bytes))
-  (is (str/includes? (:doc (meta #'assistant/max-request-body-bytes)) "50 MiB")))
+  (is (= (* 18 1024 1024) assistant/max-request-body-bytes)
+    "one limit for every model, under Google's 20 MB (D6)")
+  (let [doc (:doc (meta #'assistant/max-request-body-bytes))]
+    (is (str/includes? doc "50 MiB") "the AI proxy's limit")
+    (is (str/includes? doc "20 MB") "Google's limit for a request with inline images")))
 
 (deftest an-oversized-request-omits-its-oldest-images-first
   (let [logs (atom [])]
@@ -357,6 +408,32 @@
           (is (> bytes-before 10000))
           (is (= (body-bytes sent) bytes-after)))))))
 
+(deftest an-omitted-image-keeps-the-cache-breakpoint
+  (with-redefs [db/get-media (fn [id] (get big-media id))
+                assistant/max-request-body-bytes 3000
+                assistant/log-images-omitted! (fn [_] nil)]
+    (let [breakpoint {:type "ephemeral"}
+          stored {:model "provider/m" :stream true
+                  :messages [{:role "user"
+                              :content [{:type "text" :text "Sources."}
+                                        (assoc (ref-part 21) :cache_control breakpoint)]}]}
+          sent (assistant/outgoing-request 7 stored "run-1")]
+      (is (= [{:type "text" :text "Sources."}
+              {:type "text" :text "[image omitted]" :cache_control breakpoint}]
+            (content-of sent 0))
+        "the guard's text part keeps the breakpoint of the image it replaces (D2)")
+      (is (<= (body-bytes sent) 3000))))
+  (with-redefs [db/get-media (fn [_] nil)]
+    (let [breakpoint {:type "ephemeral"}
+          sent (assistant/outgoing-request 7
+                 {:model "provider/m"
+                  :messages [{:role "user"
+                              :content [(assoc (ref-part 99) :cache_control breakpoint)]}]}
+                 "run-1")]
+      (is (= [{:type "text" :text "[image omitted]" :cache_control breakpoint}]
+            (content-of sent 0))
+        "a gone media row's text part keeps the breakpoint too"))))
+
 (deftest a-request-under-the-limit-is-unchanged
   (let [logs (atom [])]
     (with-redefs [db/get-media (fn [id] (get big-media id))
@@ -376,3 +453,382 @@
           (is (= ["/api/media/21" "/api/media/22"] (image-urls (:messages @stored))))
           (is (not (str/includes? (pr-str @stored) "[image omitted]")))
           (is (str/includes? (pr-str (:messages @sent)) "[image omitted]")))))))
+
+;; ── Body Images (plans/fix-images-uploaded-being-omitted-from-the-context.md
+;;    ticket 01) ──────────────────────────────────────────────────────────────
+
+(deftest a-topic-that-is-only-an-image-gives-a-source-turn-with-its-marker
+  (with-reads {}
+    #(let [r (answer-request 7 chat 50 "What is this?" nil {:model "m"} false true nil [])
+           messages (get-in r [:provider-request :messages])
+           turns (filter (fn [m] (str/includes? (str (:content m)) "[image not sent]")) messages)
+           images (filter (fn [e] (str/includes? (str (:display-label e)) "image 1"))
+                    (:evidence r))]
+       (is (= 1 (count turns)) "one source turn")
+       (is (str/includes? (str (:content (first turns))) "[image not sent] Krebs cycle"))
+       (is (= [] (image-urls messages)) "media 42 has no row, so its image is not sent")
+       (is (= 1 (count images)) "one evidence record for the image")
+       (is (= "Source image 1 (not sent)" (:display-label (first images))))
+       (is (= "Krebs cycle" (:quoted-text (first images))))
+       (is (= "[image not sent] Krebs cycle" (:snapshot-content (first images)))))))
+
+;; ── Eligible Body Images reach the model (ticket 02) ─────────────────────────
+
+(defn- page-request
+  "The answer request of a new turn on page `page`, with the @ references `refs`."
+  ([page] (page-request page nil))
+  ([page refs]
+   (answer-request 7 chat page "What is this?" refs {:model "m"} false true nil [])))
+
+(defn- source-turns
+  "The user turns of `messages` that hold a source header."
+  [messages]
+  (filterv #(and (= "user" (:role %))
+              (str/includes? (pr-str (:content %)) "Source E"))
+    messages))
+
+(defn- plain
+  "`content` without its cache breakpoint."
+  [content]
+  (if (sequential? content) (mapv #(dissoc % :cache_control) content) content))
+
+(defn- plain-text [message]
+  (let [content (:content message)]
+    (if (string? content) content (apply str (map :text content)))))
+
+(deftest a-topic-that-is-one-image-sends-it-in-its-source-turn
+  (with-reads {}
+    #(let [r (page-request 51)
+           [turn :as turns] (source-turns (get-in r [:provider-request :messages]))]
+       (is (= 1 (count turns)))
+       (is (= [{:type "text" :text "Source E1 — grid — Source image 1"}
+               (ref-part 31)]
+             (plain (:content turn)))
+         "the header line, then the image part that names its media")
+       (is (= "Source image 1" (:display-label (first (:evidence r))))
+         "a sent image's label does not say it was not sent")
+       (is (= "Krebs cycle" (:snapshot-content (first (:evidence r)))))
+       (is (not-any? (fn [e] (some (comp #{"freememo.assistant"} namespace) (keys e)))
+             (:evidence r))
+         "no private key leaks into the evidence"))))
+
+(deftest text-image-text-keeps-its-order-and-its-text
+  (with-reads {}
+    #(let [[turn] (source-turns (get-in (page-request 52) [:provider-request :messages]))
+           [text-only] (source-turns (get-in (page-request 53) [:provider-request :messages]))]
+       (is (= [{:type "text" :text (plain-text text-only)}
+               {:type "text" :text "Source E2 — grid — Source image 1"}
+               (ref-part 32)
+               {:type "text" :text "Source E3 — grid — Source excerpt 2\nAfter."}]
+             (plain (:content turn)))))))
+
+(deftest a-topic-with-no-image-reads-no-media
+  (reset! media-reads [])
+  (with-reads {}
+    #(let [[turn] (source-turns (get-in (page-request 53) [:provider-request :messages]))]
+       (is (= [{:type "text" :text "Source E1 — grid — Source excerpt 1\nBefore."
+                :cache_control {:type "ephemeral"}}]
+             (:content turn))
+         "a string turn, wrapped by the breakpoint as before")
+       (is (= [] @media-reads) "no media read for a request with no image"))))
+
+(deftest an-unsendable-image-keeps-its-marker
+  (reset! media-reads [])
+  (with-reads {}
+    #(let [r (page-request 54)
+           messages (get-in r [:provider-request :messages])
+           [turn] (source-turns messages)
+           content (plain-text turn)]
+       (is (= [] (image-urls messages)))
+       (doseq [alt ["External" "Inline" "Animated" "Not yours" "Huge"]]
+         (is (str/includes? content (str "[image not sent] " alt)) alt))
+       (is (= 5 (count (filter (fn [e] (str/ends-with? (:display-label e) " (not sent)"))
+                         (:evidence r)))))
+       (is (= [[33 13 34]] @media-reads)
+         "one read, of the media URLs only"))))
+
+(deftest a-referenced-topic-and-an-epub-window-carry-their-images
+  (reset! media-reads [])
+  (with-reads {}
+    #(let [messages (get-in (page-request 42 [51 60]) [:provider-request :messages])]
+       (is (= ["/api/media/31" "/api/media/32"] (image-urls messages)))
+       (is (= 1 (count @media-reads)) "one read for the whole request"))))
+
+(deftest the-breakpoint-marks-the-last-part-of-a-parts-turn
+  (with-reads {}
+    #(let [[turn] (source-turns (get-in (page-request 52) [:provider-request :messages]))
+           parts (:content turn)]
+       (is (= {:type "ephemeral"} (:cache_control (peek parts))))
+       (is (= 1 (count (filter :cache_control parts)))))))
+
+(deftest the-outgoing-copy-of-a-body-image-is-a-data-url
+  (with-transport {}
+    (fn [sent stored]
+      (with-redefs [db/get-assistant-chat (fn [_ _] chat)]
+        (is (:ok (assistant/start-answer-run! 7 128 51 "What is it?" [] "client-1" nil [])))
+        (is (= ["/api/media/31"] (image-urls (:messages @stored))) "the stored request names it")
+        (is (= [(data-url 31)] (image-urls (:messages @sent))))
+        (is (str/starts-with? (data-url 31) "data:image/png;base64,"))))))
+
+(deftest a-side-question-sees-the-topics-images
+  (with-transport {}
+    (fn [sent _]
+      (let [!thread (atom (assistant/new-side-thread "A passage." 2))]
+        (is (:ok (assistant/ask-side-question! !thread 7 128 52 "Why?")))
+        (loop [n 0]
+          (when (and (< n 200) (= "streaming" (:status (peek (:turns @!thread)))))
+            (Thread/sleep 10)
+            (recur (inc n))))
+        (is (= [(data-url 32)] (image-urls (:messages @sent))))))))
+
+(deftest a-retry-replays-the-source-images
+  (let [snapshot (with-reads {}
+                   #(-> (page-request 52) :provider-request (assoc :model "provider/m")))]
+    (with-transport {}
+      (fn [sent stored]
+        (with-redefs [db/get-assistant-run
+                      (fn [_ run-uuid]
+                        (if (= "failed" run-uuid)
+                          {:kind "answer" :status "failed" :chat_id 128 :user_message_id 1
+                           :requested_model "m" :request_snapshot snapshot
+                           :source_snapshot []}
+                          {:status "completed"}))
+                      db/get-assistant-message (fn [_ _] {:content "What is this?"})
+                      db/get-assistant-message-images (fn [_] {})
+                      db/get-assistant-run-evidence (fn [_ _] [])]
+          (is (:ok (assistant/retry-answer-run! 7 "failed" "client-2")))
+          (is (= ["/api/media/32"] (image-urls (:messages @stored))))
+          (is (= [(data-url 32)] (image-urls (:messages @sent)))))))))
+
+;; ── Which Body Images are sent (D4) ─────────────────────────────────────────
+
+(def ^:private png-row {:id 31 :user_id 7 :kind "image" :mime_type "image/png" :byte_size 1000})
+
+(deftest the-eligibility-of-one-body-image
+  (let [sent? (fn [src row] (images/body-image-sent? 7 src row))]
+    (is (true? (sent? "/api/media/31" png-row)))
+    (is (true? (sent? "/api/media/31" (assoc png-row :mime_type "image/jpeg"))))
+    (is (true? (sent? "/api/media/31" (assoc png-row :mime_type "image/WEBP"))))
+    (is (true? (sent? "/api/media/31" (assoc png-row :byte_size images/body-image-max-bytes)))
+      "exactly 5 MiB goes")
+    (testing "every other image keeps its marker"
+      (is (false? (sent? "https://example.com/a.png" png-row)) "an external URL")
+      (is (false? (sent? "data:image/png;base64,AAAA" png-row)) "a data: URL")
+      (is (false? (sent? nil png-row)) "no src")
+      (is (false? (sent? "/api/media/31" nil)) "a missing row")
+      (is (false? (sent? "/api/media/31" (assoc png-row :user_id 8))) "another user's row")
+      (is (false? (sent? "/api/media/31" (assoc png-row :id 32))) "a row of another id")
+      (is (false? (sent? "/api/media/31" (assoc png-row :kind "video"))) "not kind image")
+      (is (false? (sent? "/api/media/31" (assoc png-row :mime_type "image/gif"))) "a GIF")
+      (is (false? (sent? "/api/media/31" (assoc png-row :mime_type "image/avif"))) "an AVIF")
+      (is (false? (sent? "/api/media/31" (assoc png-row :byte_size (* 6 1024 1024))))
+        "a 6 MiB file")
+      (is (false? (sent? "/api/media/31" (dissoc png-row :byte_size))) "an unknown size"))
+    (is (= 5242880 images/body-image-max-bytes))
+    (is (= #{"image/png" "image/jpeg" "image/webp"} images/body-image-mime-types))))
+
+;; ── At most 8 Body Images, each counted against its budget (ticket 03, D5) ──
+
+(defn- img [id alt]
+  (str "<p><img src=\"/api/media/" id "\" alt=\"" alt "\"></p>"))
+
+(def ^:private many-media
+  "Eligible PNG rows 101 to 130."
+  (into {} (map (fn [id] [id {:id id :user_id 7 :kind "image" :mime_type "image/png"
+                              :byte_size 1000 :bytes (.getBytes (str "png " id) "UTF-8")}]))
+    (range 101 131)))
+
+(def ^:private many-topics
+  {70 {:topics/id 70 :topics/kind "basic" :topics/title "Ten"
+       :topics/content (apply str "<p>Intro.</p>"
+                         (map #(img (+ 100 %) (str "Alt " %)) (range 1 11)))}
+   71 {:topics/id 71 :topics/kind "basic" :topics/title "Seven"
+       :topics/content (apply str (map #(img (+ 100 %) (str "Seven " %)) (range 1 8)))}
+   72 {:topics/id 72 :topics/kind "basic" :topics/title "Four"
+       :topics/content (apply str (map #(img (+ 110 %) (str "Four " %)) (range 1 5)))}
+   73 {:topics/id 73 :topics/kind "basic" :topics/title "Six"
+       :topics/content (apply str (map #(img (+ 100 %) (str "Six " %)) (range 1 7)))}
+   80 {:topics/id 80 :topics/kind "epub" :topics/title "Atlas" :topics/content nil}})
+
+(def ^:private atlas-chapters
+  "EPUB 80, read at chapter 4: chapter 1 is far and comes first, chapter 4 is
+   the center."
+  [{:topics/id 801 :topics/page_number 1 :topics/title "Far"
+    :topics/content (str "<p>Far text.</p>" (img 121 "Far figure"))}
+   {:topics/id 802 :topics/page_number 2 :topics/title "Two" :topics/content "<p>Two.</p>"}
+   {:topics/id 803 :topics/page_number 3 :topics/title "Three" :topics/content "<p>Three.</p>"}
+   {:topics/id 804 :topics/page_number 4 :topics/title "Center"
+    :topics/content (str "<p>Center text.</p>" (img 122 "Center figure"))}])
+
+(defn- with-many-reads
+  "`with-reads`, with the topics, media and EPUB of this section, and EPUB 80
+   holding `chapters`."
+  ([f] (with-many-reads atlas-chapters f))
+  ([chapters f]
+   (with-reads {}
+     (fn []
+      (let [reads-media db/get-media-info-for-user]
+        (with-redefs [db/get-topic-for-user (fn [_ id] (get (merge topics many-topics) id))
+                      db/get-topic (fn [id] (get (merge topics many-topics) id))
+                      db/get-media (fn [id] (get (merge media many-media) id))
+                      db/get-media-info-for-user
+                      (fn [user-id ids]
+                        (merge (reads-media user-id ids)
+                          (into {} (keep (fn [id] (when-let [m (get many-media id)]
+                                                    [id (dissoc m :bytes)])))
+                            ids)))
+                      db/get-epub-reading-chapter (fn [_] 4)
+                      db/get-epub-chapters (fn [_ start end]
+                                             (filterv #(<= start (:topics/page_number %) end)
+                                               chapters))]
+          (f)))))))
+
+(defn- media-urls [ids] (mapv #(str "/api/media/" %) ids))
+
+(deftest the-cap-is-eight
+  (is (= 8 images/max-body-images-per-request)))
+
+(deftest a-topic-with-ten-images-sends-the-first-eight
+  (with-many-reads
+    #(let [r (page-request 70)
+           messages (get-in r [:provider-request :messages])
+           text (apply str (map plain-text (source-turns messages)))
+           label (fn [alt] (:display-label (first (filter (fn [e] (= alt (:quoted-text e)))
+                                                    (:evidence r)))))]
+       (is (= (media-urls (range 101 109)) (image-urls messages)))
+       (is (str/includes? text "[image not sent] Alt 9"))
+       (is (str/includes? text "[image not sent] Alt 10"))
+       (is (str/ends-with? (label "Alt 9") " (not sent)"))
+       (is (str/ends-with? (label "Alt 10") " (not sent)"))
+       (is (not (str/ends-with? (label "Alt 8") " (not sent)"))))))
+
+(deftest an-epub-window-past-the-cap-sends-its-center-chapters-images-first
+  (with-many-reads
+    #(let [r (page-request 71 [80])
+           messages (get-in r [:provider-request :messages])
+           text (apply str (map plain-text (source-turns messages)))]
+       (is (= (media-urls [101 102 103 104 105 106 107 122]) (image-urls messages))
+         "the current topic's 7, then the center chapter's, not the far one's")
+       (is (str/includes? text "[image not sent] Far figure"))
+       (is (str/includes? text "Far text.") "the far chapter keeps its text"))))
+
+(deftest the-current-topics-images-go-before-a-references
+  (with-many-reads
+    #(let [messages (get-in (page-request 73 [72]) [:provider-request :messages])
+           text (apply str (map plain-text (source-turns messages)))]
+       (is (= (media-urls [101 102 103 104 105 106 111 112]) (image-urls messages)))
+       (is (str/includes? text "[image not sent] Four 3"))
+       (is (str/includes? text "[image not sent] Four 4")))))
+
+(deftest a-window-whose-images-pass-its-budget-keeps-its-text
+  (testing "three images in a short center chapter: two fit in the window budget"
+    (with-many-reads
+      [{:topics/id 804 :topics/page_number 4 :topics/title "Center"
+        :topics/content (str "<p>Center text.</p>" (img 122 "One") (img 123 "Two")
+                          (img 124 "Three") "<p>Closing text.</p>")}]
+      #(let [messages (get-in (page-request 53 [80]) [:provider-request :messages])
+             text (apply str (map plain-text (source-turns messages)))]
+         (is (= (media-urls [122 123]) (image-urls messages)))
+         (is (str/includes? text "[image not sent] Three"))
+         (is (str/includes? text "Center text."))
+         (is (str/includes? text "Closing text.")))))
+  (testing "a center chapter whose text fills the budget sends no image"
+    (let [long-text (str "<p>" (str/join " " (repeat 6000 "word")) "</p>")]
+      (with-many-reads
+        [{:topics/id 804 :topics/page_number 4 :topics/title "Center"
+          :topics/content (str long-text (img 122 "Late") "<p>The end.</p>")}]
+        #(let [messages (get-in (page-request 53 [80]) [:provider-request :messages])
+               text (apply str (map plain-text (source-turns messages)))]
+           (is (= [] (image-urls messages)))
+           (is (str/includes? text "[image not sent] Late"))
+           (is (str/includes? text "The end.") "no text is dropped for the image")))))
+  (testing "a center chapter past the budget is cut, and a sent image counts in the cut"
+    (let [half (str "<p>" (str/join " " (repeat 3000 "<b>word</b>")) "</p>")
+          content (str (img 122 "First") half half "<p>Tail.</p>")]
+      (with-many-reads
+        [{:topics/id 804 :topics/page_number 4 :topics/title "Center"
+          :topics/content content}]
+        #(let [messages (get-in (page-request 53 [80]) [:provider-request :messages])
+               text (apply str (map plain-text (source-turns messages)))]
+           (is (< 40000 (count content)) "the chapter alone passes the window budget")
+           (is (= (media-urls [122]) (image-urls messages)))
+           (is (str/includes? text "is too long to read in one turn"))
+           (is (not (str/includes? text "Tail."))
+             "its text alone, 30,000 characters, would fit, but the image took the room")))))
+  (testing "a sent image counts 16,400 characters, not 16,400 and its tag"
+    (let [images (str (img 122 "One") (img 123 "Two"))
+          ;; The html length leaves 2 * 16,400 + 20 characters of room. Each
+          ;; image's tag is longer than 10, so both fit only when its tag is
+          ;; not counted twice.
+          length (- 40000 (* 2 16400) -20)
+          filler (apply str (repeat (- length (count images) (count "<p></p>")) "x"))
+          content (str "<p>" filler "</p>" images)]
+      (with-many-reads
+        [{:topics/id 804 :topics/page_number 4 :topics/title "Center"
+          :topics/content content}]
+        #(let [messages (get-in (page-request 53 [80]) [:provider-request :messages])]
+           (is (= length (count content)))
+           (is (= (media-urls [122 123]) (image-urls messages)))))))
+  (testing "a farther chapter does not fit beside the center chapter's images"
+    (with-many-reads
+      [{:topics/id 803 :topics/page_number 3 :topics/title "Near"
+        :topics/content (str "<p>" (str/join " " (repeat 1600 "near")) "</p>")}
+       {:topics/id 804 :topics/page_number 4 :topics/title "Center"
+        :topics/content (str "<p>Center text.</p>" (img 122 "One") (img 123 "Two"))}]
+      #(let [messages (get-in (page-request 53 [80]) [:provider-request :messages])
+             text (apply str (map plain-text (source-turns messages)))]
+         (is (= (media-urls [122 123]) (image-urls messages)))
+         (is (not (str/includes? text "near near")) "8,000 characters do not fit after two images, and would fit without them")))))
+
+(deftest a-source-turn-image-counts-as-image-tokens
+  (with-many-reads
+    #(let [messages (get-in (page-request 51) [:provider-request :messages])
+           without (mapv (fn [m] (if (sequential? (:content m))
+                                   (update m :content (fn [c] (filterv (fn [p] (not= "image_url" (:type p))) c)))
+                                   m))
+                     messages)]
+       (is (= ["/api/media/31"] (image-urls messages)))
+       (is (= 4100 budget/image-tokens))
+       (is (= 4100 (- (budget/request-tokens messages) (budget/request-tokens without)))))))
+
+;; ── The guard drops Body Images before Attached Images (ticket 04, D6) ─────
+
+(defn- answer-sent
+  "The request that leaves the server for a new turn on page 51, whose Body
+   Image is media 31, with Attached Image 11, under the guard's limit `limit`."
+  [limit]
+  (with-redefs [assistant/max-request-body-bytes limit
+                assistant/log-images-omitted! (fn [_] nil)]
+    (let [result (atom nil)]
+      (with-transport {}
+        (fn [sent _]
+          (with-redefs [db/get-media (fn [id]
+                                       (assoc (media id) :bytes (byte-array 3000 (byte id))))]
+            (is (:ok (assistant/start-answer-run! 7 128 51 "And this?" [] "client-1" nil [11])))
+            (reset! result @sent))))
+      @result)))
+
+(deftest the-guard-drops-a-body-image-before-an-attached-image
+  (let [whole (answer-sent Long/MAX_VALUE)
+        [body attached] (image-urls (:messages whole))
+        sent (answer-sent (dec (body-bytes whole)))
+        messages (:messages sent)
+        [source] (source-turns messages)
+        urls (image-urls messages)]
+    (is (and (str/starts-with? body "data:") (str/starts-with? attached "data:"))
+      "under no limit both images leave as data URLs")
+    (is (some #{{:type "text" :text "[image omitted]"}} (:content source))
+      "the Body Image in the source turn is replaced")
+    (is (= [attached] urls) "the reader's Attached Image is kept")
+    (is (= "user" (:role (peek messages))))
+    (is (some #{attached} (map #(get-in % [:image_url :url]) (:content (peek messages))))
+      "in the transcript's new turn")))
+
+(deftest a-branch-turn-text-names-each-attached-image
+  (is (= "[image]" images/branch-image-text))
+  (is (= "What is this? [image] [image]" (images/branch-turn-text "What is this?" [1 2]))
+    "the text, then one marker per image, joined by spaces (D9)")
+  (is (= "[image]" (images/branch-turn-text "" [1])) "an image-only turn is the marker alone")
+  (is (= "[image]" (images/branch-turn-text nil [1])))
+  (is (= "Why?" (images/branch-turn-text "Why?" nil)) "a turn with no image is unchanged")
+  (is (= "Why?" (images/branch-turn-text "Why?" []))))

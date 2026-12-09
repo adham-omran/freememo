@@ -5,7 +5,10 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [freememo.assistant :as assistant]
-            [freememo.db :as db]))
+            [freememo.db :as db]
+            [freememo.document-ref :as docref]
+            [freememo.repo-markdown :as repo-md]
+            [freememo.walkthrough :as walkthrough]))
 
 (def ^:private topic-context-packet #'assistant/topic-context-packet)
 
@@ -18,7 +21,8 @@
 (defn- packet [topic code]
   (with-redefs [db/get-topic (fn [id] (when (= id (:topics/id topic)) topic))
                 db/get-topic-code (fn [_user-id id]
-                                    (when (= id (:topics/id topic)) code))]
+                                    (when (= id (:topics/id topic)) code))
+                db/get-media-info-for-user (fn [_ _] {})]
     (topic-context-packet 7 {:root-id 1 :page-topic-id (:topics/id topic)}
       "grid" 1)))
 
@@ -124,3 +128,30 @@
       (is (= ["Body."] (map :quoted-text evidence)))
       (is (= "grid" (:document-title (first evidence))))
       (is (= 3 (:page-number (first evidence)))))))
+
+;; plans/fix-images-uploaded-being-omitted-from-the-context.md D3: a repo
+;; file's Markdown links are unresolved, so its images name nothing the server
+;; owns. Today's renderer drops them, so the render is stubbed to hold one.
+(def ^:private md-with-image
+  "<h1 id=\"a\">A</h1><p>Before.</p><p><img src=\"img/d.png\" alt=\"Diagram\"></p><p>After.</p>")
+
+(deftest a-repo-files-own-source-gives-no-image-block
+  (with-redefs [repo-md/render (fn [& _] md-with-image)]
+    (let [{:keys [messages evidence]}
+          (packet (repo-file "<p><img src=\"/api/media/9\" alt=\"My sketch\"></p>")
+            {:source "# A" :lang "markdown"})
+          [file-source notes] (partition-by :document-title evidence)]
+      (is (= ["A" "Before." "After."] (mapv :quoted-text file-source)))
+      (is (not (str/includes? (:content (first messages)) "Diagram")))
+      (testing "the learner's notes keep their images"
+        (is (= ["My sketch"] (mapv :quoted-text notes)))
+        (is (str/includes? (:content (second messages)) "[image not sent] My sketch"))))))
+
+(deftest the-walkthroughs-document-evidence-gives-no-image-block
+  (with-redefs [docref/content (fn [& _] {:source "# A" :lang "markdown"})
+                repo-md/render (fn [& _] md-with-image)]
+    (let [evidence (#'walkthrough/document-evidence 7
+                    {:repo-id 1 :path "grid/docs/a.md" :sha "abcdef0123"} 3 1)]
+      (is (= ["A" "Before." "After."] (mapv :quoted-text evidence)))
+      (is (= ["A, excerpt 1" "A, excerpt 2" "A, excerpt 3"]
+            (mapv #(first (str/split (:display-label %) #", at ")) evidence))))))
