@@ -88,6 +88,17 @@
     body-image-not-sent-text
     (str body-image-not-sent-text " " (str/trim alt))))
 
+(def body-image-max-bytes
+  "The largest Body Image that is sent: 5 MiB. Z.ai documents under 5 MB per
+   image, and a Body Image is not scaled the way an Attached Image is
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D4)."
+  (* 5 1024 1024))
+
+(def body-image-mime-types
+  "The types of a Body Image that is sent: those every preset model documents
+   (D4). Google lists no GIF, and Z.ai lists JPEG and PNG."
+  #{"image/png" "image/jpeg" "image/webp"})
+
 (defn media-part
   "The `image_url` part that names media row `media-id`."
   [media-id]
@@ -122,3 +133,23 @@
     (into (if (str/blank? text) [] [{:type "text" :text text}])
       (map media-part)
       media-ids)))
+
+(defn body-image-sent?
+  "True when the Body Image with `src` goes to the model as an image part for
+   `user-id`, whose media row is `row` ({:id :user_id :kind :mime_type
+   :byte_size}, nil when there is none): `src` is `/api/media/<id>` naming
+   `row`, and the row is the user's, kind `image`, of a type in
+   `body-image-mime-types`, and at most `body-image-max-bytes`. Every other
+   image (an external URL, a `data:` URL, a missing row, another user's row,
+   another type, a larger file) keeps its `body-image-marker` (D4)."
+  [user-id src row]
+  (let [id (url-media-id src)
+        size (:byte_size row)]
+    (boolean
+      (and id row
+        (= id (:id row))
+        (= user-id (:user_id row))
+        (= "image" (:kind row))
+        (contains? body-image-mime-types (some-> (:mime_type row) str/lower-case))
+        (some? size)
+        (<= size body-image-max-bytes)))))
