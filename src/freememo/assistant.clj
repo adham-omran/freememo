@@ -316,7 +316,6 @@
                   :snapshot-content (:text block)}
           (:image? block)
           (merge {::body-image {:media-id (images/url-media-id (:src block))
-                                :src (:src block)
                                 :alt (:alt block)
                                 :label label
                                 :text (:text block)}})

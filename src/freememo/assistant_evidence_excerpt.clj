@@ -109,29 +109,30 @@
      :text (or alt "image")
      :html (cleaner/clean-html-fragment (.outerHtml img))}))
 
-(defn- cut-before!
-  "Remove from `node`'s tree everything before `node` in document order, up
-   to `root`, and `node` itself."
-  [^Node node ^Node root]
+(defn- cut-siblings!
+  "Remove from `node`'s tree, up to `root`, `node` itself and, at each level,
+   the siblings that `siblings` picks: (siblings index children), `index` the
+   node's place among `children`."
+  [^Node node ^Node root siblings]
   (loop [^Node current node]
     (when-not (identical? current root)
       (let [parent (.parent current)]
-        (doseq [^Node sibling (vec (take (.siblingIndex current) (.childNodes parent)))]
+        (doseq [^Node sibling (vec (siblings (.siblingIndex current) (.childNodes parent)))]
           (.remove sibling))
         (recur parent))))
   (.remove node))
 
+(defn- cut-before!
+  "Remove from `node`'s tree everything before `node` in document order, up
+   to `root`, and `node` itself."
+  [node root]
+  (cut-siblings! node root take))
+
 (defn- cut-after!
   "Remove from `node`'s tree everything after `node` in document order, up to
    `root`, and `node` itself."
-  [^Node node ^Node root]
-  (loop [^Node current node]
-    (when-not (identical? current root)
-      (let [parent (.parent current)]
-        (doseq [^Node sibling (vec (drop (inc (.siblingIndex current)) (.childNodes parent)))]
-          (.remove sibling))
-        (recur parent))))
-  (.remove node))
+  [node root]
+  (cut-siblings! node root (fn [index children] (drop (inc index) children))))
 
 (defn- segment
   "A copy of `element` that keeps only what lies between its image number
