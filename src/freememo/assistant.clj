@@ -424,31 +424,43 @@
    `images` is the claim of one request: {:eligible :left}, the `src`s that
    may go (`eligible-images`) and how many more go before
    `images/max-body-images-per-request`. `room` is the characters left in the
-   block's source budget, nil when it has none. An image goes when its `src`
-   is eligible, the cap is not reached, and `body-image-chars` fit in `room`.
+   block's source budget, nil when it has none. `cost` is the characters the
+   image takes of `room` when it goes. An image goes when its `src` is
+   eligible, the cap is not reached, and `cost` fits in `room`.
    Post: [sent? images']."
-  [images block room]
+  [images block room cost]
   (if (and (:image? block)
         (contains? (:eligible images) (:src block))
         (pos? (:left images))
-        (or (nil? room) (<= body-image-chars room)))
+        (or (nil? room) (<= cost room)))
     [true (update images :left dec)]
     [false images]))
+
+(defn- tag-counted-image-chars
+  "The characters a sent image `block` adds to a budget that already counted
+   its `img` tag as html: `body-image-chars` less the tag, so the image counts
+   `body-image-chars` in all (D5)."
+  [block]
+  (max 0 (- body-image-chars (count (:html block)))))
 
 (defn- claim-images
   "`blocks` with each image that goes marked `:send?`, in document order.
    `room` is the characters left in their budget, nil when they have none.
-   Each sent image takes `body-image-chars` of it. An image that does not fit
-   reads as its marker, and the blocks after it still claim theirs.
+   Each sent image takes `(cost block)` of it, `body-image-chars` by default.
+   An image that does not fit reads as its marker, and the blocks after it
+   still claim theirs.
    Post: [blocks spent images'], `spent` the characters the sent images took."
-  [blocks room images]
-  (reduce (fn [[out spent images] block]
-            (let [[sent? images] (claim-image images block (some-> room (- spent)))]
-              (if sent?
-                [(conj out (assoc block :send? true)) (+ spent body-image-chars) images]
-                [(conj out block) spent images])))
-    [[] 0 images]
-    blocks))
+  ([blocks room images]
+   (claim-images blocks room images (constantly body-image-chars)))
+  ([blocks room images cost]
+   (reduce (fn [[out spent images] block]
+             (let [chars (cost block)
+                   [sent? images] (claim-image images block (some-> room (- spent)) chars)]
+               (if sent?
+                 [(conj out (assoc block :send? true)) (+ spent chars) images]
+                 [(conj out block) spent images])))
+     [[] 0 images]
+     blocks)))
 
 (defn- within-budget
   "Split `blocks` where they pass `budget` characters. A block counts its
@@ -464,7 +476,8 @@
   ([blocks budget images]
    (loop [kept [] total 0 images images [block & more :as remaining] blocks]
      (let [[sent? images'] (if block
-                             (claim-image images block (- budget total))
+                             (claim-image images block (- budget total)
+                               body-image-chars)
                              [false images])]
        (if sent?
          (recur (conj kept (assoc block :send? true)) (+ total body-image-chars) images' more)
@@ -514,7 +527,8 @@
         first while they fit in `max-window-chars`, and the turn shows them in
         number order. A unit counts the length of its html, and then each of
         its Body Images that goes counts `body-image-chars` in the room that
-        is left (`claim-images`). So the nearest units claim images first,
+        is left, less its `img` tag, which the html length already counted
+        (`claim-images`, `tag-counted-image-chars`). So the nearest units claim images first,
         from the packet's claim, and a sent image leaves less room for the
         units farther out. An image that does not fit reads as its marker and
         drops no text. The nearest unit always goes. When it alone passes the
@@ -541,7 +555,7 @@
                         :else
                         (let [[blocks spent images] (claim-images (:blocks unit)
                                                       (- max-window-chars total length)
-                                                      images)]
+                                                      images tag-counted-image-chars)]
                           {:kept (conj kept (assoc unit :blocks blocks))
                            :total (+ total length spent)
                            :images images}))))
