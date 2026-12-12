@@ -32,6 +32,9 @@
    [freememo.document-options :refer [DocumentOptionsModal]]
    [freememo.document-options-targets :as doc-options-targets]
    [freememo.navigation :as nav]
+   [freememo.card-page :refer [CardAnswer SessionCardPage]]
+   [freememo.selected-passage :as selected-passage]
+   [freememo.session-card :as session-card]
    [freememo.util :as util]))
 
 (e/defn PdfPaneFrame
@@ -198,8 +201,19 @@
 (e/defn ContentColumn
   "Middle content column of a document view: the PdfPane/EditorPane split, laid
    out as a row (left-right) or column (top-bottom). Own e/defn for the 64KB
-   method cap. Reads ambient doc-context; PdfSplitPane reads it too."
-  []
+   method cap. Reads ambient doc-context; PdfSplitPane reads it too.
+
+   `shown-card-id` is nil, or the card whose Card Page shows in place of the
+   topic body, and `leave` its leave rule, both from session-card/layer: in a
+   Learn Session or a Subset Review the session's card (D8 of
+   plans/supermemo-like-view-of-cards.md), in the Viewer the route's card
+   (plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md). The body
+   stays mounted and is hidden in CSS under the page, like the editor
+   toggle: Quill, its Pending Edit, the PDF pane and the scroll survive, so
+   Back to topic shows the body as it was, and Next still saves the topic's
+   edit first. `shown-view` is the card's view, which has always arrived
+   (DocumentColumns): nil only for a card that reads nil."
+  [shown-card-id shown-view leave]
   (e/client
     (let [user-id dctx/user-id page-topic-id dctx/page-topic-id kind dctx/kind
           is-pdf? dctx/is-pdf? top-bottom? dctx/top-bottom?
@@ -214,7 +228,9 @@
                            (walkthrough-state/open-on (e/watch walkthrough-state/!route)
                              page-topic-id))]
       (dom/div
-        (dom/props {:style {:flex "1" :display "flex" :flex-direction "column"
+        (dom/props {:class (session-card/content-class shown-card-id)
+                    :style {:flex "1" :display "flex" :flex-direction "column"
+                            :position "relative"
                             :min-width "0" :min-height "0" :overflow "hidden"}})
         ;; Score topics: waveform strip across the top of the content column;
         ;; the audio segment picked here pairs with notation rects for cards.
@@ -280,7 +296,16 @@
               (cond
                 dctx/is-poem? (PoemPane)
                 (= kind "gdoc-snapshot") (GdocSnapshotPane)
-                :else (EditorPane)))))))))
+                :else (EditorPane)))))
+        ;; The one card layer, over the hidden body (D8). Last form: it gates
+        ;; nothing before it. Showing it releases the body's selection, and
+        ;; no surface of the hidden body gives the Selected Passage until it
+        ;; goes (D3 of plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md).
+        ;; The release is the branch's last form, after the unmount hook.
+        (when shown-card-id
+          (SessionCardPage user-id shown-view leave navigate!)
+          (e/on-unmount selected-passage/show-body!)
+          (selected-passage/hide-body!))))))
 
 (e/defn DocumentColumns
   "Resizable top region of a document view: left panel, content, and optional
@@ -292,7 +317,27 @@
     (let [user-id dctx/user-id page-topic-id dctx/page-topic-id
           root-topic-id dctx/root-topic-id navigate! dctx/navigate!
           is-pdf? dctx/is-pdf? top-pct dctx/top-pct
-          target-page dctx/target-page !nav-target dctx/!nav-target]
+          target-page dctx/target-page !nav-target dctx/!nav-target
+          in-session? (some? dctx/queue-ctx)
+          session-state (e/watch session-card/!state)
+          ;; A session's card is read here, through the one client
+          ;; `e/as-vec` of CardAnswer (its gate is inside, so it mounts
+          ;; once), and held: the body, or the previous card, stays until the
+          ;; card's read arrives, as in the Viewer (D5). The Viewer's card
+          ;; address reads its card in main/ViewerPage.
+          session-card-id (session-card/shown (when in-session? session-state) page-topic-id)
+          session-answer (CardAnswer user-id session-card-id)
+          !held (atom nil)
+          held (session-card/held (e/watch !held) session-card-id session-answer)
+          ;; One place gives the shown card and its leave rule to the panel,
+          ;; the content column and the card layer: the session's held card,
+          ;; or the Viewer's card address (main/ViewerPage). The panel's row
+          ;; is current at once; the layer shows once the card arrived (D5).
+          {shown-card-id :card-id current-card-id :current-card-id
+           shown-view :view leave :leave}
+          (session-card/layer in-session? session-state page-topic-id
+            (if in-session? held dctx/viewer-card))
+          open-card! (session-card/opener in-session? page-topic-id)]
       (dom/div
         ;; The content region fills the workspace when the card table is closed.
         ;; The height lives in CSS, not inline, so a phone rule can release it
@@ -306,16 +351,22 @@
         (when target-page (reset! !nav-target nil))
 
         ;; LEFT: hierarchy side panel. Viewer commands can reveal it at every
-        ;; viewport, including the mobile Learn reader.
+        ;; viewport, including the mobile Learn reader. In a Learn Session or
+        ;; a Subset Review (a queue context) a card row shows the card in
+        ;; place of the body, and its row is current (D8). In the Viewer a
+        ;; card row opens the card address, which changes only the current
+        ;; card: the panel stays mounted with its expanded set and scroll.
         (HierarchySidePanel user-id page-topic-id root-topic-id navigate!
-          (when is-pdf? !nav-target))
+          (when is-pdf? !nav-target) current-card-id open-card!)
 
         ;; MIDDLE: content column.
-        (ContentColumn)
+        (ContentColumn shown-card-id shown-view leave)
 
         ;; RIGHT: collapsible assistant panel.
         (when show-assistant?
-          (RightSidePanel page-topic-id root-topic-id user-id dctx/is-poem?))))))
+          (RightSidePanel page-topic-id root-topic-id user-id dctx/is-poem?)))
+      ;; Last: keep this step's held card for the next (session-card/held).
+      (nav/latch! !held held))))
 
 
 ;; TopicPage shell
@@ -354,7 +405,10 @@
         ;; its reflow drift — pdf-viewer-component drops those pagechanging events
         ;; at the boundary (viewer/restoring?), so current-page only ever holds a
         ;; page the user actually navigated to.
-        (when (and pdf-root? current-page)
+        ;; Not on a card address: the address names the card, and the PDF
+        ;; under it must not replace it (ADR-0013). Back to the topic writes
+        ;; the page again.
+        (when (and pdf-root? current-page (nil? (:route-card-id dctx/viewer-card)))
           (nav/set-url-page! pdf-root-id current-page))
 
         ;; TOP TOOLBAR (full width): command bar directly under the global

@@ -25,7 +25,9 @@
 
 (defn post-json
   "POST form-encoded `params`, parse the JSON reply. Rejects on a non-2xx so
-   every caller's `.catch` is the single failure path."
+   every caller's `.catch` is the single failure path. The rejection's Error
+   carries the reply's `code` as `.-code` (such as \"over-quota\"), so a
+   caller can tell a full storage quota from any other failure."
   [url params]
   (let [body (js/URLSearchParams.)]
     (doseq [[k v] params] (when (some? v) (.append body (name k) (str v))))
@@ -35,8 +37,10 @@
                  (.then (fn [^js d]
                           (if (.-success d)
                             d
-                            (throw (js/Error. (or (.-error d)
-                                                (str "HTTP " (.-status r))))))))))))))
+                            (let [err (js/Error. (or (.-error d)
+                                                   (str "HTTP " (.-status r))))]
+                              (set! (.-code err) (.-code d))
+                              (throw err)))))))))))
 
 (defn- put-chunk
   "POST one Blob slice as the raw request body."

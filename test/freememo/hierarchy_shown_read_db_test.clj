@@ -189,3 +189,54 @@
               "the other user's child gives :b no arrow")))
       (testing "another user's open topic gives no rows"
         (is (nil? (hsp/build-hierarchy-rows* 0 u (:a theirs) #{})))))))
+
+(defn- card!
+  "A Basic card on `topic-id` under `root-id`, made `created` (a timestamp
+   string). Returns its id."
+  [topic-id root-id question created]
+  (:id (one "INSERT INTO flashcards(kind, question, answer, topic_id, root_topic_id, created_at)
+             VALUES ('basic', ?, 'a', ?, ?, ?::timestamp) RETURNING id"
+            question topic-id root-id created)))
+
+(deftest with-cards-the-read-gives-the-cards-of-open-topics-only
+  ;; Cards in Hierarchy (plans/supermemo-like-view-of-cards.md D10, D22).
+  (with-db "with-cards-the-read-gives-the-cards-of-open-topics-only"
+    (let [u (user!)
+          other (user!)
+          ids (seed! u [[:r nil "basic"] [:a :r "basic"] [:b :r "basic"] [:b1 :b "basic"]])
+          pdf (seed! u [[:pdf nil "pdf"] [:p1 :pdf "page" 1] [:e1 :p1 "basic"]])
+          theirs (seed! other [[:x nil "basic"]])
+          new-a (card! (:a ids) (:r ids) "<p>newer</p>" "2026-12-02")
+          old-a (card! (:a ids) (:r ids) "<p>older</p>" "2026-12-01")
+          b1-card (card! (:b1 ids) (:r ids) "deep" "2026-12-01")
+          page-card (card! (:p1 pdf) (:pdf pdf) "on a page" "2026-12-01")
+          _ (card! (:x theirs) (:x theirs) "not yours" "2026-12-01")
+          read (fn [user open expanded]
+                 (into {} (map (juxt :topics/id identity))
+                       (db/get-hierarchy-shown-topics user open expanded hsp/panel-topic-columns true)))]
+      (testing "an open topic lists its cards oldest first, by created time"
+        (let [by-id (read u (:a ids) #{})]
+          (is (= [old-a new-a] (mapv :flashcards/id (:cards (by-id (:a ids))))))
+          (is (= "<p>older</p>" (:label_src (first (:cards (by-id (:a ids)))))))
+          (testing "and only what a row needs"
+            (is (not-any? #(contains? % :flashcards/question) (:cards (by-id (:a ids))))))))
+      (testing "a topic that is not open has the fact, not the cards"
+        (let [by-id (read u (:a ids) #{})]
+          (is (true? (:has_cards (by-id (:a ids)))))
+          (is (false? (:has_cards (by-id (:b ids)))))
+          (is (nil? (:cards (by-id (:b ids)))))
+          (is (nil? (by-id (:b1 ids))))))
+      (testing "expanding a topic reads its cards"
+        (let [by-id (read u (:a ids) #{(:b ids) (:b1 ids)})]
+          (is (= [b1-card] (mapv :flashcards/id (:cards (by-id (:b1 ids))))))))
+      (testing "a page's cards come on the page row, and build-rows lists them under the root"
+        (is (= [page-card] (mapv :flashcards/id (:cards ((read u (:e1 pdf) #{}) (:p1 pdf))))))
+        (let [rows (hsp/build-hierarchy-rows* 0 u (:e1 pdf) #{} true)]
+          (is (= [[0 nil] [1 nil] [1 [:card page-card]]]
+                 (mapv (juxt :depth :card-key) rows)))))
+      (testing "nothing of another account"
+        (is (empty? (read u (:x theirs) #{})))
+        (is (every? #(empty? (:cards %)) (vals (read other (:a ids) #{(:b ids)})))))
+      (testing "without the flag, no card part"
+        (is (not-any? #(or (contains? % :cards) (contains? % :has_cards))
+                      (db/get-hierarchy-shown-topics u (:a ids) #{} hsp/panel-topic-columns)))))))

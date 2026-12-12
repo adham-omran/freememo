@@ -568,6 +568,12 @@
                        :when #{:viewer} :views #{}}
      :toggle-card-table-view {:label "Toggle Card Table View" :class :query :exec :client
                               :when #{:viewer} :views #{}}
+     ;; Cards in Hierarchy (plans/supermemo-like-view-of-cards.md D16). One
+     ;; global settings row, read once at open, so :views stays empty, as for
+     ;; :toggle-card-table-view. No chord. The document workspace publishes the
+     ;; toggle, and command-bus's preparer hides the entry without it.
+     :toggle-cards-in-hierarchy {:label "Toggle Cards in Hierarchy" :class :query :exec :client
+                                 :when #{:viewer} :views #{}}
      ;; Opens the Export cards dialog for the topic on screen and its
      ;; descendants (plans/card-export-csv-tsv.md §6.3). Writes nothing. The
      ;; preparer reads the topic DocumentMainColumn publishes.
@@ -788,6 +794,14 @@
      ;; nothing.
      :card-history    {:label "Card edit history" :class :query :exec :client
                        :target :card :target-if #{:has-history} :menu [1 2] :views #{}}
+     ;; Opens today's Copy Card modal on the card's stored text
+     ;; (freememo.card-copy, mounted in Main). A client-local modal toggle like
+     ;; :card-history, so :exec :client and :views #{}: the modal's own Add
+     ;; writes the copy. Only Basic, Cloze and Overlapping rows state
+     ;; :copyable?; a group copies itself in its own editor (Duplicate).
+     :copy-card-row   {:label "Copy card into a new card" :menu-label "Copy…"
+                       :class :query :exec :client
+                       :target :card :target-if #{:copyable} :menu [1 4] :views #{}}
      ;; Both delete whole card-table ROWS, so an occlusion or score group goes
      ;; with its last member and is snapshotted for undo (cards/delete-cards-with-undo!).
      :delete-card     {:label "Delete card" :class :mutation :palette-hidden true
@@ -940,13 +954,24 @@
      :open-subset-review  {:label "Review subset" :class :nav :nav-tab :viewer
                            :data {:root-id :payload :root-name :payload}
                            :palette-hidden true}
-     ;; The mounted viewer consumes these and moves to the next matching row.
+     ;; The mounted list consumes these and moves to the next matching row:
+     ;; the Card Table on the Viewer, Library Cards on Library
+     ;; (plans/supermemo-like-view-of-cards.md D9). Their preparer, in
+     ;; freememo.library-cards-review, hides them where neither is mounted.
      :find-next-marked-card    {:label "Find next marked card" :class :query
-                                :exec :electric :when #{:viewer}}
+                                :exec :electric :when #{:viewer :library}}
      :find-next-suspended-card {:label "Find next suspended card" :class :query
-                                :exec :electric :when #{:viewer}}
+                                :exec :electric :when #{:viewer :library}}
      :find-next-remarked-card  {:label "Find next remarked card" :class :query
-                                :exec :electric :when #{:viewer}}
+                                :exec :electric :when #{:viewer :library}}
+     ;; Library Cards filtered to the open Source Document (D9). A client
+     ;; handler in freememo.library-cards-document asks for the filter and
+     ;; navigates; its preparer hides the entry with no open document. It writes
+     ;; nothing. No :target: it acts on the document on screen, and a Library
+     ;; document row already opens its topic, so the context menu gets no row
+     ;; (docs/feature-obligations.md, context-menu decision).
+     :open-document-cards {:label "Open Library Cards for this document" :class :nav
+                           :when #{:viewer}}
      ;; The card table's filter input publishes this invoker, so the palette
      ;; lists it only while the table is mounted. :electric would queue an
      ;; invocation with the table closed and focus the input when it opened.

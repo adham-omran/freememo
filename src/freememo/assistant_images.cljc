@@ -70,6 +70,61 @@
   "The text that takes the place of an image the outgoing copy cannot send."
   "[image omitted]")
 
+(def branch-image-text
+  "The text that names one Attached Image of a branch's user turn in the
+   branch step, which sends the branch as text only
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D9)."
+  "[image]")
+
+(defn branch-turn-text
+  "The text of a branch's user turn: `text`, then `branch-image-text` once
+   for each of `media-ids`, joined by spaces. An image-only turn is the
+   markers alone. A turn with no image is `text` unchanged."
+  [text media-ids]
+  (if (seq media-ids)
+    (str/join " " (cond->> (repeat (count media-ids) branch-image-text)
+                    (not (str/blank? text)) (cons (str/trim text))))
+    text))
+
+(def body-image-not-sent-text
+  "The text that takes the place of a Body Image in a source turn when the
+   image itself is not sent
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D4, D7)."
+  "[image not sent]")
+
+(def body-image-not-sent-label
+  "The end of the evidence label of a Body Image that was not sent (D7)."
+  " (not sent)")
+
+(defn body-image-marker
+  "What the model reads in place of a Body Image that is not sent:
+   `body-image-not-sent-text`, then a space and `alt` when it is not blank."
+  [alt]
+  (if (str/blank? alt)
+    body-image-not-sent-text
+    (str body-image-not-sent-text " " (str/trim alt))))
+
+(def body-image-max-bytes
+  "The largest Body Image that is sent: 5 MiB. Z.ai documents under 5 MB per
+   image, and a Body Image is not scaled the way an Attached Image is
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D4)."
+  (* 5 1024 1024))
+
+(def body-image-mime-types
+  "The types of a Body Image that is sent: those every preset model documents
+   (D4). Google lists no GIF, and Z.ai lists JPEG and PNG."
+  #{"image/png" "image/jpeg" "image/webp"})
+
+(def max-body-images-per-request
+  "The most Body Images one assistant request sends, counted over all its
+   sources in request order: the current topic's, then each @ reference's.
+   Past it, an image reads as `body-image-marker`. Attached Images do not
+   count against it (`max-per-message`). About 33,000 tokens at the measured
+   worst case (`freememo.assistant-budget/image-tokens`), which fits every
+   preset model (plans/fix-images-uploaded-being-omitted-from-the-context.md
+   D5)."
+  8)
+
 (defn media-part
   "The `image_url` part that names media row `media-id`."
   [media-id]
@@ -104,3 +159,23 @@
     (into (if (str/blank? text) [] [{:type "text" :text text}])
       (map media-part)
       media-ids)))
+
+(defn body-image-sent?
+  "True when the Body Image with `src` goes to the model as an image part for
+   `user-id`, whose media row is `row` ({:id :user_id :kind :mime_type
+   :byte_size}, nil when there is none): `src` is `/api/media/<id>` naming
+   `row`, and the row is the user's, kind `image`, of a type in
+   `body-image-mime-types`, and at most `body-image-max-bytes`. Every other
+   image (an external URL, a `data:` URL, a missing row, another user's row,
+   another type, a larger file) keeps its `body-image-marker` (D4)."
+  [user-id src row]
+  (let [id (url-media-id src)
+        size (:byte_size row)]
+    (boolean
+      (and id row
+        (= id (:id row))
+        (= user-id (:user_id row))
+        (= "image" (:kind row))
+        (contains? body-image-mime-types (some-> (:mime_type row) str/lower-case))
+        (some? size)
+        (<= size body-image-max-bytes)))))

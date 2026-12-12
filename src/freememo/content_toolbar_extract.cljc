@@ -19,6 +19,7 @@
    [freememo.navigation :as nav]
    [freememo.tooltip :as tooltip]
    [freememo.save-first :as save-first]
+   [freememo.session-card :as session-card]
    #?(:clj [freememo.db :as db])
    #?(:clj [freememo.staged-delete :as staged-delete])
    #?(:clj [freememo.user-state :as us])))
@@ -158,8 +159,11 @@
               ;; Offload thunk below never changes while it runs. In a queue
               ;; it also holds the editor until the next body is in; in the
               ;; Library nothing would clear a hold (save-first/tap-done!).
+              ;; In a queue, a card shown in place of the body writes its
+              ;; Pending Edit first (D8, session-card/leave-shown!).
               (dom/On "click" (fn [e]
                                 (when-not (motion/held? (.-currentTarget e))
+                                  (when on-done! (session-card/leave-shown!))
                                   (reset! !done-click
                                     (save-first/tap-done! topic-id (some? on-done!)
                                       (save-first/editor-body-kind? kind) user-id))))

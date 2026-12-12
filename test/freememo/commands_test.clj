@@ -26,13 +26,15 @@
       (is (string? (:label entry)) "missing :label")
       (is (#{:mutation :query :nav} (:class entry)) "invalid :class"))))
 
-(deftest anki-review-commands-run-only-in-the-viewer
+(deftest anki-review-commands-run-in-the-viewer-and-on-library-cards
+  ;; Library Cards serves them too, for Cards in Hierarchy
+  ;; (plans/supermemo-like-view-of-cards.md D9).
   (doseq [id [:find-next-marked-card
               :find-next-suspended-card
               :find-next-remarked-card]]
     (let [entry (commands/command id)]
       (is (= :electric (:exec entry)))
-      (is (= #{:viewer} (:when entry)))
+      (is (= #{:viewer :library} (:when entry)))
       (is (not (:palette-hidden entry))))))
 
 (deftest article-split-opens-only-in-the-viewer
@@ -151,3 +153,51 @@
       (when handler
         (handler {:open-assistant-image-picker! #(swap! opened inc)} {}))
       (is (= 1 @opened)))))
+
+;; ── Cards in Hierarchy ──────────────────────────────────────────────────────
+;; plans/supermemo-like-view-of-cards.md D2, D16, D18: a Viewer client query
+;; entry with no chord. The document workspace publishes the toggle. Turning
+;; the mode on opens the Hierarchy Panel, and while it is on the workspace
+;; publishes no Card Table toggle, so Toggle Card Table View is not listed.
+
+(deftest toggle-cards-in-hierarchy-is-a-viewer-query-with-no-chord
+  (let [entry (commands/command :toggle-cards-in-hierarchy)]
+    (is (= "Toggle Cards in Hierarchy" (:label entry)))
+    (is (= :query (:class entry)))
+    (is (= :client (:exec entry)))
+    (is (= #{:viewer} (:when entry)))
+    (is (nil? (:bind entry)))
+    (is (not (:palette-hidden entry)))
+    (is (empty? (:views entry))))
+  (testing "listed only where the workspace publishes the toggle"
+    (is (not (bus/available? :toggle-cards-in-hierarchy {:active-tab :viewer})))
+    (is (bus/available? :toggle-cards-in-hierarchy
+          {:active-tab :viewer :toggle-cards-in-hierarchy! (fn [] true)}))
+    (is (not (bus/available? :toggle-cards-in-hierarchy
+               {:active-tab :library :toggle-cards-in-hierarchy! (fn [] true)})))))
+
+(deftest turning-cards-in-hierarchy-on-opens-the-hierarchy-panel
+  (let [handler (get @bus/!handlers :toggle-cards-in-hierarchy)
+        !shown (atom [])
+        ctx (fn [now-on?]
+              {:toggle-cards-in-hierarchy! (fn [] now-on?)
+               :show-left-pane! #(swap! !shown conj %)})]
+    (is (some? handler))
+    (testing "on: the panel opens on its Hierarchy tab"
+      (handler (ctx true) {})
+      (is (= ["hierarchy"] @!shown)))
+    (testing "off: the panel keeps the reader's choice"
+      (handler (ctx false) {})
+      (is (= ["hierarchy"] @!shown)))
+    (testing "no panel mounted: the toggle still runs"
+      (let [!ran (atom false)]
+        (handler {:toggle-cards-in-hierarchy! #(reset! !ran true)} {})
+        (is @!ran)))))
+
+(deftest toggle-card-table-view-is-hidden-without-a-published-toggle
+  (testing "the workspace publishes no toggle while Cards in Hierarchy is on"
+    (is (not (bus/available? :toggle-card-table-view
+               {:active-tab :viewer :toggle-card-table! nil}))))
+  (testing "mode off: the toggle is published and listed"
+    (is (bus/available? :toggle-card-table-view
+          {:active-tab :viewer :toggle-card-table! (fn [] nil)}))))

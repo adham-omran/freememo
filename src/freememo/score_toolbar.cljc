@@ -40,8 +40,9 @@
      :clj ""))
 
 (defn init-waveform!
-  "Deferred wavesurfer init (container must be in the DOM first)."
-  [!handle container audio-url on-region]
+  "Deferred wavesurfer init (container must be in the DOM first). `on-ready`
+   runs once the audio is decoded."
+  [!handle container audio-url on-region on-ready]
   #?(:cljs (do (js/setTimeout
                  (fn []
                    (when (.-isConnected container)
@@ -50,7 +51,8 @@
                          (reset! !handle
                            (ws/init! {:container container
                                       :url audio-url
-                                      :on-region on-region}))))))
+                                      :on-region on-region
+                                      :on-ready on-ready}))))))
                  0)
              nil)
      :clj nil))
@@ -118,6 +120,28 @@
 (defn set-waveform-region!* [start-ms end-ms]
   #?(:cljs (do (ws/set-region! start-ms end-ms) nil)
      :clj nil))
+
+(defn show-loaded-region!
+  "Draw the selection in `!score-region` on the waveform, once it is
+   decoded. A group loaded before the waveform was ready (Edit score card on
+   a Card Page opens this document and loads at once) shows its segment."
+  [!score-region]
+  (when-let [{:keys [start-ms end-ms]} @!score-region]
+    (set-waveform-region!* start-ms end-ms))
+  nil)
+
+;; {:kind "score" :group-id N :root-id R} | nil. Edit score card on a Card
+;; Page (freememo.card-page-groups) sets it and opens the score document R;
+;; that document's ScoreToolbar loads the group into its editor
+;; (ScoreEditRequest) and clears it. A request for another document waits
+;; for its own, so it never loads into the wrong score.
+(defonce !score-edit-request (atom nil))
+
+(defn request-score-edit!
+  "Ask score document `root-id` to load group `group-id` into its editor."
+  [group-id root-id]
+  (reset! !score-edit-request {:kind "score" :group-id group-id :root-id root-id})
+  nil)
 
 (defn clear-selection!
   "Reset the pending card state after a successful add/update or cancel."
@@ -249,7 +273,8 @@
           (dom/props {:style {:flex "1" :min-width "0" :overflow-x "auto"}})
           (let [host dom/node]
             (init-waveform! !handle host (str "/api/audio/" score-id)
-              (fn [region] (reset! !score-region region)))
+              (fn [region] (reset! !score-region region))
+              (fn [_] (show-loaded-region! !score-region)))
             (e/on-unmount (fn [] (destroy-waveform! !handle)))))))))
 
 (e/defn ScoreRectButton
@@ -452,6 +477,34 @@
                 (do (clear-selection! !score-region !score-pages !score-edit)
                   (t))))))))))
 
+(e/defn ScoreEditLoader
+  "Loads a score group into the editor when a score card row is clicked.
+   Mount while (:kind @!editing-card) = \"score\"; clears the atom when done."
+  [user-id !editing-card]
+  (e/client
+    (let [group-id (:group-id (e/watch !editing-card))
+          !score-region dctx/!score-region
+          !score-pages dctx/!score-pages
+          !score-edit dctx/!score-edit
+          result (e/server (e/Offload #(get-score-group-for-edit* user-id group-id)))]
+      (when (some? result)
+        (if (:success result)
+          (case (load-group-into-editor! (:group result)
+                  !score-region !score-pages !score-edit group-id)
+            (reset! !editing-card nil))
+          (case (log-load-error! (:error result))
+            (reset! !editing-card nil)))))))
+
+(e/defn ScoreEditRequest
+  "Loads the group of `!score-edit-request` into this score document's
+   editor when the request names this document, then clears it
+   (ScoreEditLoader). Headless."
+  []
+  (e/client
+    (let [request (e/watch !score-edit-request)]
+      (when (and request (= (:root-id request) dctx/pdf-root-id))
+        (ScoreEditLoader dctx/user-id !score-edit-request)))))
+
 (e/defn ScoreToolbar
   "The score card bar under the PDF toolbar: pending-selection status + the
    Add-card dropdown. Also hosts the rect snapshot modal."
@@ -481,23 +534,7 @@
                 total-rects " rect" (when (not= 1 total-rects) "s"))))
           (dom/div
             (dom/props {:style {:margin-left "auto"}})
-            (ScoreAddDropdown))))
+            (ScoreAddDropdown)))
+        ;; Last form of the bar, so its load is the body's value.
+        (ScoreEditRequest))
       (ScoreRectModal))))
-
-(e/defn ScoreEditLoader
-  "Loads a score group into the editor when a score card row is clicked.
-   Mount while (:kind @!editing-card) = \"score\"; clears the atom when done."
-  [user-id !editing-card]
-  (e/client
-    (let [group-id (:group-id (e/watch !editing-card))
-          !score-region dctx/!score-region
-          !score-pages dctx/!score-pages
-          !score-edit dctx/!score-edit
-          result (e/server (e/Offload #(get-score-group-for-edit* user-id group-id)))]
-      (when (some? result)
-        (if (:success result)
-          (case (load-group-into-editor! (:group result)
-                  !score-region !score-pages !score-edit group-id)
-            (reset! !editing-card nil))
-          (case (log-load-error! (:error result))
-            (reset! !editing-card nil)))))))
