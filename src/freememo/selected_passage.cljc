@@ -13,7 +13,11 @@
    Prompt, Compare models and Extract do not read the PDF text layer
    (plans/cmd-shift-a-with-selection-should-place-it-in-the.md, D2). With the
    editor pane hidden, the Quill fallback reads nothing, because hiding it
-   calls `editor/release-selection!`."
+   calls `editor/release-selection!`.
+
+   While a card shows over the topic body (`hide-body!`), no surface is read
+   at all, and showing the card released the body's selection
+   (plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md D3)."
   (:require
    [clojure.string :as str]
    [freememo.cloze-context :as cloze-context]
@@ -34,12 +38,78 @@
       (str/escape {\& "&amp;" \< "&lt;" \> "&gt;"}))
     "</p>"))
 
+(defn surface-order
+  "The surfaces `current` tries, in order. The PDF text layer is tried only
+   with {:pdf? true} in `opts`."
+  [opts]
+  (if (:pdf? opts)
+    [:rendered :code-source :pdf :editor]
+    [:rendered :code-source :editor]))
+
+(defn passage
+  "The Selected Passage, as a pure step over the surfaces.
+
+   Pre : `body-hidden?` is true while a card shows over the topic body
+         (`hide-body!`). `read` takes a surface of `surface-order` and gives
+         its passage, or nil when it holds no selection.
+   Post: nil while the body is hidden, and then `read` is never called: a
+         DOM selection left in a hidden surface is out of reach
+         (plans/i-don-t-like-how-much-mounting-and-unmounting-happ.md D3).
+         Otherwise the first passage `read` gives, trying the surfaces in
+         `surface-order`, or nil."
+  [body-hidden? opts read]
+  (when-not body-hidden?
+    (some read (surface-order opts))))
+
+;; How many card layers cover the topic body now: one while a card shows over
+;; it in the Viewer, a Learn Session or a Subset Review, else zero. A count,
+;; not a flag, so the order in which one layer unmounts and the next mounts
+;; does not matter.
+(defonce !body-covers (atom 0))
+
+(def ^:private body-surfaces
+  "The surfaces of the topic body whose DOM selection `current` reads, besides
+   the document editor."
+  [(str "." code-pane/passage-surface-class) ".code-pane-source" ".pdfViewer"])
+
+(defn hide-body!
+  "A card now shows over the topic body. Its selection is released with the
+   step that hiding the editor pane uses (`editor/release-selection!`), and a
+   DOM selection that starts or ends in another surface of the body is
+   dropped, so Back to topic shows the body with no selection. Until
+   `show-body!`, `current` reads nothing. Returns nil."
+  []
+  (swap! !body-covers inc)
+  #?(:cljs
+     (do (editor/release-selection!)
+         (when-let [sel (.getSelection js/window)]
+           (let [in-body? (fn [n]
+                            (let [el (when n (if (= 1 (.-nodeType n)) n (.-parentElement n)))]
+                              (some #(some-> el (.closest %)) body-surfaces)))]
+             (when (and (pos? (.-rangeCount sel))
+                        (or (in-body? (.-anchorNode sel)) (in-body? (.-focusNode sel))))
+               (.removeAllRanges sel))))))
+  nil)
+
+(defn show-body!
+  "The card layer that `hide-body!` counted has gone. Returns nil."
+  []
+  (swap! !body-covers #(max 0 (dec %)))
+  nil)
+
+(defn body-hidden?
+  "True while a card shows over the topic body."
+  []
+  (pos? @!body-covers))
+
 (defn current
-  "The reader's selection, from the first surface that holds one.
+  "The reader's selection, from the first surface that holds one
+   (`passage`, in `surface-order`).
 
    Pre : `opts` is {:pdf? true} to try the PDF text layer too, or absent.
          Client only; nil on the JVM.
-   Post: nil when no surface holds a selection. Otherwise
+   Post: nil while a card shows over the topic body (`body-hidden?`), or when
+         no surface holds a selection. Otherwise
          {:html :text :surface}, where :html is non-empty and :surface is one
          of :rendered, :code-source, :pdf (only with :pdf?) or :editor.
          :index and :length are present iff :surface is :editor. :html keeps
@@ -51,12 +121,19 @@
   ([opts]
    #?(:clj nil
       :cljs
-      (if-let [html (code-pane/rendered-selection-html)]
-        {:html html :text (str (.getSelection js/window)) :surface :rendered}
-        (if-let [text (code-pane/pane-selection-text)]
-          {:html (code-pane/source-block-html text) :text text :surface :code-source}
-          (if-let [text (when (:pdf? opts) (pdf-viewer/selection-text))]
-            {:html (pdf-passage-html text) :text text :surface :pdf}
+      (passage (body-hidden?) opts
+        (fn [surface]
+          (case surface
+            :rendered
+            (when-let [html (code-pane/rendered-selection-html)]
+              {:html html :text (str (.getSelection js/window)) :surface :rendered})
+            :code-source
+            (when-let [text (code-pane/pane-selection-text)]
+              {:html (code-pane/source-block-html text) :text text :surface :code-source})
+            :pdf
+            (when-let [text (pdf-viewer/selection-text)]
+              {:html (pdf-passage-html text) :text text :surface :pdf})
+            :editor
             (when-let [{:keys [html text index length]} (editor/get-selection-html!)]
               (when (seq html)
                 {:html html :text text :surface :editor :index index :length length}))))))))

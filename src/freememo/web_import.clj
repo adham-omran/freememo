@@ -265,10 +265,19 @@
     (when-let [source (db/find-source-by-url user-id url)]
       (db/find-pdf-topic-by-source-id user-id (:sources/id source)))))
 
+(defn- failed-save
+  "The commit result of a failed `pdf/save-pdf` or `audio/save-audio!`. It keeps
+   the save's `:code`, so an Import Batch tells a full storage quota
+   (`over-quota`) from any other failure (D8)."
+  [result]
+  (cond-> {:ok false :error (:error result)}
+    (:code result) (assoc :code (:code result))))
+
 (defn confirm-staged-upload!*
   "Finalize a staged binary upload into a topic.
    Pre  : user-id owns the staged upload; upload-id is unclaimed; image-mode is :reduce or :strip.
-   Post : {:ok true :topic-id N} on success, {:ok false :error S} otherwise.
+   Post : {:ok true :topic-id N} on success, {:ok false :error S :code C?}
+          otherwise, where C is the save's code, such as \"over-quota\".
    Invariant: claim is one-shot — replays return {:ok false}."
   [user-id upload-id image-mode]
   (try
@@ -284,7 +293,7 @@
                 (attach-biblio-best-effort! user-id topic-id web-biblio)
                 (commands/bump! user-id :import-document)
                 {:ok true :topic-id topic-id})
-              {:ok false :error (:error result)}))
+              (failed-save result)))
 
           :epub
           (let [result (epub/process-epub bytes image-mode)]
@@ -308,7 +317,7 @@
             (if (:success result)
               (do (commands/bump! user-id :import-document)
                   {:ok true :topic-id (:id result)})
-              {:ok false :error (:error result)}))
+              (failed-save result)))
 
           {:ok false :error (str "Unknown flow: " flow)}))
       {:ok false :error "Upload not found or expired"})

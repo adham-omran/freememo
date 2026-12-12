@@ -35,6 +35,10 @@
   (is (not (re-find #"·" (str (usage/usage-text {:used 1 :total 2})
                              usage/usage-tooltip)))))
 
+(deftest the-tooltip-says-the-count-includes-the-pages-images
+  (is (= "Size of the last request and its answer. Includes the open page's text and images."
+        usage/usage-tooltip)))
+
 (deftest context-usage*-reads-the-newest-answer-and-the-selected-model
   (let [!asked (atom nil)]
     (with-redefs [db/get-latest-assistant-answer-tokens

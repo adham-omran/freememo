@@ -112,7 +112,8 @@ a tree. It shows the Source Document's own children, the children of every
 topic on the path down to the open topic, and the children of each topic the
 reader expanded. Nothing else in the tree is shown. The page topics of a PDF,
 EPUB or web Source Document never show: their extracts appear directly under
-the Source Document.
+the Source Document. With **Cards in Hierarchy** on, it also lists the cards
+of each shown topic under that topic.
 _Avoid_: Sidebar, outline, tree view, side panel (alone)
 
 **Branch**:
@@ -176,13 +177,14 @@ in a **Subset Review** it also ends the topic and shows the next one, like
 _Avoid_: Complete, finish, auto-advance (for the action)
 
 **Pending Edit**:
-The newest change to a topic's body that no save has written yet. **Next**,
-Postpone and **Done** write it before the session leaves the topic.
+The newest change to a topic's body, or to a field on a **Card Page**, that no
+save has written yet. **Next**, Postpone and **Done** write it before the
+session leaves the topic, and leaving a Card Page writes the card's.
 _Avoid_: Dirty HTML, unsaved changes, draft
 
 **Auto-save**:
-The save that writes each edit to its topic while the reader types, with no
-action from the reader. A save of an older edit never replaces a newer one.
+The save that writes each edit to its topic, or to its card on a **Card
+Page**, while the reader types, with no action from the reader. A save of an older edit never replaces a newer one.
 _Avoid_: Background save, autosync
 
 **Topic View**:
@@ -191,6 +193,26 @@ toolbars, its cards, and the panes around it.
 _Avoid_: Viewer (that is the page outside a Learn Session), reader, topic page
 
 ## Cards
+
+**Card Table**:
+The table under a topic's body that lists the cards of the topic and of every
+topic in its **Branch**.
+_Avoid_: Cards table view, bottom panel, card list
+
+**Cards in Hierarchy**:
+A reader's choice to see each topic's cards as rows under that topic in the
+**Hierarchy Panel**, the way SuperMemo shows items in its knowledge tree. While
+it is on, no **Card Table** shows.
+_Avoid_: SuperMemo mode, SuperMemo view, item view, tree cards
+
+**Card Page**:
+The page that opens one card, or one group of cards made together, with every
+field of the card open for editing. Each edit saves itself. In the **Viewer**,
+a **Learn Session** and a **Subset Review** it takes the place of the topic
+body only: the toolbars, the **Hierarchy Panel** and the panes around the body
+stay as they were, and leaving the card shows the body as the reader left it.
+_Avoid_: Card view, element window, card editor, Edit Card modal, element (for
+a card or a topic)
 
 **Selected Passage**:
 The text a reader has selected when they run a card action such as Add new
@@ -241,6 +263,20 @@ An image that a reader adds to one of their own messages to the Reading
 Assistant. The model sees it together with that message's text. It belongs to
 that one message, so a fork that keeps the message keeps the image.
 _Avoid_: Upload, file, screenshot, attachment (alone)
+
+**Body Image**:
+An image that is part of a topic's body: pasted, dropped or inserted in the
+editor, or brought in by an import. It belongs to the topic, not to a chat. The
+Reading Assistant reads it with the text around it, as it reads the rest of
+the topic.
+_Avoid_: Uploaded image, inline image, figure (alone), Attached Image
+
+**Assistant Context**:
+Everything the model of the Reading Assistant reads for one answer: the open
+topic or the reading window of a PDF or book, the topics the reader
+@-references, the chat's earlier turns or the summary that replaced them, and
+their Attached Images and Body Images.
+_Avoid_: Context (alone), prompt, sources (for the whole)
 
 ## Navigation
 

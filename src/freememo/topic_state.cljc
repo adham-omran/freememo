@@ -620,6 +620,37 @@
        :left-pct left-pct :!left-pct !left-pct :top-split-pct top-split-pct :!top-split-pct !top-split-pct
        :transcript-pct transcript-pct :!transcript-pct !transcript-pct})))
 
+(e/defn CardsInHierarchyState
+  "Cards in Hierarchy, a global Viewer preference loaded and saved like the
+   Card Table setting (plans/supermemo-like-view-of-cards.md D13). Its own
+   provider, because one more Offload in ResolveTopic passes the JVM
+   method-size limit in the prod build. It never writes the Card Table
+   setting, so turning the mode off restores that choice (D2). The toggle returns the new value, so
+   its caller can open the Hierarchy Panel when the mode turns on (D18).
+
+   Pre:  `user-id` is the signed-in reader.
+   Post: returns {:cards-in-hierarchy? :toggle-cards-in-hierarchy!}."
+  [user-id]
+  (e/client
+    (let [initial-on? (e/server (e/Offload #(settings/get-cards-in-hierarchy user-id)))
+          !on? (atom (boolean initial-on?))
+          on? (e/watch !on?)
+          !save (atom nil)
+          save-val (e/watch !save)
+          [t-save _] (e/Token save-val)
+          toggle! (fn []
+                    (let [next-on? (not @!on?)]
+                      (reset! !on? next-on?)
+                      (reset! !save next-on?)
+                      next-on?))]
+      (when t-save
+        (let [r (e/server (e/Offload #(settings/save-cards-in-hierarchy user-id save-val)))]
+          (when (some? r)
+            (if (:success r)
+              (case r (t-save))
+              (t-save (:error r))))))
+      {:cards-in-hierarchy? on? :toggle-cards-in-hierarchy! toggle!})))
+
 (e/defn DocumentViewState
   "Current PDF page, same-doc page-jump, effective content, and biblio toggle —
    the client view-state that cycles through the current page (current-page

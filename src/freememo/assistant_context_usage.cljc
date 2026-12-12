@@ -42,5 +42,7 @@
     " tokens"))
 
 (def usage-tooltip
-  "Why the count moves when the chat does not."
-  "Size of the last request and its answer. Includes the open page's text.")
+  "Why the count moves when the chat does not. The provider's input count
+   includes the page's Body Images
+   (plans/fix-images-uploaded-being-omitted-from-the-context.md D12)."
+  "Size of the last request and its answer. Includes the open page's text and images.")

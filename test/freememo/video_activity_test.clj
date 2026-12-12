@@ -10,6 +10,7 @@
   (:require
    [clojure.test :refer [deftest is testing]]
    [freememo.activity-registry :as registry]
+   [freememo.db :as db]
    [freememo.user-state :as us]
    [freememo.video :as video]))
 
@@ -26,6 +27,7 @@
     (try
       ;; A made-up user: no nudge may reach the real Activity reporter.
       (with-redefs [video/process-video! stub
+                    db/set-video-notice! (constantly nil)
                     us/work-started! (constantly nil)]
         (video/start-processing! user-id topic-id true)
         (deref seen 5000 ::timeout))
