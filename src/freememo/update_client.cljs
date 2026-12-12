@@ -1,6 +1,7 @@
 (ns freememo.update-client
   "Check the active release even when this tab still uses the previous server."
   (:require [clojure.string :as str]
+            [hyperfiddle.electric-client3 :as electric-client]
             [freememo.learn-resume :as resume]
             [freememo.release-order :as order]
             [freememo.update-guard :as guard]))
@@ -22,14 +23,15 @@
         (let [request? (instance? js/Request resource)]
           (if (pinned-api? (if request? (.-url resource) resource))
             (let [headers (js/Headers. (or (some-> options .-headers)
-                                           (when request? (.-headers resource))))]
+                                           (when request? (.-headers resource))
+                                           #js {}))]
               (.set headers "X-FreeMemo-Build" build)
               (.call fetch! js/window resource (js/Object.assign #js {} options #js {:headers headers})))
             (.call fetch! js/window resource options)))))
     (set! (.-open proto)
-      (fn [_method url]
+      (fn [method url async user password]
         (this-as xhr
-          (.apply open! xhr js/arguments)
+          (.call open! xhr method url (if (undefined? async) true async) user password)
           (when (pinned-api? url)
             (.setRequestHeader xhr "X-FreeMemo-Build" build)))))))
 
@@ -69,7 +71,10 @@
     nil))
 
 (defn check! [!state running action]
-  (let [id (random-uuid)]
+  (let [id (random-uuid)
+        failed! (fn []
+                  (when (and (= :reload action) (= id (:request @!state)))
+                    (swap! !state assoc :message "Could not check the update. Try again.")))]
     (swap! !state assoc :request id)
     (-> (js/fetch "/api/release" #js {:cache "no-store"})
         (.then (fn [response] (when (.-ok response) (.json response))))
@@ -79,8 +84,7 @@
                          previous (:available @!state)]
                      (cond
                        (not (order/parse-version v))
-                       (when (= :reload action)
-                         (swap! !state assoc :message "Could not check the update. Try again."))
+                       (failed!)
 
                        (order/newer? v running)
                        (do
@@ -90,9 +94,7 @@
                            (switch! !state action)))
 
                        :else (swap! !state dissoc :available :message))))))
-        (.catch (fn [_]
-                  (when (and (= :reload action) (= id (:request @!state)))
-                    (swap! !state assoc :message "Could not check the update. Try again.")))))))
+        (.catch failed!))))
 
 (defn monitor! [!state running]
   (let [hosted? (some? (order/parse-version running))
@@ -128,3 +130,44 @@
       (.removeEventListener js/document "visibilitychange" visibility!)
       (.removeEventListener js/window "focus" poll!)
       (swap! !state dissoc :request))))
+
+;; Capture drafts before Electric tears down the document after a disconnect.
+;; Keep these in the tab only. The signed-in shell saves topic and card copies.
+(defonce ^:private !interruption (atom nil))
+
+(defn disconnected! []
+  (when (and (not @!released?) (not (.-inert js/document.body))
+             (.querySelector js/document ".app-column"))
+    (let [fields (.querySelectorAll js/document
+                   "[data-active-session] textarea, .assistant-panel textarea, .ql-editor")
+          drafts (keep (fn [node]
+                         (let [s (or (.-value node) (.-innerText node))]
+                           (when-not (str/blank? s) s)))
+                   (array-seq fields))]
+      (reset! !interruption
+        (when (guard/blocker false) (str/join "\n\n" drafts))))))
+
+(defn- recover! [text]
+  (let [panel (.createElement js/document "section")
+        label (.createElement js/document "p")
+        copy (.createElement js/document "textarea")
+        button (.createElement js/document "button")]
+    (set! (.-className panel) "release-recovery")
+    (set! (.-textContent label) "The previous server is unavailable. Copy any unsaved text before you reload.")
+    (set! (.-value copy) text)
+    (set! (.-readOnly copy) true)
+    (.setAttribute copy "aria-label" "Text from the previous session")
+    (set! (.-className button) "btn btn-primary")
+    (set! (.-textContent button) "Reload")
+    (.addEventListener button "click" reload!)
+    (.append panel label copy button)
+    (.appendChild js/document.body panel)
+    (.focus copy)))
+
+(defn reload-when-safe [task]
+  (fn [success failure]
+    (task success
+      (fn [error]
+        (when (= ::electric-client/stale-client (:hyperfiddle.electric/type (ex-data error)))
+          (if-some [text @!interruption] (recover! text) (reload!)))
+        (failure error)))))

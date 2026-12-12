@@ -176,7 +176,7 @@
                   checkpoint (resume/resume! checkpoint navigate!)
                   (and new-user? (not configured?)) (navigate! :settings)
                   new-user? (navigate! :import)
-                  has-due? (navigate! :viewer (nav/nav-learn-session))
+                  has-due? (resume/start! navigate!)
                   :else (navigate! :library)))
               nil)))
 

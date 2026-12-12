@@ -41,6 +41,7 @@
             [freememo.commands :as commands]
             [freememo.interaction-trail :as trail]
             [freememo.navigation :as nav]
+            [freememo.learn-resume :as resume]
             [freememo.optimistic :as opt]
             [freememo.undo-scope :as undo-scope]))
 
@@ -266,7 +267,7 @@
       ;; A topic target: the first subject, from the surface it was opened on.
       :open-topic          (navigate! nav-tab (nav/nav-topic (-> payload :subjects first :topic-id)
                                                 (-> payload :surface :origin)))
-      :start-learn-session (navigate! nav-tab (nav/nav-learn-session))
+      :start-learn-session (resume/start! navigate!)
       :open-subset-review  (navigate! nav-tab (nav/nav-subset-review (:root-id payload) (:root-name payload)))
       :go-known-ideas      (navigate! nav-tab {:type :knowledge-known})
       (navigate! nav-tab))))

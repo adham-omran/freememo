@@ -300,9 +300,10 @@
      ;; `boot!` supplies both continuations. Calling the wrapped task with no
      ;; arguments instead leaves them undefined, which discards every client
      ;; failure — see `freememo.client-boot`.
+     (reset! client-boot/!before-disconnect update-client/disconnected!)
      (update-client/pin-api! electric-client/ELECTRIC_USER_VERSION)
      (client-boot/boot!
-       (electric-client/reload-when-stale ; hard-reload the page to fetch new assets when a new server version is deployed
+       (update-client/reload-when-safe
          (freememo.main/electric-boot nil)))))  ; boot client-side Electric process
 
 

@@ -539,7 +539,7 @@
                   (fn [_]
                     (if session-active?
                       (navigate! :viewer)
-                      (navigate! :viewer (nav/nav-learn-session))))
+                      (resume/start! navigate!)))
                   nil)))
             (loading/RegionNotice phase error)))
         (e/fn [_phase] (loading/SkeletonBlock "44px"))

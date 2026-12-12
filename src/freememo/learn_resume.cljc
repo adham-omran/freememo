@@ -17,11 +17,11 @@
   #?(:cljs
      (try
        (when-let [s (.getItem js/localStorage (session-key user-id session-id))]
-         (let [cp (reader/read-string s)]
-           (when (and (= user-id (:user-id cp)) (= session-id (:session-id cp))
-                      (nat-int? (:index cp)) (pos-int? (:total cp))
-                      (< (:index cp) (:total cp)) (pos-int? (:topic-id cp)))
-             cp)))
+         (let [checkpoint (reader/read-string s)]
+           (when (and (= user-id (:user-id checkpoint)) (= session-id (:session-id checkpoint))
+                      (nat-int? (:index checkpoint)) (pos-int? (:total checkpoint))
+                      (< (:index checkpoint) (:total checkpoint)) (pos-int? (:topic-id checkpoint)))
+             checkpoint)))
        (catch :default _ nil))))
 
 (defn offer [user-id _revision]
@@ -32,23 +32,28 @@
        (catch :default _ nil))))
 
 (defn label [{:keys [index total]}]
-  (str "Resume session · " (inc index) "/" total))
+  (str "Resume session (" (inc index) "/" total ")"))
 
 (defn resume! [checkpoint navigate!]
   (reset! !requested checkpoint)
   (navigate! :viewer (nav/nav-learn-session)))
 
-(defn- persist! [{:keys [user-id session-id] :as cp}]
-  (reset! !active cp)
+(defn start! [navigate!]
+  (reset! !requested :start)
+  (navigate! :viewer (nav/nav-learn-session)))
+
+(defn- persist! [{:keys [user-id session-id] :as checkpoint}]
+  (reset! !active checkpoint)
   #?(:cljs
      (try
-       (.setItem js/localStorage (session-key user-id session-id) (pr-str cp))
+       (.setItem js/localStorage (session-key user-id session-id) (pr-str checkpoint))
        (.setItem js/localStorage (recent-key user-id) session-id)
+       (.setItem js/sessionStorage (recent-key user-id) session-id)
        (catch :default _ nil))))
 
 (defn releasable? []
-  (if-let [{:keys [user-id session-id] :as cp} @!active]
-    (and (some? session-id) (= cp (saved user-id session-id)))
+  (if-let [{:keys [user-id session-id] :as checkpoint} @!active]
+    (and (some? session-id) (= checkpoint (saved user-id session-id)))
     true))
 
 (defn prepare-reload! []
@@ -70,21 +75,23 @@
        (catch :default _ nil))))
 
 (defn request! [user-id]
-  (let [from-update (handoff user-id)
-        cp (or @!requested from-update)]
+  ;; A restored URL can arrive without a tab key. Only an explicit Start
+  ;; should replace the most recent unfinished session on this browser.
+  (let [from-tab (handoff user-id)
+        checkpoint (or @!requested from-tab (offer user-id nil))]
     (reset! !requested nil)
     (reset! !active {:user-id user-id})
-    (when (= user-id (:user-id cp)) cp)))
+    (when (= user-id (:user-id checkpoint)) checkpoint)))
 
 (defn unmount! []
   (reset! !active nil))
 
 (defn checkpoint! [user-id request session-id index total topic-id]
-  (let [cp {:user-id user-id :session-id session-id
+  (let [checkpoint {:user-id user-id :session-id session-id
             :index index :total total :topic-id topic-id}]
     (persist! (if (= topic-id (:topic-id request))
-                (merge cp (select-keys request [:positions :page]))
-                cp))
+                (merge checkpoint (select-keys request [:positions :page]))
+                checkpoint))
     (swap! !revision inc))
   nil)
 
@@ -110,6 +117,7 @@
   (unmount!)
   #?(:cljs
      (try
+       (.removeItem js/sessionStorage (recent-key user-id))
        (.removeItem js/localStorage (session-key user-id session-id))
        (when (= session-id (.getItem js/localStorage (recent-key user-id)))
          (.removeItem js/localStorage (recent-key user-id)))
