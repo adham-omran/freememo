@@ -69,7 +69,8 @@ Before finishing a change:
    evidence or blocked checks explicitly; do not downgrade a change to bypass
    a requirement.
 
-Keep generated assets and drafts local until human review. **Never publish
+Review before merging: the release workflow posts feature campaigns to Discord
+automatically. Keep generation separate from delivery. As an agent, **Never publish
 assets, post to Discord or send subscriber email without explicit human
 authorization for that action.** Generating or verifying a campaign is not
 authorization to distribute it.
