@@ -1,5 +1,6 @@
 (ns build
   (:require [clojure.java.io :as io]
+            [freememo.release-notes :as notes]
             [freememo.release-version :as release-version]
             [clojure.java.shell :as shell]
             [clojure.tools.build.api :as b]
@@ -124,6 +125,8 @@ application classpath to be available"
             ":build/class-dir" (pr-str (str mount "/classes")) ":version" (pr-str version))))
       (let [basis (b/create-basis {:project "deps.edn" :aliases aliases})]
         (b/copy-dir {:target-dir class-dir :src-dirs ["src" "src-prod" "resources"]})
+        (b/write-file {:path (str class-dir "/" notes/resource-name)
+                       :content (notes/public-entries (slurp "CHANGELOG.md" :encoding "UTF-8"))})
         ;; The desktop jar starts on the user's computer at every launch, so it
         ;; is AOT compiled: from source, `prod` and its dependencies compile for
         ;; about 70 s before the port opens. The server deploy keeps source

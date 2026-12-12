@@ -56,6 +56,7 @@ COPY shadow-cljs.edn shadow-cljs.edn
 COPY src src
 COPY src-prod src-prod
 COPY resources resources
+COPY CHANGELOG.md CHANGELOG.md
 
 # `COPY resources` above merges into the directory the fetch already populated.
 # If that assumption ever breaks, the vendor tree would vanish and we would ship

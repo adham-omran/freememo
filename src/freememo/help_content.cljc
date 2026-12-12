@@ -780,6 +780,9 @@
             {:label "Use the command palette ({toggle-palette})"
              :detail "Type to filter actions. Use ↑ and ↓ or Ctrl+n and Ctrl+p. Press Enter to run an action. Press Escape to close."
              :commands #{:toggle-palette}}
+            {:label "Read release notes"
+             :detail "Open What’s new beside Help. Later keeps the New badge. Got it clears the badge for the notes you read."
+             :commands #{:open-whats-new}}
             {:label "Read documents"
              :detail "{prev-page} and {next-page} change pages. {scan} scans a page. {done} marks it done."
              :commands #{}}

@@ -116,6 +116,7 @@
    peer-local row, so the receiver keeps its own value (2.4.3)."
   {:topics ["staged_delete_id"]
    :curricula ["staged_delete_id"]
+   :assistant_runs ["owner_slot"]
    :assistant_chats ["staged_delete_id"]})
 
 (def derived-columns

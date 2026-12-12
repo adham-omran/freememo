@@ -24,6 +24,7 @@
             [clojure.string :as str]
             [freememo.desktop-version :as dv]
             [freememo.update-feed :as feed]
+            [freememo.release-sessions :as releases]
             [taoensso.telemere :as tel])
   (:import [java.io File InputStream]
            [java.nio.charset StandardCharsets]
@@ -248,16 +249,14 @@
   (reset! !dismissed version))
 
 (defn restart!
-  "Exit with `restart-code`, so the bootstrap starts the newest verified jar.
-   The tray item does the same. The exit runs on another thread after a short
-   delay, so the caller's response can leave first.
-   Post: true when the restart is under way; false, and nothing happens, when no
-         update waits or no bootstrap runs this JVM."
+  "Ask every tab to pause. The bootstrap starts the verified jar once
+   all tabs confirm and the server finishes its work."
   []
   (if (and (ready-version) (restart-available?))
-    (do (log "restarting into App Update " (ready-version))
-        (future (Thread/sleep 300) (System/exit (int restart-code)))
-        true)
+    (boolean
+      (releases/request-restart!
+        #(do (log "restarting into App Update " (ready-version))
+             (System/exit (int restart-code)))))
     false))
 
 (defn check!

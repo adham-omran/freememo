@@ -10,6 +10,7 @@
    [hyperfiddle.electric-scroll0 :refer [Tape]]
    [contrib.data :refer [clamp-left]]
    [freememo.a11y :as a11y]
+   [freememo.learn-resume :as resume]
    [freememo.navigation :as nav]
    [freememo.bibliography-form :as bibform]
    [freememo.loading :as loading]
@@ -515,6 +516,12 @@
 (e/defn StartLearningRegion [revision refresh user-id navigate! viewer-nav]
   (e/client
     (dom/div (dom/props {:class "learn-start-region"})
+      (when-let [checkpoint (resume/offer user-id (e/watch resume/!revision))]
+        (dom/button
+          (dom/props {:class "btn btn-primary learn-start-button"
+                      :style {:margin-bottom "var(--sp-2)"}})
+          (dom/text (resume/label checkpoint))
+          (dom/On "click" (fn [_] (resume/resume! checkpoint navigate!)) nil)))
       (loading/WithLatestRegion [revision user-id :queue-summary]
         (e/fn []
           (e/server

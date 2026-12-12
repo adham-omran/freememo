@@ -555,7 +555,21 @@
         (fn [_] (open-page-help! navigate! (page-help-slug route @bus/!ctx) !page-help-slug))
         nil))))
 
-(e/defn RailFoot [user-id active route navigate! !undo-modal-open? !activity-open? !page-help-slug]
+(e/defn WhatsNewButton [!notes]
+  (e/client
+    (let [unread? (seq (:unread (e/watch !notes)))]
+      (dom/button
+        (dom/props {:class "nav-rail__item" :type "button"
+                    :aria-label (if unread? "What’s new, unread release notes" "What’s new")})
+        (dom/span
+          (case (item-dom/icon! dom/node :sparkles 18) nil)
+          (when unread? (dom/span (dom/props {:class "nav-rail__dot whats-new-dot"}))))
+        (RailLabel "What’s new")
+        (when unread?
+          (dom/span (dom/props {:class "nav-rail__count"}) (dom/text "New")))
+        (dom/On "click" (fn [_] (bus/dispatch! :open-whats-new nil :button)) nil)))))
+
+(e/defn RailFoot [user-id active route navigate! !undo-modal-open? !activity-open? !page-help-slug !notes]
   (e/client
     (dom/div
       (dom/props {:class "nav-rail__foot"})
@@ -563,6 +577,7 @@
         (let [tab (:tab item)]
           (RailItem item (= tab active) nil (fn [] (navigate! tab)))
           (when (= tab :help) (PageHelpButton route navigate! !page-help-slug))))
+      (WhatsNewButton !notes)
       (ActionsNavButton !undo-modal-open?)
       (ActivityNavButton user-id !activity-open?))))
 
@@ -573,7 +588,7 @@
    `route` is router5's full route. `!undo-modal-open?` and `!activity-open?`
    are the shell atoms Actions and Activity toggle. `!page-help-slug` holds
    the section Help for this page shows, or nil."
-  [user-id route navigate! !undo-modal-open? !activity-open? !page-help-slug]
+  [user-id route navigate! !undo-modal-open? !activity-open? !page-help-slug !notes]
   (e/client
     (let [;; Synchronous, like Main's theme read, so the value is most likely
           ;; in the same frame as the shell and a kept rail does not shift
@@ -648,5 +663,5 @@
 
             (RailDestinations active continue-target due waiting navigate!)
             (RailFoot user-id active route
-              navigate! !undo-modal-open? !activity-open? !page-help-slug)
+              navigate! !undo-modal-open? !activity-open? !page-help-slug !notes)
             (KeepOpenButton kept? toggle-kept)))))))

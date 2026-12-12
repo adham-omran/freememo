@@ -440,6 +440,10 @@
   (fn [ctx _payload]
     (some-> (:activity-open-atom ctx) (reset! true))))
 
+(register-handler! :open-whats-new
+  (fn [ctx _payload]
+    (when-let [open! (:open-whats-new! ctx)] (open!))))
+
 (register-handler! :toggle-assistant-pane
   (fn [ctx _payload]
     (when-let [toggle! (:toggle-assistant-pane! ctx)]
