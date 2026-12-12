@@ -35,6 +35,10 @@ also for a new feature's marketing obligation. Honor narrower requests above.
    assert readiness, perform the action, and assert its visible consequence.
    Use `await pause()` for viewing time around meaningful transitions only.
    Return the visible Playwright locator framing the result for the screenshot.
+   For a dialog, target the panel inside the backdrop. If the best still is a
+   preview, return `{ component: panel, async finish() { … } }` instead. The runner
+   takes the still, then records `finish()` performing and verifying the final
+   action. See `playwright/marketing/split-article.mjs`.
    Don't fake a result, edit the DOM, or substitute a settings tour for an action.
    If blocked by missing data, add a synthetic fixture where feasible or report
    the precise blocker. Never call a paid service to complete a demo.
