@@ -11,6 +11,31 @@ Preserve the user's supplied copy and format requirements.
 For copy alone, write the announcement without starting the app or rendering an image.
 For a raw screenshot, use the capture guidance without promotional framing.
 
+## Mandatory marketing definition of done
+
+[MARKETING.md](../../MARKETING.md) is the canonical marketing definition of done
+for every change, regardless of which agent implements it. This skill governs
+presentation and capture; it does not replace that workflow.
+
+Before finishing a change:
+
+1. Run `node playwright/marketing/plan.mjs --worktree BASE` from the repository
+   root, replacing `BASE` with the private comparison ref.
+2. Classify the change as `feature`, `minor`, `fix` or `internal` using
+   MARKETING.md. For product changes, record the decision in `playwright/marketing/changes/<id>.json`.
+3. Complete the obligations for that classification. Every `feature` requires
+   real product screenshots, an announcement image, a workflow video, Discord
+   copy and subscriber copy. Follow MARKETING.md for campaign files, capture,
+   changelog integration and verification.
+4. Rerun the planner and resolve outstanding obligations. Report missing
+   evidence or blocked checks explicitly; do not downgrade a change to bypass
+   a requirement.
+
+Keep generated assets and drafts local until human review. **Never publish
+assets, post to Discord or send subscriber email without explicit human
+authorization for that action.** Generating or verifying a campaign is not
+authorization to distribute it.
+
 ## Start with the approved reference
 
 Inspect [the approved announcement](references/style-reference.png) before designing.
