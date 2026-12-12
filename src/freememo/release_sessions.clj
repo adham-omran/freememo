@@ -10,6 +10,7 @@
 
 (defonce ^:private !tabs (atom {}))
 (defonce !restart (atom nil))
+(defonce ^:private !interrupted (atom nil))
 (defonce !notice (atom nil))
 (defonce ^:private !worker-busy? (atom (constantly false)))
 
@@ -38,6 +39,12 @@
 (defn drain-handler [_]
   (response {:ready (and (empty? @!tabs) (not (jobs?)))}))
 
+(defn- disconnected! [id]
+  (locking !tabs
+    (when (and (string? @!restart) (contains? @!tabs id))
+      (reset! !interrupted @!restart))
+    (swap! !tabs dissoc id)))
+
 (defn wrap-tabs [handler]
   (fn [req]
     (if-not (and (ws/upgrade-request? req) (get-in req [:session :user-id]))
@@ -63,7 +70,7 @@
               (fn [close]
                 (fn [& args]
                   (try (apply close args)
-                    (finally (swap! !tabs dissoc id))))))))))))
+                    (finally (disconnected! id))))))))))))
 
 (defn handoff! [id]
   (swap! !tabs dissoc id)
@@ -78,6 +85,7 @@
   (locking !tabs
     (let [answers (vals @!tabs)]
       (cond
+        (= request @!interrupted) :busy
         (some #{[request false]} answers) :busy
         (every? #{[request true]} answers)
         (if (jobs?) :busy (do (reset! !restart :exiting) :ready))

@@ -3,6 +3,7 @@
   (:require [hyperfiddle.electric3 :as e]
             [hyperfiddle.electric-dom3 :as dom]
             [freememo.icons :as icons]
+            [freememo.inline-error :refer [InlineError]]
             [freememo.modal-shell :as modal]
             [freememo.update-guard :as guard]
             #?(:clj [freememo.announcements :as notes])))
@@ -69,23 +70,47 @@
         (let [result (e/server (e/Offload #(perform* :claim user-id (:ids request))))]
           (case (show-claim! !state request result) (t)))))))
 
-(defn- record-render! [!state snapshot node]
+(defn- receipt-key [user-id] (str "freememo.shown." user-id))
+
+(defn- pending-receipt [user-id]
+  #?(:cljs
+     (try
+       (when-let [data (.getItem js/localStorage (receipt-key user-id))]
+         (js->clj (js/JSON.parse data) :keywordize-keys true))
+       (catch :default _ nil))))
+
+(defn- remember! [user-id !state receipt]
+  (swap! !state assoc :receipt receipt)
+  #?(:cljs
+     (try
+       (.setItem js/localStorage (receipt-key user-id) (js/JSON.stringify (clj->js receipt)))
+       (catch :default _ nil))))
+
+(defn- record-render! [user-id !state snapshot node]
   #?(:cljs
      (js/requestAnimationFrame
        (fn []
          (when (and (.-isConnected node) (= snapshot (:dialog @!state)))
-           (swap! !state assoc :receipt (select-keys snapshot [:ids :ticket]))))))
+           (remember! user-id !state (select-keys snapshot [:ids :ticket]))))))
   nil)
 
+(defn- delivered! [user-id !state receipt]
+  #?(:cljs
+     (when (= receipt (pending-receipt user-id))
+       (try (.removeItem js/localStorage (receipt-key user-id))
+            (catch :default _ nil))))
+  (swap! !state #(if (= receipt (:receipt %)) (dissoc % :receipt) %)))
+
 (e/defn DisplayReceipt
-  "Keep the write mounted when the user presses Escape."
-  [user-id !state]
+  "Retry on refresh until the account records the display, even after Escape."
+  [user-id !state tick]
   (e/client
     (let [receipt (:receipt (e/watch !state))
-          [t ?error] (e/Token receipt)]
+          [t ?error] (e/Token (when receipt [receipt tick]))]
       (when t
-        (e/on-unmount #(swap! !state dissoc :receipt))
-        (case (e/server (e/Offload #(perform* :display user-id receipt))) (t))))))
+        (if (e/server (e/Offload #(perform* :display user-id receipt)))
+          (do (e/on-unmount #(delivered! user-id !state receipt)) (t))
+          (t "Could not record the display."))))))
 
 (defn- install-html! [node html]
   #?(:cljs (set! (.-innerHTML node) html))
@@ -105,15 +130,13 @@
   (e/client
     (let [ids (:ids snapshot)
           entries (or (:content snapshot) (e/server (e/Offload #(perform* :content user-id ids))))
-          !error? (atom false)]
+          !click (atom nil)
+          [t ?error] (e/Token (e/watch !click))]
       (dom/div
         (dom/props {:class "whats-new__body" :tabindex "0"})
         (Entries entries)
         (when (seq entries)
-          (case (record-render! !state snapshot dom/node) nil)))
-      (when (e/watch !error?)
-        (dom/p (dom/props {:role "alert" :class "whats-new__error"})
-          (dom/text "Could not save your choice. Try again.")))
+          (case (record-render! user-id !state snapshot dom/node) nil)))
       (dom/div
         (dom/props {:class "whats-new__actions"})
         (dom/button
@@ -124,12 +147,13 @@
           (dom/button
             (dom/props {:class "btn btn-primary" :type "button"})
             (dom/text "Got it")
-            (let [[t ?error] (e/Token (dom/On "click" identity nil))]
-              (dom/props {:disabled (boolean t)})
-              (when t
-                (if (e/server (e/Offload #(perform* :acknowledge user-id ids)))
-                  (do (e/on-unmount close!) (t))
-                  (case (reset! !error? true) (t)))))))))))
+            (dom/props {:disabled (boolean t)})
+            (dom/On "click" (fn [_] (reset! !click (random-uuid)) nil) nil))
+          (InlineError ?error)
+          (when t
+            (if (e/server (e/Offload #(perform* :acknowledge user-id ids)))
+              (do (e/on-unmount close!) (t))
+              (t "Could not save your choice. Try again."))))))))
 
 (e/defn History [user-id ids]
   (e/client
@@ -190,6 +214,8 @@
           status (e/server (e/Offload #(perform* :status user-id [tick settings-refresh])))]
       (case (install-status! !state status) nil)
       (Automatic user-id !state !refresh)
-      (DisplayReceipt user-id !state)
+      (when-let [previous (e/snapshot (pending-receipt user-id))]
+        (swap! !state assoc :receipt previous))
+      (DisplayReceipt user-id !state tick)
       (when-let [snapshot (:dialog (e/watch !state))]
         (Dialog user-id !state snapshot)))))

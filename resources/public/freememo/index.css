@@ -6778,6 +6778,16 @@ form[aria-busy="true"] {
     font-size: 13px;
     color: var(--color-text-primary);
 }
+.release-recovery {
+    margin: 10vh auto;
+    padding: var(--sp-4);
+    max-width: 42rem;
+}
+.release-recovery textarea {
+    width: 100%;
+    min-height: 40vh;
+    margin-block: var(--sp-3);
+}
 .banner--update {
     background: var(--color-info-bg);
     border-left-color: var(--color-primary);
@@ -10882,4 +10892,3 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
     border-top: 1px solid var(--color-border-light);
     font-size: 13px;
 }
-.whats-new__error { color: var(--color-danger-text); padding-inline: 20px; }

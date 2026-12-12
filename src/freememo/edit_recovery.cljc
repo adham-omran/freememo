@@ -6,6 +6,7 @@
             [hyperfiddle.electric3 :as e]
             [hyperfiddle.electric-dom3 :as dom]
             [freememo.card-page-save :as cards]
+            [freememo.inline-error :as inline-error]
             [freememo.navigation :as nav]
             [freememo.rich-text-editor :as editor]))
 
@@ -68,11 +69,9 @@
 
 (defn- read-copy [k]
   #?(:cljs
-     (try
-       (let [copy (js->clj (js/JSON.parse (.getItem js/localStorage k)) :keywordize-keys true)]
-         (when (and (pos-int? (:id copy)) (map? (:fields copy)))
-           (assoc copy :key k)))
-       (catch :default _ nil))))
+     (let [copy (js->clj (js/JSON.parse (.getItem js/localStorage k)) :keywordize-keys true)]
+       (when (and (pos-int? (:id copy)) (map? (:fields copy)))
+         (assoc copy :key k)))))
 
 (defn- previous-copies [user-id]
   #?(:cljs
@@ -81,18 +80,22 @@
                         (let [k (.key js/localStorage i)]
                           (when (and (str/starts-with? k (prefix user-id))
                                      (not (contains? @!writes k)))
-                            (read-copy k)))))
+                            (try (read-copy k) (catch :default _ nil))))))
          (range (.-length js/localStorage)))
        (catch :default _ []))))
 
-(defn- discard! [!copies {:keys [key] :as copy}]
+(defn- discard! [!copies !error {:keys [key] :as copy}]
   #?(:cljs
      (when (js/confirm "Delete this local copy? The saved version will not change.")
        (try
-         (when (= copy (read-copy key))
-           (.removeItem js/localStorage key))
-         (swap! !copies #(filterv (fn [c] (not= key (:key c))) %))
-         (catch :default _ nil)))))
+         (let [current (read-copy key)]
+           (if (and current (not= copy current))
+             (reset! !error "This copy changed in another tab. Reopen FreeMemo to review it.")
+             (do
+               (.removeItem js/localStorage key)
+               (swap! !copies #(filterv (fn [c] (not= key (:key c))) %)))))
+         (catch :default _
+           (reset! !error "FreeMemo could not delete the local copy. Try again."))))))
 
 (defn- display-text [value source?]
   #?(:cljs
@@ -112,6 +115,7 @@
     (let [!copies (atom (e/snapshot (previous-copies user-id)))]
       (e/for [copy (e/diff-by :key (e/watch !copies))]
         (let [{:keys [kind id root page fields]} copy
+              !error (atom nil)
               !source? (atom false)
               source? (e/watch !source?)]
           (dom/details
@@ -141,4 +145,5 @@
             (dom/button
               (dom/props {:class "btn btn-secondary"})
               (dom/text "Delete local copy")
-              (dom/On "click" (fn [_] (discard! !copies copy)) nil))))))))
+              (dom/On "click" (fn [_] (discard! !copies !error copy)) nil))
+            (inline-error/InlineError (e/watch !error))))))))

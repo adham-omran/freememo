@@ -202,6 +202,7 @@
         (cond
           error
           (dom/div
+            (PageTitle user-id [:label :learn])
             (if (e/server (:missing? session))
               (resume/finished! user-id (:session-id request))
               (resume/unmount!))

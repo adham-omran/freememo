@@ -133,8 +133,8 @@
 
 (defn record-display! [user-id {:keys [ids ticket]}]
   (if (peer/desktop?)
-    (when (and (mark! user-id ids shown) ticket)
-      (remote! user-id "shown" ids ticket))
+    (when (mark! user-id ids shown)
+      (if ticket (remote! user-id "shown" ids ticket) true))
     (confirm! user-id ids ticket)))
 
 (defn acknowledge! [user-id ids]

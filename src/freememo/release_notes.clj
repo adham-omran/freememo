@@ -11,7 +11,7 @@
 
 (defn parse-releases
   "Parse changelog markdown into release maps, newest-first.
-   Post: vector of {:version <str> :body <str>}; `body` is the markdown
+   Post: vector of {:version <str> :body <str>}. `body` is the markdown
    between this `## ` heading and the next. Empty vector for nil/blank input."
   [changelog-md]
   (if (str/blank? changelog-md)
@@ -40,7 +40,7 @@
 
 (defn release-broadcast-markdown
   "Subscriber-facing markdown for a release: `For users` + `Known issues`
-   each under its own H3, concatenated; `Technical` excluded.
+   each under its own H3, concatenated. Exclude `Technical`.
    Post: markdown string, or nil when neither subsection has content."
   [release]
   (let [parts (for [h broadcast-headings

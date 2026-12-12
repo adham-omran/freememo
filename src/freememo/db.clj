@@ -9860,39 +9860,43 @@
       (tel/error! {:id ::get-learning-queue-ids} e)
       {:rows [] :error (ex-message e)})))
 
+(defn- resume-learn-session [user-id session-id index]
+  ;; A changed priority, due date or status must not change a frozen queue.
+  ;; Read only topics this account still owns that have not been deleted.
+  (if-let [saved (when (and (string? session-id) (nat-int? index))
+                   (jdbc/execute-one! ds
+                     ["SELECT topic_ids FROM learn_session_queues
+                       WHERE user_id = ? AND session_id = ?"
+                      user-id (parse-uuid session-id)]))]
+    (let [ids (vec (.getArray ^java.sql.Array (:learn_session_queues/topic_ids saved)))
+          rows (jdbc/execute! ds
+                 ["SELECT id, kind FROM topics
+                   WHERE user_id = ? AND staged_delete_id IS NULL AND id = ANY(?::bigint[])"
+                  user-id (long-array (drop index ids))])
+          by-id (into {} (map (juxt :topics/id identity)) rows)]
+      {:session-id session-id :total (count ids)
+       :rows (into [] (keep (fn [i]
+                              (when-let [row (by-id (ids i))]
+                                (assoc row :index i))))
+               (range index (count ids)))})
+    {:error "This Learn Session is no longer available." :missing? true}))
+
 (defn open-learn-session!
-  "Freeze the queue on Start. On Resume, keep the original order and skip
-   topics that have left the queue. Only Next, Postpone or Done can change
-   the review schedule."
+  "Freeze the queue on Start or load it on Resume. Never write a schedule."
   [user-id {:keys [session-id index]}]
   (try
-    (let [{:keys [rows error]} (get-learning-queue-ids user-id)]
-      (cond
-        error {:error "Could not load the Learn queue."}
-
-        session-id
-        (if-let [saved (when (and (string? session-id) (nat-int? index))
-                         (jdbc/execute-one! ds
-                           ["SELECT topic_ids FROM learn_session_queues
-                             WHERE user_id = ? AND session_id = ?"
-                            user-id (parse-uuid session-id)]))]
-          (let [ids (vec (.getArray ^java.sql.Array (:learn_session_queues/topic_ids saved)))
-                due (into {} (map (juxt :topics/id identity)) rows)]
-            {:session-id session-id :total (count ids)
-             :rows (into [] (keep (fn [i]
-                                    (when-let [row (due (ids i))]
-                                      (assoc row :index i))))
-                     (range index (count ids)))})
-          {:error "This Learn Session is no longer available." :missing? true})
-
-        (seq rows)
-        (let [id (random-uuid)]
-          (jdbc/execute-one! ds
-            ["INSERT INTO learn_session_queues (user_id, session_id, topic_ids)
-              VALUES (?, ?, ?)" user-id id (long-array (map :topics/id rows))])
-          {:session-id (str id) :total (count rows) :rows rows})
-
-        :else {:rows [] :total 0}))
+    (if session-id
+      (resume-learn-session user-id session-id index)
+      (let [{:keys [rows error]} (get-learning-queue-ids user-id)]
+        (cond
+          error {:error "Could not load the Learn queue."}
+          (empty? rows) {:rows [] :total 0}
+          :else
+          (let [id (random-uuid)]
+            (jdbc/execute-one! ds
+              ["INSERT INTO learn_session_queues (user_id, session_id, topic_ids)
+                VALUES (?, ?, ?)" user-id id (long-array (map :topics/id rows))])
+            {:session-id (str id) :total (count rows) :rows rows}))))
     (catch Exception e
       (tel/error! {:id ::open-learn-session} e)
       {:error "Could not open the Learn Session. Try again."})))
