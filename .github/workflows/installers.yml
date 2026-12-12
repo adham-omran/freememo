@@ -269,6 +269,15 @@ jobs:
             if [ -s "assets/$name" ]; then echo "found $name"; echo "$name" >> attach.txt; fi
           done
           [ "$missing" = 0 ]
+      # Unlike the desktop update feed, the extension has its own version.
+      # Give it a stable /releases/latest/download/ URL across mirror rewrites.
+      - name: Package FreeMemo Web Capture
+        run: |
+          bash extensions/chrome/build.sh
+          version=$(jq -er .version extensions/chrome/manifest.json)
+          cp "extensions/chrome/dist/freememo-web-capture-$version.zip" assets/freememo-web-capture.zip
+          unzip -t assets/freememo-web-capture.zip
+          echo freememo-web-capture.zip >> attach.txt
       - name: Attach the assets to the draft
         run: |
           gh release view "v$VERSION" --json isDraft --jq .isDraft
