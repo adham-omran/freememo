@@ -33,9 +33,8 @@
    whisper-1 here on 2026-12-02. That day a live 7 s English clip, with and
    without `language`, returned the correct text from both, at $0.000525
    against $0.0007: OpenRouter bills $0.000075 a second against $0.0001.
-   This lane reads only `text`, so gpt-transcribe's json-only reply fits. The
-   video lane needs `verbose_json` segments and still uses whisper-1
-   (`freememo.video/model`). Arabic accuracy is not measured."
+   Audio topics need only `text`. Video transcription uses Whisper Large V3
+   for segment timestamps (`freememo.video/model`). Arabic accuracy is not measured."
   "openai/gpt-transcribe")
 
 (def ^:private timeout-ms 120000)
