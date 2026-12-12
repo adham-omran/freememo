@@ -999,6 +999,7 @@
      ;; than routing. Globally available: work runs on every tab, so a :when
      ;; would hide the command exactly where a user went looking for it.
      :open-activity     {:label "Activity"        :class :nav}
+     :open-whats-new    {:label "What's new"      :class :nav}
 
      ;; — Queries —
      :search {:label "Search" :class :query :data {:text :palette-input}}}

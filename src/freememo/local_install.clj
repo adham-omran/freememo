@@ -179,7 +179,7 @@
                   {:data-dir data-dir :installed installed :feed feed
                    :on-ready (fn [_version]
                                (when (and menu ((au-fn 'restart-available?)))
-                                 (tray/show-restart! menu #(System/exit (int @(au-fn 'restart-code)))))
+                                 (tray/show-restart! menu #((au-fn 'restart!))))
                                ;; The banner strip reads `app-update/banner-state`.
                                ((resolve-fn 'bump-banners!) user-id))}))
       :on-change (fn [_available] ((resolve-fn 'bump-banners!) user-id))})))

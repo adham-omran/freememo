@@ -17,6 +17,7 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [freememo.config :as config]
+   [freememo.release-notes :as notes]
    [freememo.db :as db]
    [freememo.markdown :as md]
    [freememo.settings :as settings]
@@ -28,57 +29,14 @@
 ;; resources), so io/resource can't find it; read the file directly.
 (def changelog-path "CHANGELOG.md")
 
-(def ^:private broadcast-headings
-  "Subsections that reach subscribers, in order. `Technical` is excluded by
-   omission — this vector is the single enforcement point for that contract."
-  ["For users" "Known issues"])
-
 (defn- read-changelog
   "The changelog markdown string, or nil when the file is absent."
   []
   (let [f (io/file changelog-path)]
     (when (.exists f) (slurp f))))
 
-(defn parse-releases
-  "Parse changelog markdown into release maps, newest-first.
-   Post: vector of {:version <str> :body <str>}; `body` is the markdown
-   between this `## ` heading and the next. Empty vector for nil/blank input."
-  [changelog-md]
-  (if (str/blank? changelog-md)
-    []
-    (->> (str/split changelog-md #"(?m)^## +")
-      (drop 1) ; discard any preamble before the first `## ` heading
-      (mapv (fn [chunk]
-              (let [nl (str/index-of chunk "\n")
-                    version (str/trim (if nl (subs chunk 0 nl) chunk))
-                    body (if nl (subs chunk (inc nl)) "")]
-                {:version version :body body}))))))
-
-(defn- subsection
-  "Markdown body under a `### <heading>` within a release body, trimmed, or
-   nil when the heading is absent. Body runs to the next `### ` or end."
-  [release-body heading]
-  (let [pat (re-pattern (str "(?m)^### +"
-                          (java.util.regex.Pattern/quote heading) "\\s*$"))]
-    (when-let [m (re-find pat release-body)]
-      (let [after (subs release-body (+ (str/index-of release-body m) (count m)))
-            next-heading (re-find #"(?m)^### +" after)
-            block (if next-heading
-                    (subs after 0 (str/index-of after next-heading))
-                    after)]
-        (str/trim block)))))
-
-(defn release-broadcast-markdown
-  "Subscriber-facing markdown for a release: `For users` + `Known issues`
-   each under its own H3, concatenated; `Technical` excluded.
-   Post: markdown string, or nil when neither subsection has content."
-  [release]
-  (let [parts (for [h broadcast-headings
-                    :let [body (subsection (:body release) h)]
-                    :when (seq body)]
-                (str "### " h "\n\n" body))]
-    (when (seq parts)
-      (str/join "\n\n" parts))))
+(def parse-releases notes/parse-releases)
+(def release-broadcast-markdown notes/release-broadcast-markdown)
 
 (defn latest-release
   "The newest release map from CHANGELOG.md, or nil."

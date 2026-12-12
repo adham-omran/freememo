@@ -154,8 +154,8 @@ _Avoid_: Staged upload (outside code), pending import, draft import
 ## Learn
 
 **Learn Session**:
-The run of due topics that a user reads one after the other, started from the
-Learn page. The queue is fixed when the session starts.
+A run of due topics that a user starts from the Learn page.
+The queue stays fixed from the start, even when the user resumes after an update.
 _Avoid_: Review session, study session, Learn page
 
 **Subset Review**:
@@ -331,8 +331,8 @@ account. FreeMemo gives it no support.
 _Avoid_: Self-host (alone), official self-host
 
 **Release**:
-One publication of FreeMemo, made by each push of `unstable`: freememo.net
-runs it, and the public GitHub repository offers it as its latest release.
+One publication of FreeMemo on freememo.net and GitHub. Several pushes to
+`unstable` can contribute to one Release, with or without user-facing notes.
 _Avoid_: Deploy, build, version (alone)
 
 **Release Version**:
@@ -340,6 +340,32 @@ The name of a Release: the UTC time of its commit, written as the two-digit
 year, the month, and the minute of that month (`26.11.13832` is 10 November
 2026, 14:32). A later Release always has a larger Release Version.
 _Avoid_: Major, build number, semver
+
+**Update available**:
+A notice that a newer Release is ready for this installation.
+Each installation tracks updates even for Releases without user-facing notes.
+_Avoid_: New chip, release notes
+
+**What’s new**:
+The in-app changelog for Releases with user-facing notes. One dialog groups
+missed announcements for the account, newest first.
+_Avoid_: Update prompt, restart notice
+
+**New chip**:
+The label beside **What’s new** for notes the user has yet to acknowledge.
+**Got it** clears the chip across the account after sync.
+_Avoid_: Update available, restart reminder
+
+**Active Session**:
+An interval when a user has work that an update must preserve.
+Examples include a Learn Session, a Pending Edit, a Timed Quiz, an import, or
+an Anki sync.
+_Avoid_: Open tab, signed-in account
+
+**Idle Tab**:
+A FreeMemo tab that has stayed hidden for at least 15 consecutive minutes
+and has no unfinished work. It can update automatically when the user returns.
+_Avoid_: Background tab, inactive window
 
 **App Update**:
 The app part of a Release, which a Local Install downloads by itself and starts

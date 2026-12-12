@@ -16,6 +16,7 @@
    [freememo.bibliography-form :as bibform]
    [freememo.page-merge :as page-merge]
    [freememo.merged-window :as merged-window]
+   [freememo.learn-resume :as resume]
    #?(:clj [freememo.merged-window-db :as merged-db])
    [freememo.focus-reader :as focus-reader]
    [freememo.rich-text-editor :as editor]
@@ -715,6 +716,7 @@
           ;; quantity.
           on-page-change! (fn [p]
                             (let [p (page-merge/clamp-page p (deref !total))]
+                              (resume/remember-page! topic-id p)
                               (reset! !current-page p)
                               (reset! !last-page-save p)))
           ;; Same-doc page-jump channel from HierarchySidePanel. Hierarchy resets

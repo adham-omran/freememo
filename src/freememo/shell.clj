@@ -7,12 +7,11 @@
    the manifest reader, which meant a change to the shell had two homes and one of
    them was routinely forgotten.
 
-   Two substitutions, and they differ in lifetime:
-     - the compiled javascript module paths, read once from the shadow-cljs
-       manifest and fingerprinted for cache busting;
-     - this deployment's head contribution, resolved per request because it may
-       carry a one-shot event (see `freememo.deployment-hook`). It is \"\" on a
-       deployment that adds nothing, which is the default."
+   The shadow-cljs manifest supplies the JavaScript module paths. The Electric
+   version keeps the script and stylesheet requests on the same release.
+
+   Each request gets its own head contribution. It can carry a one-shot
+   event (see `freememo.deployment-hook`). The default contribution is empty."
   (:require
    [clojure.edn :as edn]
    [clojure.java.io :as io]
@@ -178,10 +177,14 @@
       (if-let [response (ring-response/resource-response
                           (str (:resources-path config) "/freememo/index.prod.html"))]
         (if-let [module (compiled-javascript-modules (:manifest-path config))]
-          (let [{:keys [html session]} (hook/shell-head ring-req)]
+          (let [{:keys [html session]} (hook/shell-head ring-req)
+                ;; A release may switch between the shell and its asset requests.
+                pin (when-let [v (:hyperfiddle/electric-user-version config)]
+                      (str "?fm-build=" (java.net.URLEncoder/encode v "UTF-8")))]
             (cond-> (-> (ring-response/response
                           (template (slurp (:body response))
-                            (merge config module {:freememo/deployment-head html})))
+                            (merge config module {:freememo/deployment-head html
+                                                  :freememo/build-query (or pin "")})))
                       (ring-response/content-type "text/html")
                       ;; never cache – this is dynamically generated content.
                       (ring-response/header "Cache-Control" "no-store"))

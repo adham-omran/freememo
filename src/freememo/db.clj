@@ -147,6 +147,11 @@
   ;; Google's `name` claim at login, but only when NULL — see
   ;; `set-display-name-if-absent!`, which must never clobber a hand-set value.
   (jdbc/execute! ds ["ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT"])
+  (jdbc/execute! ds ["ALTER TABLE users ADD COLUMN IF NOT EXISTS anki_run_id TEXT,
+                                        ADD COLUMN IF NOT EXISTS anki_run_until TIMESTAMPTZ"])
+  ;; The account server owns the short claim. Only the durable settings sync.
+  (jdbc/execute! ds ["ALTER TABLE users ADD COLUMN IF NOT EXISTS announcement_claim TEXT,
+                                        ADD COLUMN IF NOT EXISTS announcement_until TIMESTAMPTZ"])
 
   ;; Storage quota: denormalized usage counter + optional per-user override.
   ;; ALTER + backfill run in one tx so partial failure rolls back; otherwise
@@ -949,17 +954,19 @@
     )"])
   (jdbc/execute! ds ["CREATE INDEX IF NOT EXISTS idx_assistant_message_images_media
                       ON assistant_message_images(media_id)"])
-  ;; No provider worker survives a JVM restart. Close runs that the previous
-  ;; process owned, preserve their last stored text, and make them retryable.
+  ;; The other slot can still be streaming a reply during startup.
+  (jdbc/execute! ds ["ALTER TABLE assistant_runs ADD COLUMN IF NOT EXISTS owner_slot TEXT"])
   (jdbc/with-transaction [tx ds]
     (jdbc/execute! tx
       [(str "UPDATE assistant_messages m SET content = r.response_text "
          "FROM assistant_runs r WHERE m.id = r.assistant_message_id "
-         "AND r.status IN ('queued','streaming','stop-requested')")])
+         "AND r.status IN ('queued','streaming','stop-requested') "
+         "AND r.owner_slot IS NOT DISTINCT FROM ?") (launch-env/getenv "FREEMEMO_SLOT")])
     (jdbc/execute! tx
       [(str "UPDATE assistant_runs SET status = 'failed', "
          "error_text = 'Interrupted by server restart.', failed_at = CURRENT_TIMESTAMP "
-         "WHERE status IN ('queued','streaming','stop-requested')")]))
+         "WHERE status IN ('queued','streaming','stop-requested') "
+         "AND owner_slot IS NOT DISTINCT FROM ?") (launch-env/getenv "FREEMEMO_SLOT")]))
 )
 
 (defn- setup-schema-annotations!
@@ -2409,6 +2416,16 @@
                       ON activities(outcome, terminated_at)
                       WHERE terminated_at IS NOT NULL"]))
 
+(defn- setup-schema-learn-sessions! []
+  ;; Only the browser that started the session keeps its key and cursor.
+  (jdbc/execute! ds ["
+    CREATE TABLE IF NOT EXISTS learn_session_queues (
+      user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      session_id UUID NOT NULL,
+      topic_ids BIGINT[] NOT NULL,
+      PRIMARY KEY (user_id, session_id)
+    )"]))
+
 (defn- setup-schema-reading-positions!
   "Where a reader left each scrollable surface of a topic
    (plans/reading-position-memory.md §4.1). Must run after setup-schema-topics!.
@@ -3837,6 +3854,7 @@
   (run-schema-step! #'setup-schema-activity-monitor!)
   (run-schema-step! #'setup-schema-document-summaries!)
   (run-schema-step! #'setup-schema-reading-positions!)
+  (run-schema-step! #'setup-schema-learn-sessions!)
   (run-schema-step! #'setup-schema-question-pins!)
   (run-schema-step! #'setup-schema-walkthroughs!)
   (run-schema-step! #'setup-schema-known-ideas!)
@@ -4577,7 +4595,8 @@
               (:assistant_runs/id
                 (jdbc/execute-one! tx
                   (sql/format {:insert-into :assistant_runs
-                               :values [{:run_uuid run-uuid
+                               :values [{:owner_slot (launch-env/getenv "FREEMEMO_SLOT")
+                                         :run_uuid run-uuid
                                          :chat_id chat-id
                                          :kind "answer"
                                          :status "queued"
@@ -4625,7 +4644,8 @@
               (:assistant_runs/id
                 (jdbc/execute-one! tx
                   (sql/format {:insert-into :assistant_runs
-                               :values [{:run_uuid run-uuid :chat_id chat-id
+                               :values [{:owner_slot (launch-env/getenv "FREEMEMO_SLOT")
+                                         :run_uuid run-uuid :chat_id chat-id
                                          :kind "compact" :status "queued"
                                          :provider_session_id provider-session-id
                                          :requested_model requested-model
@@ -9839,6 +9859,52 @@
     (catch Exception e
       (tel/error! {:id ::get-learning-queue-ids} e)
       {:rows [] :error (ex-message e)})))
+
+(defn open-learn-session!
+  "Freeze the queue on Start. On Resume, keep the original order and skip
+   topics that have left the queue. Only Next, Postpone or Done can change
+   the review schedule."
+  [user-id {:keys [session-id index]}]
+  (try
+    (let [{:keys [rows error]} (get-learning-queue-ids user-id)]
+      (cond
+        error {:error "Could not load the Learn queue."}
+
+        session-id
+        (if-let [saved (when (and (string? session-id) (nat-int? index))
+                         (jdbc/execute-one! ds
+                           ["SELECT topic_ids FROM learn_session_queues
+                             WHERE user_id = ? AND session_id = ?"
+                            user-id (parse-uuid session-id)]))]
+          (let [ids (vec (.getArray ^java.sql.Array (:learn_session_queues/topic_ids saved)))
+                due (into {} (map (juxt :topics/id identity)) rows)]
+            {:session-id session-id :total (count ids)
+             :rows (into [] (keep (fn [i]
+                                    (when-let [row (due (ids i))]
+                                      (assoc row :index i))))
+                     (range index (count ids)))})
+          {:error "This Learn Session is no longer available." :missing? true})
+
+        (seq rows)
+        (let [id (random-uuid)]
+          (jdbc/execute-one! ds
+            ["INSERT INTO learn_session_queues (user_id, session_id, topic_ids)
+              VALUES (?, ?, ?)" user-id id (long-array (map :topics/id rows))])
+          {:session-id (str id) :total (count rows) :rows rows})
+
+        :else {:rows [] :total 0}))
+    (catch Exception e
+      (tel/error! {:id ::open-learn-session} e)
+      {:error "Could not open the Learn Session. Try again."})))
+
+(defn finish-learn-session! [user-id session-id]
+  (try
+    (when session-id
+      (jdbc/execute-one! ds
+        ["DELETE FROM learn_session_queues WHERE user_id = ? AND session_id = ?"
+         user-id (parse-uuid session-id)]))
+    (catch Exception e
+      (tel/error! {:id ::finish-learn-session} e))))
 
 (defn get-queue-display-rows
   "Display rows for some queue topics, in one query by primary key. Each row has
