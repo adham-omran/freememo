@@ -32,14 +32,12 @@
 
 (def ^:private upstream "https://openrouter.ai/api/v1")
 
+(def ^:private video-model "openai/whisper-large-v3")
+
 (def ^:private fixed-models
-  "Models the app calls by slug rather than through a registry.
-   whisper-1 and gemini-3-flash-preview stay after 2026-12-02 for a desktop
-   that runs an older build: that build still sends them. The video lane also
-   still sends whisper-1. Remove whisper-1 before OpenAI shuts it down on
-   2027-02-26."
-  #{"openai/gpt-transcribe" "google/gemini-3.5-flash-lite"
-    "openai/whisper-1" "google/gemini-3-flash-preview"})
+  "Models the app calls by slug. Older desktop builds still use gemini-3-flash-preview."
+  #{video-model "openai/gpt-transcribe" "google/gemini-3.5-flash-lite"
+    "google/gemini-3-flash-preview"})
 
 (defn allowed-models
   "OpenRouter slugs this deployment lets a desktop call: the allowed card and
@@ -140,7 +138,11 @@
   (sync-server/with-access request :ai
     (fn [{:keys [user-id]} raw-body _]
       (let [path (proxied-path request)
-            body (some-> raw-body walk/keywordize-keys)
+            params (some-> raw-body walk/keywordize-keys)
+            ;; Older desktop builds request Whisper-1. Check and bill the model we send.
+            body (if (and (= path "/audio/transcriptions") (= "openai/whisper-1" (:model params)))
+                   (assoc params :model video-model)
+                   params)
             gate (credits/check-cost-billed-balance! user-id)]
         (cond
           (not (#{"/chat/completions" "/audio/transcriptions"} path))

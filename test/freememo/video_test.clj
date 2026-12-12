@@ -11,6 +11,8 @@
    [freememo.config :as config]
    [freememo.credits :as credits]
    [freememo.db :as db]
+   [freememo.ffmpeg :as ffmpeg]
+   [freememo.openrouter :as openrouter]
    [freememo.video :as video]
    [freememo.video-format :as vf]
    [freememo.video-http :as vh]
@@ -52,6 +54,53 @@
 ;; ---------------------------------------------------------------------------
 
 (def ^:private offset-segments #'video/offset-segments)
+
+(deftest large-v3-transcription
+  (let [requests (atom [])
+        charges (atom [])
+        saved (atom nil)
+        reply (atom {:language "ar" :text "مرحبا"
+                     :segments [{:start 0.25 :end 1.5 :text " مرحبا "}]})
+        step (* video/segment-seconds 1000)]
+    (with-redefs [settings/get-openrouter-api-key (constantly "test")
+                  settings/get-transcribe-language (constantly nil)
+                  video/stream-video-to-file! (constantly true)
+                  video/remux-stored-video! (constantly {:probe {:ok true :audio-codec "mp3"}})
+                  ffmpeg/extract-audio! (fn [_ audio] (spit audio "test") {:ok true})
+                  ffmpeg/split-audio! (fn [audio _ ^long _seconds] {:ok true :files [audio audio]})
+                  db/save-video-audio! (constantly nil)
+                  db/replace-video-transcript! (fn [_ rows] (reset! saved (vec rows)))
+                  credits/check-cost-billed-balance! (constantly {:ok true})
+                  credits/record-cost-charge! (fn [_ _ model cost _]
+                                                (swap! charges conj [model cost]))
+                  openrouter/transcription! (fn [_ body _]
+                                              (swap! requests conj body)
+                                              (assoc @reply :usage {:cost 0.001}))]
+      (is (:success (video/process-video! 1 2 true)))
+      (is (= {:model "openai/whisper-large-v3" :response_format "verbose_json"
+              :timestamp_granularities ["segment"] :input_audio {:format "mp3" :data "dGVzdA=="}}
+            (first @requests)))
+      (is (= "ar" (:language (second @requests))))
+      (is (= [{:ord 0 :start-ms 250 :end-ms 1500 :text "مرحبا"}
+              {:ord 1 :start-ms (+ step 250) :end-ms (+ step 1500) :text "مرحبا"}]
+            @saved))
+      (is (= [["openai/whisper-large-v3" 0.002]] @charges))
+      (testing "a paid response without timestamps leaves the saved transcript intact"
+        (let [original @saved]
+          (reset! reply {:text "hello"})
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"timed segments"
+                (video/process-video! 1 2 true)))
+          (is (= original @saved))
+          (is (= ["openai/whisper-large-v3" 0.001] (second @charges))))))))
+
+(deftest large-v3-response-fields
+  (is (= "en" (#'video/detected-language-code "English")))
+  (is (nil? (#'video/detected-language-code "unknown")))
+  (is (= [] (#'video/timed-segments {:text "" :segments []})))
+  (doseq [segments [[] [{:text "hello" :start 0}] [{:text "hello" :end 1}]
+                    [{:text "hello" :start -1 :end 1}] [{:text "hello" :start 2 :end 1}]]]
+    (is (thrown? clojure.lang.ExceptionInfo
+          (#'video/timed-segments {:text "hello" :segments segments})))))
 
 (deftest chunk-offsets
   (let [seg [{:start-ms 0 :end-ms 4200 :text "a"}
@@ -355,17 +404,17 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest transcription-cost-estimate
-  ;; fx and markup redefined rather than read from config: the assertions below
-  ;; are the §10 pricing table, and a deployment that retunes either would make
-  ;; a correct implementation fail.
+  (when-not (System/getenv "VIDEO_TRANSCRIBE_USD_PER_MINUTE")
+    (is (= 0.00045 video/usd-per-audio-minute)))
   (with-redefs [config/credits-enabled? (constantly true)
+                video/usd-per-audio-minute 0.00045
                 config/fx-iqd-per-usd (constantly 1320)
                 credits/resolve-markup (constantly 2)]
-    (testing "reproduces §10's published table exactly"
-      (is (= 3 (video/transcription-cost-estimate 1 10)) "10 s clip")
-      (is (= 80 (video/transcription-cost-estimate 1 300)) "5 min")
-      (is (= 682 (video/transcription-cost-estimate 1 2580)) "43 min")
-      (is (= 2852 (video/transcription-cost-estimate 1 10800)) "3 h lecture"))
+    (testing "rounds up to whole credits at the Large V3 rate"
+      (is (= 1 (video/transcription-cost-estimate 1 10)) "10 s clip")
+      (is (= 6 (video/transcription-cost-estimate 1 300)) "5 min")
+      (is (= 52 (video/transcription-cost-estimate 1 2580)) "43 min")
+      (is (= 214 (video/transcription-cost-estimate 1 10800)) "3 h lecture"))
 
     (testing "an unreadable duration yields nil, never 0 — the caller shows nothing"
       (is (nil? (video/transcription-cost-estimate 1 nil)))
