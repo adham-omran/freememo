@@ -45,10 +45,11 @@
     (set! (.-inert js/document.body) true)
     true))
 
-(defn vote! [request]
-  (if request
-    (boolean (pause! (idle?)))
-    (set! (.-inert js/document.body) false)))
+(defn end-pause! []
+  (set! (.-inert js/document.body) false))
+
+(defn vote! [_request]
+  (boolean (pause! (idle?))))
 
 (defn- reload! [] (.reload js/location))
 

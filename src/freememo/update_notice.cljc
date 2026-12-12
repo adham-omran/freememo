@@ -45,10 +45,13 @@
 (e/defn LocalRestart [id]
   (e/client
     (let [request (e/server (e/watch (restart-atom)))
-          notice (e/server (e/watch (notice-atom)))
-          ready? (client/vote! request)]
-      (when (string? request)
-        (e/server (confirm!* id request ready?)))
+          notice (e/server (e/watch (notice-atom)))]
+      ;; A tab that votes yes must become usable again if another tab votes no.
+      (when request
+        (e/on-unmount client/end-pause!)
+        (when (string? request)
+          (let [ready? (client/vote! request)]
+            (e/server (confirm!* id request ready?)))))
       (when notice
         (dom/div
           (dom/props {:class "banner banner--warning" :role "status"})
