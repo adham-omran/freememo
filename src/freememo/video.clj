@@ -34,21 +34,14 @@
    [java.util Base64]
    [java.util.concurrent Executors]))
 
-(def ^:private model "openai/whisper-1")
+(def ^:private model "openai/whisper-large-v3")
 
 (def usd-per-audio-minute
-  "§15.3 5.1 — `model`'s list price, for the pre-flight ESTIMATE only.
-
-   Lives beside `model` rather than in `config.clj` because it is a property of
-   whisper-1, not of the deployment: changing the model is what changes the rate,
-   and a config knob would let the two drift apart silently.
-
-   The CHARGE never reads this. Every AI lane bills from OpenRouter's returned
-   `usage.cost` and the credit gate has no rate table on purpose
-   (`credits/check-cost-billed-balance!`), so this is the one place in the
-   codebase that predicts a price. Expect the estimate and the charge to differ."
+  "Estimate video transcription at DeepInfra's Large V3 rate.
+   OpenRouter can route a request to a provider with a different rate.
+   We bill the cost that OpenRouter reports in usage.cost."
   (or (some-> (System/getenv "VIDEO_TRANSCRIBE_USD_PER_MINUTE") parse-double)
-    0.006))
+    0.00045))
 
 (defn transcription-cost-estimate
   "Credits `seconds` of audio would cost to transcribe, or nil when unknowable.
@@ -253,56 +246,53 @@
 ;; ── Transcription ──────────────────────────────────────────────────────────
 
 (def ^:private iso-639-1
-  "Whisper reports the detected language as an English NAME (\"english\",
-   \"arabic\") but accepts only an ISO-639-1 CODE on input. Mapping the two is
-   what lets chunk 0's detection be pinned onto chunks 1..n. A name absent here
-   simply leaves later chunks on auto-detect."
+  "Map detected language names to the codes that Whisper accepts."
   {"english" "en" "arabic" "ar" "french" "fr" "german" "de" "spanish" "es"
    "italian" "it" "portuguese" "pt" "russian" "ru" "turkish" "tr"
    "chinese" "zh" "japanese" "ja" "korean" "ko" "hindi" "hi" "dutch" "nl"
    "polish" "pl" "swedish" "sv" "ukrainian" "uk" "persian" "fa" "urdu" "ur"
    "indonesian" "id" "vietnamese" "vi" "hebrew" "he" "greek" "el"})
 
+(def ^:private language-codes (set (java.util.Locale/getISOLanguages)))
+
+(defn- detected-language-code [language]
+  (when (string? language)
+    (let [value (str/lower-case (str/trim language))]
+      (or (language-codes value) (iso-639-1 value)))))
+
 (defn- transcribe-chunk!
-  "One Whisper call over one audio chunk.
-
-   `response_format=verbose_json` + `timestamp_granularities [\"segment\"]` is
-   what turns Whisper's flat text into timed segments (§4.4 4.6) — the plain
-   call `freememo.transcribe` makes returns `:text` only, with no way to seek
-   back into the media. Providers that are not OpenAI-compatible reject these
-   two fields outright rather than ignoring them, which is the honest failure.
-
-   `language` (ISO-639-1, or nil to auto-detect) is passed through because
-   Whisper's auto-detection is not merely imprecise on short or quiet audio —
-   it mis-identifies the language and then hallucinates fluent text in the one
-   it guessed. Measured on a 10 s English clip: auto returned three Arabic
-   segments, two of them identical; the same bytes with \"en\" transcribed
-   correctly.
-
-   Post: {:segments [{:start-ms :end-ms :text}] :language name-or-nil
-          :cost-usd n-or-nil :tokens m} in chunk-local time. The cost and the
-   openrouter/usage-tokens map are per CHUNK; the caller sums them and charges
-   once for the whole run."
+  "Request timed segments for one MP3 chunk. Pass the language code when
+   available. Detection on short or quiet clips can select the wrong language."
   [api-key user-id ^bytes audio-bytes language]
-  (let [body (openrouter/transcription! api-key
-               (cond-> {:input_audio {:data (.encodeToString (Base64/getEncoder) audio-bytes)
-                                      :format "mp3"}
-                        :model model
-                        :response_format "verbose_json"
-                        :timestamp_granularities ["segment"]}
-                 language (assoc :language language))
-               {:feature :transcription :user-id user-id})]
-    {:language (:language body)
-     :cost-usd (get-in body [:usage :cost])
-     :tokens (openrouter/usage-tokens (:usage body))
-     :segments (->> (:segments body)
-                 (keep (fn [s]
-                         (let [text (some-> (:text s) str/trim)]
-                           (when-not (str/blank? text)
-                             {:start-ms (long (Math/round (* 1000.0 (double (or (:start s) 0)))))
-                              :end-ms (long (Math/round (* 1000.0 (double (or (:end s) 0)))))
-                              :text text}))))
-                 vec)}))
+  (openrouter/transcription! api-key
+    (cond-> {:input_audio {:data (.encodeToString (Base64/getEncoder) audio-bytes)
+                           :format "mp3"}
+             :model model
+             :response_format "verbose_json"
+             :timestamp_granularities ["segment"]}
+      language (assoc :language language))
+    {:feature :transcription :user-id user-id}))
+
+(defn- timed-segments
+  "Convert chunk times to milliseconds. Reject incomplete responses before
+   replacing the saved transcript. Silent chunks can have an empty array."
+  [{:keys [segments text]}]
+  (let [invalid! #(throw (ex-info "The transcription service did not return valid timed segments."
+                           {:type ::invalid-segments}))]
+    (when-not (sequential? segments) (invalid!))
+    (let [timed (into []
+                  (keep (fn [{:keys [start end text]}]
+                          (when-not (string? text) (invalid!))
+                          (when-not (str/blank? text)
+                            (when-not (and (number? start) (number? end)
+                                        (<= 0 start end) (Double/isFinite (double end)))
+                              (invalid!))
+                            {:start-ms (Math/round (* 1000.0 (double start)))
+                             :end-ms (Math/round (* 1000.0 (double end)))
+                             :text (str/trim text)})))
+                  segments)]
+      (when (and (empty? timed) (not (str/blank? text))) (invalid!))
+      timed)))
 
 (defn- offset-segments
   "§4.4 4.7 — shift a chunk's segment times into whole-video time.
@@ -479,9 +469,8 @@
                                   ;; a lecture flip the transcript into another
                                   ;; language for the rest of the file.
                                   !lang (atom forced)
-                                  ;; One run = one ledger row, not one per chunk:
-                                  ;; a 43-minute video is twelve calls, and twelve
-                                  ;; rows for one action would bury the ledger.
+                                  ;; Record one charge for the whole run.
+                                  ;; Count each paid call before validating its segments.
                                   !cost (atom 0.0)
                                   !tokens (atom [])
                                   results
@@ -490,12 +479,11 @@
                                             (let [r (transcribe-chunk! api-key user-id
                                                       (java.nio.file.Files/readAllBytes (.toPath f))
                                                       @!lang)]
-                                              (swap! !cost + (or (:cost-usd r) 0))
-                                              (swap! !tokens conj (:tokens r))
+                                              (swap! !cost + (or (get-in r [:usage :cost]) 0))
+                                              (swap! !tokens conj (openrouter/usage-tokens (:usage r)))
                                               (when (nil? @!lang)
-                                                (reset! !lang (get iso-639-1
-                                                                (some-> (:language r) str/lower-case))))
-                                              (offset-segments (:segments r) i)))
+                                                (reset! !lang (detected-language-code (:language r))))
+                                              (offset-segments (timed-segments r) i)))
                                       (map-indexed vector (:files split)))
                                     (finally
                                       ;; In `finally` because a chunk that throws
