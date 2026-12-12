@@ -1,6 +1,6 @@
 ---
 name: freememo-marketing
-description: Create FreeMemo marketing images and feature announcements from real product screenshots, using the approved blue-and-white announcement style. Use for Discord launch images, product teasers, and related promotional material.
+description: Produce marketing for a FreeMemo feature from its name or the current change. Author campaign copy and a Playwright demonstration, record a screencast, and render a branded announcement, Discord post and subscriber draft. Also handles individual marketing assets.
 ---
 
 # FreeMemo marketing
@@ -10,6 +10,44 @@ Keep this workflow local to the repository.
 Preserve the user's supplied copy and format requirements.
 For copy alone, write the announcement without starting the app or rendering an image.
 For a raw screenshot, use the capture guidance without promotional framing.
+
+## Full campaign from a single request
+
+“Produce marketing for <feature>” means **author and run** the campaign, not
+just explain the commands or ask the user to supply a script. Use this mode
+also for a new feature's marketing obligation. Honor narrower requests above.
+
+1. **Identify the benefit.** Use the named feature, or inspect the private branch
+   diff and working tree for “this feature”. Ask only if the target is ambiguous.
+   Read the relevant UI, existing browser tests and campaign files. Trace one
+   user goal from starting state through the key action to an observable result.
+   Don't infer shipping status from source. Never use customer data.
+2. **Write the copy.** Choose a stable kebab-case slug. Create or update
+   `playwright/marketing/<slug>.json` using `browser-extension.json` (web) or
+   `web-capture.json` (extension) as a schema example. Write original `feature`,
+   two-line `headline`, `description` lines, `howTo` with actual UI labels and
+   `screenshotAlt` for the chosen result. Use `target: "extension"` only for
+   extension UI. The runner derives both drafts from this JSON; fix the source,
+   not the generated files. Preserve supplied wording and unrelated campaigns.
+3. **Write the demo.** In the sibling `<slug>.mjs` export `async function
+   demo(page, pause)`. Start from the isolated signed-in fixture or real unpacked
+   extension. Reuse existing selectors and helpers. Use role or label locators,
+   assert readiness, perform the action, and assert its visible consequence.
+   Use `await pause()` for viewing time around meaningful transitions only.
+   Return the visible Playwright locator framing the result for the screenshot.
+   Don't fake a result, edit the DOM, or substitute a settings tour for an action.
+   If blocked by missing data, add a synthetic fixture where feasible or report
+   the precise blocker. Never call a paid service to complete a demo.
+4. **Generate and iterate.** Follow the classification rules below. For an
+   already implemented feature with no product diff, run the requested slug
+   even if the planner prints nothing. Run `playwright/marketing/run.sh <slug>`
+   from the root. Inspect the new offline `index.html`, screenshot, announcement,
+   full video and both drafts. Check that the recording supports the claims,
+   controls are legible, and no private data appears. Fix code, copy or framing
+   and rerun until verified. Report any inspection you couldn't perform.
+5. **Deliver for review.** Provide the bundle path, inline announcement, video,
+   Discord and subscriber draft links, and identify the reusable campaign pair.
+   Stop before staging public files, sending messages or deploying.
 
 ## Mandatory marketing definition of done
 
