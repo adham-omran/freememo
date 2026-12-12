@@ -27,7 +27,7 @@ nothing.
 
 ## Install
 
-1. [Download the prebuilt ZIP](https://github.com/adham-omran/freememo/raw/refs/heads/unstable/extensions/chrome/dist/freememo-web-capture-0.1.0.zip).
+1. [Download the prebuilt ZIP](https://github.com/adham-omran/freememo/raw/refs/heads/unstable/extensions/chrome/dist/freememo-web-capture-0.1.0.zip). If that link fails, look for `freememo-web-capture.zip` under [latest release assets](https://github.com/adham-omran/freememo/releases/latest).
 2. Extract the ZIP into a folder you will keep.
 3. Open `chrome://extensions`.
 4. Turn on Developer mode.
@@ -52,7 +52,7 @@ Produces `dist/freememo-web-capture-<version>.zip` for the Chrome Web Store.
 The repository also includes the prebuilt ZIP for manual installation.
 Rebuild it after extension changes and include it in the same commit.
 When the version changes, update the download links in this README and
-`src/freememo/browser_extension_section.cljc`.
+`src/freememo/addon_downloads.cljc`.
 
 There is no bundler and no dependency. Every file is an ES module the browser
 loads directly. The one thing that would have needed a bundler, a PDF library,

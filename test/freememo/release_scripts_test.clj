@@ -135,15 +135,15 @@
             (is (some #(= "v26.11.1" (:tag_name %)) rs) "the published release stays"))))
       (finally (Files/deleteIfExists notes)))))
 
-(deftest prune-keeps-only-the-published-release
-  (let [state (atom {:releases (into [(rel "v26.12.9" :id 900)]
+(deftest prune-keeps-the-published-release-and-electron
+  (let [state (atom {:releases (into [(rel "v26.12.9" :id 900) (rel "electron-desktop" :id 901)]
                                      (map #(rel (str "v26.11." %) :id %) (range 1 120)))
                      :tags (into ["v26.12.9" "keepme-not-a-release"]
                                  (map #(str "v26.11." %) (range 1 120)))})]
     (with-fake [fake state]
       (let [r (sh-run fake "prune.sh" "26.12.9")]
         (is (zero? (:exit r)) (:err r))
-        (is (= ["v26.12.9"] (map :tag_name (:releases @state))) "119 older releases, two pages")
+        (is (= ["v26.12.9" "electron-desktop"] (map :tag_name (:releases @state))) "119 older releases, two pages")
         (is (= ["v26.12.9" "keepme-not-a-release"] (:tags @state))
             "every older v tag goes, and a tag without the v prefix stays")))))
 

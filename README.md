@@ -5,6 +5,7 @@ FreeMemo helps you remember what you read. Import a PDF, EPUB, web article, or n
 ## Get FreeMemo
 
 - **Web** — [Use FreeMemo in your browser](https://freememo.net/).
+- **Chromium** — [Install FreeMemo Web Capture](extensions/chrome/README.md#install) to save pages, selections and PDFs.
 - **Desktop** — [Download the latest release](https://github.com/adham-omran/freememo/releases/latest). Under **Assets**, choose the installer for your computer.
 
 | System | Installer |
