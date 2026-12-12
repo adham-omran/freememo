@@ -9,6 +9,35 @@ Format contract (see freememo.changelog):
   `### Technical` never leaves the repo — put developer-facing notes there.
 -->
 
+## v20261213-ca2af5e5
+
+### For users
+
+- **Study cards alongside their topics.** Press Cards in the Hierarchy panel
+  to see cards under the topics they belong to. Click a card to open it.
+  Switching back to the topic keeps the article open underneath.
+- **Import several files at once.** Choose multiple files in the import dialog,
+  review the list and follow the batch in Activity.
+- **Ask the Assistant about images.** Attach an image to your question.
+  The Assistant can also include images from the body of an article.
+- **Video transcripts** now use Whisper Large V3.
+- **Web Capture** has a new download location. Look for
+  `freememo-web-capture.zip` alongside the desktop installers on GitHub.
+  You can still get the extension from Settings → Browser Extension.
+
+### Known issues
+
+- **Not every image reaches the Assistant.** Image size and request limits
+  can leave images out. Check the Sources table to see what was sent.
+
+### Technical
+
+- **Feature announcements** now have replayable browser demonstrations,
+  screenshots and drafts. Release automation selects only campaigns linked
+  to feature changes for Discord. Subscriber email remains a separate step.
+- **Desktop releases** keep the separate Electron prerelease when removing
+  older native installers.
+
 ## v20261202-7910873f
 
 ### For users
