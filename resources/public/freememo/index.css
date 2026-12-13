@@ -7143,6 +7143,9 @@ form[aria-busy="true"] {
     padding: 0;
 }
 .library-table-header th.library-th-check {
+    display: flex;
+    align-items: center;
+    justify-content: center;
     padding: 0;
     border-bottom: 2px solid var(--color-border);
 }

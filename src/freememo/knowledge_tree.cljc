@@ -340,6 +340,39 @@
                 0)]
     {:shown shown :hidden (- (count selected-ids) shown)}))
 
+(defn select-all-subjects
+  "The subjects the header checkbox adds to the Row Selection: one
+   `tree-row-subject` per flattened row the list shows, in shown order,
+   skipping page rows (D6). Runs on the server inside the click token only,
+   so no subject crosses on a filter keystroke (D9)."
+  [flat-rows]
+  (into [] (comp (map (comp tree-row-subject tree-row-dto))
+                 (filter selectable?))
+    flat-rows))
+
+(defn shown-list-counts
+  "`shown-selection-counts` plus :selectable, the number of shown rows that
+   have a checkbox. The header is checked when :shown equals :selectable and
+   mixed when it is between 0 and :selectable. Page rows are never selected,
+   so they count in neither. Post: {:shown n :hidden m :selectable k}."
+  [flat-rows selected-ids]
+  (assoc (shown-selection-counts flat-rows selected-ids)
+    :selectable (count (remove #(= "page" (get-in % [:topic :topics/kind])) flat-rows))))
+
+(defn add-subjects!
+  "Add every subject of `subjects` to the Row Selection in `!selection`.
+   Returns nil."
+  [!selection subjects]
+  (swap! !selection into (map (juxt :topic-id identity)) subjects)
+  nil)
+
+(defn remove-subjects!
+  "Remove the rows of `subjects` from the Row Selection in `!selection`,
+   leaving every other selected row, shown or not (D9). Returns nil."
+  [!selection subjects]
+  (swap! !selection #(apply dissoc % (map :topic-id subjects)))
+  nil)
+
 (defn toggle-subject!
   "Add the row of `subject` to the Row Selection in `!selection` (a map from
    topic id to subject), or remove it if it is there. Returns nil."
@@ -428,12 +461,38 @@
       (dom/td (dom/props {:class "tape-cell-check" :role "cell"})))))
 
 (e/defn DocumentSelectHead
-  "The header's first cell, over the checkbox column. Empty until the
-   select-all checkbox lands (ticket 06 of the spec)."
-  []
+  "The header's first cell: the select-all checkbox, the shape of
+   `tape/SelectAllHeader`. A click selects every row the list shows, after
+   the filters and the expansion, not only the scroll window; a second click
+   clears exactly those rows, and selected rows the list does not show stay
+   (D9). It is mixed while some of them are selected.
+
+   The Row Selection maps an id to a subject, so the click needs subjects,
+   not ids. They are built on the server from `!shown-rows`, a server atom of
+   the shown flat rows, and cross only inside the click token, so a filter
+   keystroke sends no id or subject list (story 39). `e/snapshot` is
+   load-bearing: the swap changes `selected-shown`, which feeds this frame's
+   own test, and a live read would re-run the other branch and undo the click.
+   Its own e/defn: DocumentTreeView is near the bytecode limit.
+   Pre: `selectable` and `selected-shown` are the server counts of
+        `shown-list-counts`."
+  [selectable selected-shown !selection !shown-rows]
   (e/client
-    (dom/th (dom/props {:role "columnheader" :aria-label "Select"
-                        :class "library-th-check"}))))
+    (dom/th
+      (dom/props {:role "columnheader" :class "library-th-check"})
+      (dom/input
+        (dom/props {:type "checkbox" :disabled (zero? selectable)
+                    :aria-label "Select every row the list shows"})
+        (let [all? (and (pos? selectable) (= selectable selected-shown))]
+          (tape/set-check-state! dom/node all? (and (pos? selected-shown) (not all?)))
+          (let [[t _] (e/Token (dom/On "click" identity nil))]
+            (when t
+              (let [select-all? (not (e/snapshot all?))
+                    subjects (e/server (select-all-subjects @!shown-rows))]
+                (case (if select-all?
+                        (add-subjects! !selection subjects)
+                        (remove-subjects! !selection subjects))
+                  (t))))))))))
 
 (e/defn DocumentBatchDelete
   "The Batch Bar's Delete… button. Its click token reads the reached Source
@@ -640,7 +699,7 @@
 (e/defn LibraryTableBody
   [request-key user-id navigate! row-height grid-cols
    toggle-row! !scroll-node !drag-src drag-src !drop-cmd
-   selection !selection !hidden-selected]
+   selection !selection !list-counts !shown-rows]
   (e/client
     ;; Row ids of the last window, server-side, for row-motion/arrivals!.
     ;; Outside the region, so a refresh that remounts it keeps them.
@@ -723,12 +782,16 @@
                                     :max-height (str (* 10 row-height) "px")
                                     :position "relative" :scrollbar-gutter "stable"}})
                 (reset! !scroll-node dom/node)
-                ;; The Batch Bar's "M not in this list". The id set crosses
-                ;; when the Row Selection changes; a filter keystroke changes
-                ;; only flat-rows, on the server, and one number comes back.
-                (reset! !hidden-selected
+                ;; The header checkbox's states and the Batch Bar's "M not in
+                ;; this list". The id set crosses when the Row Selection
+                ;; changes; a filter keystroke changes only flat-rows, on the
+                ;; server, and three numbers come back.
+                (reset! !list-counts
                   (let [selected-ids (set (keys selection))]
-                    (e/server (:hidden (shown-selection-counts flat-rows selected-ids)))))
+                    (e/server (shown-list-counts flat-rows selected-ids))))
+                ;; The rows a select-all reaches. Server side only: the header
+                ;; reads them inside its click token (DocumentSelectHead).
+                (e/server (do (reset! !shown-rows flat-rows) nil))
                 (let [[offset limit] (Scroll-window row-height row-count dom/node
                                        {:overquery-factor 1.5
                                         :reset-key view-key})]
@@ -821,8 +884,13 @@
           ;; stays mounted behind other tabs, so a reload ends it.
           !selection (atom {})
           selection (e/watch !selection)
-          !hidden-selected (atom 0)
-          hidden-selected (e/watch !hidden-selected)]
+          ;; {:shown :hidden :selectable} over the rows the list shows
+          ;; (shown-list-counts), published by LibraryTableBody, whose rows
+          ;; the header does not hold.
+          !list-counts (atom {:shown 0 :hidden 0 :selectable 0})
+          list-counts (e/watch !list-counts)
+          ;; The shown flat rows, server side, for the select-all's click.
+          !shown-rows (e/server (atom []))]
             ;; These server values update client atoms as sibling statements.
             ;; Pending reads cannot suppress the table shell or its controls.
             (let [server-revision
@@ -880,7 +948,8 @@
                             sort-done! (sort-on! :done :asc)
                             sort-synced! (sort-on! :synced :asc)
                             sort-added! (sort-on! :added :desc)]
-                        (DocumentSelectHead)
+                        (DocumentSelectHead (:selectable list-counts) (:shown list-counts)
+                          !selection !shown-rows)
                         (dom/th
                           (dom/props {:role "columnheader" :aria-sort (aria-sort :document)
                                       :style (merge th-style {:text-align "left"})})
@@ -909,11 +978,11 @@
                           (dom/props {:role "columnheader"
                                       :style (merge th-style {:text-align "right" :padding "8px 6px" :cursor "default"})})
                           (dom/text "Actions"))))))
-                (DocumentBatchBar user-id !selection selection hidden-selected))
+                (DocumentBatchBar user-id !selection selection (:hidden list-counts)))
 
               (LibraryTableBody request-key user-id navigate! row-height grid-cols
                 toggle-row! !scroll-node !drag-src drag-src !drop-cmd
-                selection !selection !hidden-selected)))))
+                selection !selection !list-counts !shown-rows)))))
 
 
 ;; Legacy ContentsPage — no longer routed, kept for reference
