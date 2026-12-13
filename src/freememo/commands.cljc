@@ -668,8 +668,10 @@
                                :menu [2 2]
                                ;; topic-move/move-topic! bumps :move-topic itself
                                :table #{:topics :undo_log} :views #{}}
+     ;; :arity :many serves the Documents View's Batch Bar: one number for
+     ;; every selected topic (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D1).
      :set-topic-priority {:label "Set topic priority…" :menu-label "Set priority…"
-                          :class :mutation :target :topic :menu [3 1]
+                          :class :mutation :target :topic :menu [3 1] :arity :many
                           :menu-input {:type :number :value-key :priority
                                        :label "Priority (0 to 100)" :min 0 :max 100}
                           :table #{:topics} :views #{:refresh :queue-mutations}}

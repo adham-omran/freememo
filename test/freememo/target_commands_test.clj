@@ -149,3 +149,14 @@
         (is (not-any? dismissed? [root child grandchild]))
         (is (= 1 (repetitions root "undismiss")))
         (is (zero? (repetitions child "undismiss")))))))
+
+(deftest ^:db one-priority-command-sets-every-subject
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D1, story 19.
+  (with-two-users [owner _other root]
+    (let [a (new-topic! owner "A")
+          child (new-child! owner root "Child")
+          three {:kind :topic :subjects [{:topic-id root} {:topic-id a} {:topic-id child}]
+                 :input 150}]
+      (is (:ok? (run! owner :set-topic-priority three)))
+      (doseq [id [root a child]]
+        (is (== 100 (:priority (topic-row id))) (str id " has the clamped priority"))))))

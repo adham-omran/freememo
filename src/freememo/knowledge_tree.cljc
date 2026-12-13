@@ -366,18 +366,21 @@
   "The registry commands the Documents View's Batch Bar offers, in order.
    No Generate cards: one click would start paid AI work on every selected
    topic (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D2)."
-  [:dismiss :undismiss :mark-topic-done])
+  [:dismiss :undismiss :mark-topic-done :set-topic-priority])
 
 (defn dispatch-batch!
   "Run Batch Bar command `id` on the selected subjects that qualify, through
    the command bus, so the server path is the context menu's. Reads the Row
    Selection when it runs, never a value captured at render. The selection
-   stays after the action. Returns the dispatch result, or nil when no
-   subject qualifies."
-  [!selection id]
+   stays after the action. A command with a :menu-input (Set priority…)
+   asks once, in the context menu's field anchored to `anchor-el`, the
+   clicked button; Cancel or Escape there writes nothing. Returns the
+   dispatch result, or nil when no subject qualifies."
+  [!selection id anchor-el]
   (let [row (first (targets/batch-actions commands/registry [id] (vec (vals @!selection))))]
     (when (:show? row)
-      (bus/dispatch! id {:kind :topic :subjects (:subjects row) :surface {:origin :library}}
+      (bus/dispatch! id {:kind :topic :subjects (:subjects row)
+                         :surface {:origin :library :anchor-el anchor-el}}
         :button))))
 
 (e/defn DocumentSelectCell
@@ -417,9 +420,14 @@
           (dom/props {:class "library-batch-actions"})
           (e/for [row (e/diff-by :id (targets/batch-actions commands/registry batch-command-ids
                                        (vec (vals selection))))]
+            ;; tape/BatchAction's look, but the click hands its button to
+            ;; dispatch-batch!, where Set priority…'s field anchors.
             (when (:show? row)
-              (tape/BatchAction (:label row) false false
-                (fn [] (dispatch-batch! !selection (:id row)))))))))))
+              (dom/button
+                (dom/props {:type "button" :class "btn btn-sm btn-secondary"})
+                (dom/text (:label row))
+                (dom/On "click" (fn [e] (dispatch-batch! !selection (:id row) (.-currentTarget e)))
+                  nil)))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; DocumentRow — extracted from DocumentTreeView so Electric's macroexpander

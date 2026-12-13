@@ -201,6 +201,16 @@
                            (or (= :many (:arity entry)) (= 1 n)))}))
       ids)))
 
+(defn shared-input-value
+  "The value a :menu-input field opens with for `target`: the subjects'
+   `value-key` when every subject holds the same one, else nil. Set priority…
+   on topics of different priorities opens empty, so no topic's number
+   passes for all of them.
+   Post: nil for no subjects."
+  [target value-key]
+  (let [values (into #{} (map #(get % value-key)) (:subjects target))]
+    (when (= 1 (count values)) (first values))))
+
 (defn wire-payload
   "The part of `target` a :queue command may send to the server.
    Post: `target` without `:surface`."
