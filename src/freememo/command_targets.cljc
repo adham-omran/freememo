@@ -170,6 +170,37 @@
     (sort-by (juxt :group :rank :label))
     (mapv #(dissoc % :rank))))
 
+(defn batch-actions
+  "The Batch Bar's rows for a Row Selection
+   (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D4).
+
+   Unlike `applicable?`, which the context menu uses and which needs every
+   subject to qualify, a Batch Bar command acts on the subjects that qualify
+   and says so when they are not all of them: \"Mark done 3 of 5\".
+
+   Pre : `registry` maps command id → entry; `ids` are command ids in display
+         order; `subjects` is the Row Selection's subjects.
+   Post: one {:id :label :subjects :show?} per id, in the order of `ids`.
+         `:subjects` are those that hold every `:target-if` test of the entry,
+         in input order. `:show?` is true iff at least one does and their count
+         fits the entry's arity. `:label` is the menu label, plus \" N of M\"
+         when N < M."
+  [registry ids subjects]
+  (let [total (count subjects)]
+    (mapv (fn [id]
+            (let [entry (get registry id)
+                  tests (map subject-tests (:target-if entry))
+                  qualifying (filterv (fn [s] (every? #(% s) tests)) subjects)
+                  n (count qualifying)]
+              {:id id
+               :label (str (menu-label entry)
+                           (when (< 0 n total) (str " " n " of " total)))
+               :subjects qualifying
+               :show? (and (some? entry)
+                           (pos? n)
+                           (or (= :many (:arity entry)) (= 1 n)))}))
+      ids)))
+
 (defn wire-payload
   "The part of `target` a :queue command may send to the server.
    Post: `target` without `:surface`."

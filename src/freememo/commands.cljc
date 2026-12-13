@@ -672,8 +672,8 @@
                                        :label "Priority (0 to 100)" :min 0 :max 100}
                           :table #{:topics} :views #{:refresh :queue-mutations}}
      :mark-topic-done   {:label "Mark topic done" :menu-label "Mark done"
-                         :class :mutation :target :topic :target-if #{:not-done}
-                         :menu [3 2]
+                         :class :mutation :target :topic :arity :many
+                         :target-if #{:not-done} :menu [3 2]
                          :table #{:topics}
                          :views #{:refresh :meta-refresh :schedule-mutations :tree-mutations}}
      :review-topic      {:label "Review topic and its extracts" :menu-label "Review"

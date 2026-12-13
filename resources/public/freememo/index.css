@@ -2655,8 +2655,10 @@ table.card-table tr:hover td { background: light-dark(#f3f4f6, #2a3548); }
     /* Drag grip is desktop-only: native HTML5 DnD ignores touch, and the phone
        layout flattens the depth indent so the fixed left gutter would collide. */
     .drag-grip { display: none; }
+    /* The Row Selection checkbox takes a 28px first column in row 1, the
+       card's top-left corner. The card keeps its 88px slot. */
     .tape-scroll .library-table-body tr.library-document-row {
-        grid-template-columns: repeat(3, minmax(0, 1fr)) 44px;
+        grid-template-columns: 28px repeat(3, minmax(0, 1fr)) 44px;
         grid-template-rows: minmax(32px, auto) 28px;
         column-gap: 6px;
         align-items: center;
@@ -2678,8 +2680,13 @@ table.card-table tr:hover td { background: light-dark(#f3f4f6, #2a3548); }
         padding: 0;
         font-size: 13px;
     }
+    .tape-scroll .library-table-body tr.library-document-row > td.tape-cell-check {
+        grid-column: 1;
+        grid-row: 1;
+        justify-content: flex-start;
+    }
     .tape-scroll .library-table-body tr.library-document-row > .library-document-main {
-        grid-column: 1 / 4;
+        grid-column: 2 / 5;
         grid-row: 1;
         padding-left: 0;
         overflow: hidden;
@@ -2700,9 +2707,9 @@ table.card-table tr:hover td { background: light-dark(#f3f4f6, #2a3548); }
         text-align: left;
         font-variant-numeric: tabular-nums;
     }
-    .tape-scroll .library-table-body .library-document-done { grid-column: 1; }
-    .tape-scroll .library-table-body .library-document-synced { grid-column: 2; }
-    .tape-scroll .library-table-body .library-document-added { grid-column: 3; }
+    .tape-scroll .library-table-body .library-document-done { grid-column: 2; }
+    .tape-scroll .library-table-body .library-document-synced { grid-column: 3; }
+    .tape-scroll .library-table-body .library-document-added { grid-column: 4; }
     .tape-scroll .library-table-body .library-document-stat:has(> span)::before {
         content: attr(data-label);
         margin-bottom: 2px;
@@ -2713,8 +2720,16 @@ table.card-table tr:hover td { background: light-dark(#f3f4f6, #2a3548); }
         line-height: 1;
         text-transform: uppercase;
     }
+    /* The header is hidden here, so the Batch Bar has no row to lie over and
+       takes its own line above the cards. */
+    .library-head-frame .tape-batch-bar {
+        position: static;
+        flex-wrap: wrap;
+        min-height: 44px;
+        padding: 4px 8px;
+    }
     .tape-scroll .library-table-body tr.library-document-row > .library-document-actions {
-        grid-column: 4;
+        grid-column: 5;
         grid-row: 1 / 3;
         align-self: center;
         justify-content: center !important;
@@ -7119,6 +7134,22 @@ form[aria-busy="true"] {
     justify-content: flex-end;
     text-align: right;
 }
+/* The Row Selection column (knowledge_tree DocumentSelectCell). Its own
+   cell keeps the checkbox apart from the drag grip and the expand arrow. */
+.library-table-body td.tape-cell-check {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+}
+.library-table-header th.library-th-check {
+    padding: 0;
+    border-bottom: 2px solid var(--color-border);
+}
+/* The Batch Bar lies over the Documents View's header row and leaves the
+   28px checkbox column uncovered. */
+.library-head-frame .tape-batch-bar { left: 28px; right: 0; }
+.library-batch-actions { display: contents; }
 .library-document-actions {
     display: flex;
     align-items: center;

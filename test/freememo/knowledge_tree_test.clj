@@ -179,3 +179,25 @@
                  "" "all" "all" :document :asc {:mode :set :ids #{}})]
       (is (= [] (forbidden-rows rows nil)))
       (is (= [] (forbidden-rows rows 99))))))
+
+(deftest a-page-row-is-never-offered-a-checkbox
+  (testing "D6: every topic row of the Documents View is selectable, a PDF page row is not"
+    (let [subject (fn [dto] (tree/tree-row-subject (merge {:id 1 :title "T" :status "active"} dto)))]
+      (is (tree/selectable? (subject {:kind "pdf" :is-root true})) "a root")
+      (is (tree/selectable? (subject {:kind "basic" :is-root false})) "an extract")
+      (is (not (tree/selectable? (subject {:kind "page" :is-root false}))) "a page row"))))
+
+(deftest shown-selection-counts-the-selected-ids-among-the-shown-rows
+  (let [rows (tree/build-tree-rows roots-and-child progress
+               nil "all" "all" :document :asc {:mode :set :ids #{}})]
+    (is (= {:shown 0 :hidden 0} (tree/shown-selection-counts rows #{})))
+    (is (= {:shown 2 :hidden 1} (tree/shown-selection-counts rows #{1 2 3}))
+      "the collapsed child 3 is not in this list")))
+
+(deftest toggle-subject-adds-then-removes-the-row
+  (let [!sel (atom {})
+        s (tree/tree-row-subject {:id 7 :title "T" :kind "basic" :is-root true})]
+    (tree/toggle-subject! !sel s)
+    (is (= {7 s} @!sel))
+    (tree/toggle-subject! !sel s)
+    (is (= {} @!sel))))
