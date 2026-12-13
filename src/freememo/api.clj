@@ -40,8 +40,10 @@
    [freememo.card-export-http :as card-export-http]
    [freememo.ai-proxy :as ai-proxy]
    [freememo.desktop-auth :as desktop-auth]
+   [freememo.release-sessions :as releases]
    [freememo.update-feed :as update-feed]
    [freememo.sync-server :as sync-server]
+   [freememo.announcements :as announcements]
    [freememo.comprehension-http :as comprehension-http]
    [freememo.availability-http :as availability-http]
    [freememo.docs-http :as docs-http]
@@ -1430,6 +1432,8 @@
    {:method :post :path "/api/comprehension/scan" :handler #'comprehension-http/upload-handler :body :upload}
    {:method :get :pattern #"/api/comprehension/original/[0-9]+" :handler #'comprehension-http/original-handler}
    {:method :get :pattern #"/api/comprehension/print/[0-9]+" :handler #'comprehension-http/print-handler}
+   {:method :get :path "/api/release" :handler #'releases/release-handler}
+   {:method :get :path "/api/release/drain" :handler #'releases/drain-handler}
    {:method :post :path "/api/logout"           :handler #'logout-handler           :body :small}
    {:method :post :path "/api/client-reactor-failure"
     :handler #'client-failure-http/handler :body :small}
@@ -1512,6 +1516,7 @@
    {:method :post :path "/desktop/token"        :handler #'desktop-auth/token-handler   :body :small}
    {:method :get  :path "/api/desktop/feed"     :handler #'update-feed/feed-handler}
    {:method :post :path "/api/desktop/id-block" :handler #'desktop-auth/id-block-handler :body :small}
+   {:method :post :path "/api/announcements"    :handler #'announcements/handler :body :small}
    {:method :post :path "/api/sync/meta"        :handler #'sync-server/meta-handler     :body :small}
    {:method :post :path "/api/sync/graves"      :handler #'sync-server/graves-handler   :body :small}
    {:method :post :path "/api/sync/upload"      :handler #'sync-server/upload-handler   :body :small}

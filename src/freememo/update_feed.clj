@@ -30,6 +30,7 @@
             [freememo.desktop-link :as link]
             [freememo.launch-env :as launch-env]
             [freememo.release-version :as release-version]
+            [freememo.release-order :as order]
             [freememo.local-http :as lhttp]
             [freememo.peer :as peer]
             [taoensso.telemere :as tel])
@@ -46,22 +47,8 @@
 
 ;; ── Pure parts ─────────────────────────────────────────────────────
 
-(defn parse-version
-  "Post: a vector of numbers for \"2026.11.512\", or nil when `v` is not dotted numbers."
-  [v]
-  (when (and (string? v) (re-matches #"\d+(\.\d+)*" (str/trim v)))
-    (mapv parse-long (str/split (str/trim v) #"\."))))
-
-(defn newer?
-  "True when `candidate` is a later version than `current`. A version that does
-   not parse is never newer, so a bad feed shows nothing."
-  [candidate current]
-  (let [a (parse-version candidate) b (parse-version current)]
-    (boolean
-      (and a b
-        (let [n (max (count a) (count b))
-              pad #(into % (repeat (- n (count %)) 0))]
-          (pos? (compare (pad a) (pad b))))))))
+(def parse-version order/parse-version)
+(def newer? order/newer?)
 
 (defn os-key
   "Post: \"macos\", \"windows\" or \"linux\" for the OS of this JVM."

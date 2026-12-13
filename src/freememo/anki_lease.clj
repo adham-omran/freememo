@@ -30,17 +30,12 @@
    slept past the ttl and woke after another tab claimed — from writing progress
    into, or releasing, the run that replaced it.
 
-   Requires only `freememo.user-state` and `freememo.anki-subtree-request`
-   (which requires nothing), so `freememo.activity-registry` can read it without
-   pulling the activity writer into a cycle.
-
-   One JVM only. The lease cannot see a run on the other color. `deploy.sh`
-   therefore waits before the Caddy flip while an `anki-reconcile` activity row
-   is live, because the flip closes the driving tab's WebSocket. The wait has a
-   cap (`DEPLOY_SYNC_WAIT_SECONDS`), and a run still live at the cap is cut.
-   During the wait Caddy still routes every tab to the old color, so a run that
-   starts then takes its lease there and extends the wait, up to the cap."
+   When two hosted slots share a database, they also share an expiring
+   claim on the user row. Every checkpoint verifies ownership there."
   (:require
+   [freememo.db :as db]
+   [freememo.launch-env :as launch-env]
+   [next.jdbc :as jdbc]
    [freememo.anki-subtree-request :as subtree]
    [freememo.user-state :as us]))
 
@@ -53,6 +48,27 @@
    and the lease would disagree about it. `anki_lease_test` asserts the
    equality."
   60000)
+
+(defn- shared? [] (some? (launch-env/getenv "FREEMEMO_SLOT")))
+
+(defn- claim-slot! [user-id run-id]
+  (or (not (shared?))
+      (jdbc/execute-one! db/ds
+        ["UPDATE users SET anki_run_id = ?, anki_run_until = now() + ? * interval '1 millisecond'
+          WHERE id = ? AND (anki_run_until IS NULL OR anki_run_until <= now())
+          RETURNING id" run-id ttl-ms user-id])))
+
+(defn- renew-slot! [user-id run-id]
+  (or (not (shared?))
+      (jdbc/execute-one! db/ds
+        ["UPDATE users SET anki_run_until = now() + ? * interval '1 millisecond'
+          WHERE id = ? AND anki_run_id = ? RETURNING id" ttl-ms user-id run-id])))
+
+(defn- free-slot! [user-id run-id]
+  (when (shared?)
+    (jdbc/execute-one! db/ds
+      ["UPDATE users SET anki_run_id = NULL, anki_run_until = NULL
+        WHERE id = ? AND anki_run_id = ?" user-id run-id])))
 
 (defn- now-ms [] (System/currentTimeMillis))
 
@@ -143,31 +159,34 @@
    (let [a (lease-atom user-id)
          run-id (str (random-uuid))
          k (subtree/work-key root-id)]
-     (loop []
-       (let [old @a
-             now (now-ms)]
-         (if (live? (some-> (entry old) val) now)
-           :busy
-           (let [lease {:run-id run-id :root-id root-id :phase "scanning"
-                        :done nil :total nil :heartbeat-at now :cancel? false
-                        :activity-floor activity-floor}]
-             ;; `{k lease}`, not `assoc`: an expired lease under the OTHER key
-             ;; (a dead branch run, say) must not survive as a second entry.
-             (if (compare-and-set! a old {k lease})
-               (do
-                 (reset! (us/get-atom user-id :anki-run-cancellers)
-                   {k (fn [] (request-cancel! user-id run-id))})
-                 (swap! (us/get-atom user-id :anki-run-errors) dissoc k)
-                 (swap! (us/get-atom user-id :anki-run-results) dissoc k)
-                 (us/work-started! user-id)
-                 {:run-id run-id})
-               (recur)))))))))
+     (if-not (claim-slot! user-id run-id)
+       :busy
+       (loop []
+         (let [old @a
+               now (now-ms)]
+           (if (and (not (shared?)) (live? (some-> (entry old) val) now))
+             :busy
+             (let [lease {:run-id run-id :root-id root-id :phase "scanning"
+                          :done nil :total nil :heartbeat-at now :cancel? false
+                          :activity-floor activity-floor}]
+               ;; `{k lease}`, not `assoc`: an expired lease under the OTHER key
+               ;; (a dead branch run, say) must not survive as a second entry.
+               (if (compare-and-set! a old {k lease})
+                 (do
+                   (reset! (us/get-atom user-id :anki-run-cancellers)
+                     {k (fn [] (request-cancel! user-id run-id))})
+                   (swap! (us/get-atom user-id :anki-run-errors) dissoc k)
+                   (swap! (us/get-atom user-id :anki-run-results) dissoc k)
+                   (us/work-started! user-id)
+                   {:run-id run-id})
+                 (recur))))))))))
 
 (defn heartbeat!
   "Prove `run-id`'s driver is alive.
    Post: :ok with `heartbeat-at` advanced, or :not-owner with nothing changed."
   [user-id run-id]
-  (if (update-owned! user-id run-id #(assoc % :heartbeat-at (now-ms)))
+  (if (and (renew-slot! user-id run-id)
+           (update-owned! user-id run-id #(assoc % :heartbeat-at (now-ms))))
     :ok
     :not-owner))
 
@@ -182,9 +201,10 @@
          :cancel — recorded, the user cancelled, stop before the next batch;
          :not-owner — `run-id` lost the lease, nothing recorded, stop."
   [user-id run-id progress]
-  (if-some [lease (update-owned! user-id run-id
-                    #(merge % (select-keys progress [:phase :done :total])
-                       {:heartbeat-at (now-ms)}))]
+  (if-some [lease (when (renew-slot! user-id run-id)
+                    (update-owned! user-id run-id
+                      #(merge % (select-keys progress [:phase :done :total])
+                         {:heartbeat-at (now-ms)})))]
     (if (:cancel? lease) :cancel :continue)
     :not-owner))
 
@@ -220,7 +240,7 @@
              (let [old @a]
                (if (= run-id (:run-id (get old k)))
                  (if (compare-and-set! a old (dissoc old k))
-                   :released
+                   (do (free-slot! user-id run-id) :released)
                    (recur))
                  :not-owner)))))
        :not-owner)

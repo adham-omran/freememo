@@ -4,6 +4,7 @@
    [hyperfiddle.electric-dom3 :as dom]
    [freememo.getting-started :as getting-started]
    [freememo.getting-started-steps :as steps]
+   [freememo.learn-resume :as resume]
    [freememo.loading :as loading]
    [freememo.navigation :as nav]
    [freememo.schedule :as sched]
@@ -127,6 +128,7 @@
                   getting-started]} summary
           new-user? (zero? total-count)
           has-due? (pos? queue-count)
+          checkpoint (resume/offer user-id (e/watch resume/!revision))
           checklist (steps/checklist getting-started)
           ;; The checklist's first step is the import call to action, so a
           ;; new user with the checklist open sees no second one (2.6).
@@ -156,13 +158,14 @@
               (dom/On "click" (fn [e] (.preventDefault e) (navigate! :learn)) nil))
             (dom/text (str " across " total-count " total"))))
 
-        (when-not checklist-imports?
+        (when (or checkpoint (not checklist-imports?))
           (dom/button
             (dom/props {:class "btn btn-primary"
                         :style {:width "100%" :padding "14px 0" :font-size "16px" :font-weight "600"
                                 :border-radius "var(--radius-md)" :margin-bottom "8px"}})
             (dom/text
               (cond
+                checkpoint (resume/label checkpoint)
                 (and new-user? (not configured?)) "Set Up API Key"
                 new-user? "Import Your First Document"
                 has-due? "Continue Learning"
@@ -170,9 +173,10 @@
             (dom/On "click"
               (fn [_]
                 (cond
+                  checkpoint (resume/resume! checkpoint navigate!)
                   (and new-user? (not configured?)) (navigate! :settings)
                   new-user? (navigate! :import)
-                  has-due? (navigate! :viewer (nav/nav-learn-session))
+                  has-due? (resume/start! navigate!)
                   :else (navigate! :library)))
               nil)))
 

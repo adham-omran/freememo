@@ -198,6 +198,7 @@
                           source instance may not have completed. Carrying them
                           would tell the target instance to delete notes in a
                           collection it has never synced with"
+   :learn_session_queues "only the original browser can resume a Learn Session"
    :activities "in-flight and historical operation state of ONE deployment, the
                 same reason `upload_sessions` is excluded. An in-flight row
                 carries a `work_key` naming work no process on the target is
@@ -267,7 +268,7 @@
    ;; peer-local or server-only
    :comprehension_cycles 7 :comprehension_submissions 7 :comprehension_gaps 7
    :comprehension_followups 7 :comprehension_scans 7
-   :users 7 :app_migrations 7 :user_events 7 :credit_orders 7
+   :users 7 :app_migrations 7 :user_events 7 :credit_orders 7 :learn_session_queues 7
    :credit_transactions 7 :undo_log 7 :upload_sessions 7 :kg_staged_triples 7
    :anki_card_states 7 :anki_deck_configs 7 :kg_sessions 7 :kg_answers 7
    :account_imports 7 :account_import_ids 7 :anki_note_tombstones 7

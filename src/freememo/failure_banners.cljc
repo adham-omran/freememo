@@ -268,8 +268,7 @@
           (case (e/server (e/Offload #(retry!* user-id id))) (t)))))))
 
 (e/defn RestartAction
-  "Restart into the downloaded App Update. The token never spends: the server
-   exits, so the button keeps saying \"Restarting…\" until the tab reloads."
+  "Request a restart. The user can retry if another tab is busy."
   []
   (e/client
     (dom/button

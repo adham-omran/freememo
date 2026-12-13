@@ -151,11 +151,8 @@
   nil)
 
 (defn- stale-client?
-  "Whether this failure is the deploy-triggered reload, which owns its own exit.
-
-   `reload-when-stale` logs its own line and reloads the page, so neither a
-   banner nor a second console error belongs to this case. Returns false for a
-   plain JS error, because `ex-data` is nil there."
+  "The update handler owns this exit. It can offer draft recovery before
+   reloading, so the generic failure banner must stay out of its way."
   [error]
   (= ::electric-client/stale-client (:hyperfiddle.electric/type (ex-data error))))
 
@@ -163,6 +160,8 @@
   "Close codes after which Electric never reconnects: 1011 is a server process
    crash and 1012 a program mismatch."
   #{1011 1012})
+
+(defonce !before-disconnect (atom nil))
 
 (defonce ^:private !electric-close-handler (atom nil))
 
@@ -246,6 +245,7 @@
                          (send-failure! termination error)))]
     (observe-electric-socket!
       (fn [event]
+        (when-let [capture! @!before-disconnect] (capture!))
         (when (and (server-terminated-codes (.-code event))
                 (not @!deliberate-stop?))
           (js/console.error "Electric socket closed by the server"

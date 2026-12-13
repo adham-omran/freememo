@@ -12,6 +12,7 @@
    [freememo.motion :as motion]
    [freememo.rich-text-editor :as editor]
    [freememo.session-card :as session-card]
+   [freememo.learn-resume :as resume]
    [freememo.save-first :as save-first
     :refer [pending-edit mark-edit-saved! hold-editor! release-editor!
             editor-body-kind? next-gate-closed? tap-next! advanced!]]
@@ -79,6 +80,7 @@
                             nil)
                     [t _error] (e/Token event)]
                 (when t
+                  (dom/props {:aria-busy "true"})
                   (let [result (e/server
                                  (e/Offload
                                    #(postpone-topic* user-id (:topic-id event)
@@ -117,6 +119,7 @@
           (dom/button
             (dom/props {:class "btn btn-primary"
                         :disabled busy
+                        :aria-busy (when busy "true")
                         :style {:padding "8px 28px" :font-size "15px" :font-weight "600"
                                 :opacity (if busy "0.5" "1")
                                 :cursor (if busy "not-allowed" "pointer")}})
@@ -170,22 +173,50 @@
     {:origin :learn}
     {:origin :learn :on-done! #(swap! !queue-idx inc)}))
 
-(e/defn LearnSession [user-id enc-key queue-vec !queue-idx navigate! llm-enabled?]
+(defn open-session!* [user-id request]
+  #?(:clj (db/open-learn-session! user-id request)))
+
+(defn finish-session!* [user-id session-id]
+  #?(:clj (db/finish-learn-session! user-id session-id)))
+
+(e/defn LearnSession [user-id enc-key navigate! llm-enabled?]
   (e/client
-    (let [idx (e/watch !queue-idx)
-          ;; queue-vec is a server-sited value (form binding in ViewerContent)
-          ;; — consume it only inside (e/server ...) so the full queue never
-          ;; crosses the wire; one row crosses per review step.
-          total (e/server (count queue-vec))
-          branch-done? (>= idx total)]
+    (e/on-unmount resume/unmount!)
+    ;; Freeze the queue once. A refresh during Next must not reorder the
+    ;; queue or cancel the save. Only the current row crosses the wire.
+    (let [request (e/snapshot (resume/request! user-id))
+          cursor (select-keys request [:session-id :index])
+          session (e/server (e/Offload #(open-session!* user-id cursor)))
+          session-id (e/server (:session-id session))
+          error (e/server (:error session))
+          queue-vec (e/server (:rows session))
+          !queue-idx (atom 0)
+          idx (e/watch !queue-idx)
+          total (e/server (:total session))
+          branch-done? (>= idx (e/server (count queue-vec)))]
       ;; A card opened in this session shows no more once it ends (D8).
       (e/on-unmount session-card/reset-session!)
       (dom/div
         (dom/props {:style {:height "100%" :display "flex" :flex-direction "column" :overflow "hidden"}})
 
-        (if branch-done?
+        (cond
+          error
+          (dom/div
+            (PageTitle user-id [:label :learn])
+            (if (e/server (:missing? session))
+              (resume/finished! user-id (:session-id request))
+              (resume/unmount!))
+            (dom/p (dom/props {:role "alert"}) (dom/text error))
+            (dom/button
+              (dom/props {:class "btn btn-primary"})
+              (dom/text "Back to Overview")
+              (dom/On "click" (fn [_] (navigate! :learn)) nil)))
+
+          branch-done?
           ;; All done
           (dom/div
+            (resume/finished! user-id session-id)
+            (e/drain (e/server (e/Offload #(finish-session!* user-id session-id))))
             (dom/props {:style {:flex "1" :display "flex" :flex-direction "column"
                                 :align-items "center" :justify-content "center" :gap "16px"}})
             (dom/div
@@ -206,11 +237,7 @@
                   (case (t) (navigate! :learn)))))
             (PageTitle user-id [:label :learn]))
 
-          ;; Active topic
-          ;; All three reads of `item` are server-sited. The row carries the
-          ;; topic's content prefix, so a client-scope read of any one of them
-          ;; pulled that text across on every review step — and only the kind
-          ;; and the id are ever used here.
+          :else
           (let [item (e/server (nth queue-vec idx nil))
                 item-present? (e/server (some? item))
                 kind (e/server (:topics/kind item))
@@ -218,6 +245,8 @@
                 queue-ctx (learn-queue-ctx (= kind "pdf") !queue-idx)]
 
             (when item-present?
+              (resume/checkpoint! user-id request session-id
+                (e/server (get item :index idx)) total topic-id)
               (dom/div
                 (dom/props {:style {:flex "1" :min-height "0" :display "flex" :flex-direction "column" :overflow "hidden"}})
                 (dom/div
@@ -225,7 +254,7 @@
                   (TopicPage user-id enc-key topic-id
                     navigate!
                     llm-enabled?
-                    queue-ctx nil nil)
+                    queue-ctx (resume/initial-page request topic-id) nil)
                   ;; TopicPage stays mounted across items, so the next topic is
                   ;; a new key on this node, not a mount. The bar below stays
                   ;; still. Last form: an effect gates no frame.
