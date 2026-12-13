@@ -450,7 +450,7 @@
                                        m))
                              r (get html-columns table []))))})))
 
-(defn- chapter-history? [history]
+(defn chapter-history? [history]
   ;; The enclosing schedule is the only identity. Never carry embedded IDs
   ;; that could refer to a different item after the target issues new IDs.
   (try
@@ -459,6 +459,7 @@
                    "next_review_at_before" "last_review_at_before" "priority_before"}]
       (and (vector? events)
            (every? #(and (map? %) (every? fields (keys %))
+                         (or (nil? (get % "event_at")) (string? (get % "event_at")))
                          (#{"advance" "postpone"} (get % "event_type")))
              events)))
     (catch Exception _ false)))

@@ -107,6 +107,13 @@
    :kg_questions {:clock "fsrs_last_review" :columns :fsrs}
    :card_schedules {:clock "last_review" :columns :all}})
 
+(def chapter-review-columns
+  "One Learn state on study_schedules. Its clock is the last history event,
+   since Postpone leaves chapter_last_review_at unchanged. archived_at stays
+   with the plan so a concurrent review cannot undo a pause."
+  ["chapter_priority" "chapter_interval_days" "chapter_a_factor"
+   "chapter_next_review_at" "chapter_last_review_at" "chapter_history"])
+
 (def watermark-columns
   "Class 5 counters (1.6). They take the maximum of both peers."
   {:occlusion_groups ["next_ordinal"]})
