@@ -40,6 +40,32 @@
                 (assert (= 14 (get-in repaired [:rows 1 :end])))
                 (assert (= ["7" "7" "" "" "4" "25" "60" "100"] (mapv :from entries)))
                 (assert (every? :boundary-error (take 5 (rest (chapter/outline-rows book entries {})))))))))
+  (.then
+    (fn [_]
+      (check! "broken"
+        (fn [original]
+          (let [edited (-> (chapter/detected chapter/initial-state original)
+                         (chapter/restructure book 0 [:merge-start 1])
+                         (chapter/correct book 0 {:title "Tide pools"})
+                         (chapter/inspect 5))
+                failed (chapter/detected edited {:failed? true})
+                rows #(chapter/draft book %)]
+            (assert (= (rows edited) (rows failed)))
+            (assert (= (:labels original) (get-in failed [:outline :labels])))
+            (check! "nested"
+              (fn [late]
+                (let [retried (chapter/detected failed late)
+                      reset (chapter/reset-outline retried)]
+                  (assert (= (rows edited) (rows retried)))
+                  (doseq [pending [reset (chapter/change-input retried {:depth "1"})
+                                   (chapter/change-input retried {:text "10,30"})]]
+                    (assert (:pending pending))
+                    (assert (= (rows edited) (rows (chapter/keep-edits pending)))))
+                  (let [accepted (chapter/replace-rows reset)
+                        restored (chapter/undo accepted)]
+                    (assert (= ["1" "7" "25" "60" "100"] (mapv :from (rows accepted))))
+                    (assert (= (rows edited) (rows restored)))
+                    (assert (= 5 (:current restored))))))))))))
   (.then #(check! "scan" (fn [result] (assert (empty? (:levels result))) (assert (nil? (:suggested result))))))
   (.then #(outline/read! #js {:getOutline (fn [] (js/Promise.reject (js/Error. "Broken outline")))
                               :getPageLabels (fn [] (js/Promise.resolve #js ["i"]))} book))

@@ -129,14 +129,16 @@
       checked
       (let [p (number-of (:from row))
             valid? (and p (<= 1 p total) (pages p))
+            duplicate (seen p)
             error (cond
                     (not valid?) (str "Missing or invalid start. Enter an available page from 1 to " total " or omit this start.")
-                    (seen p) (str "Same start as “" (seen p) "”. Move or omit a start.")
-                    (< p high) (str "Starts before “" (seen high) "”. Move or omit a start."))]
+                    duplicate (str "Same start as “" (:title duplicate) "”. Merge, move or omit a start.")
+                    (< p high) (str "Starts before “" (:title (seen high)) "”. Move or omit a start."))]
         (recur more
-          (if (and valid? (not (seen p))) (assoc seen p (:title row)) seen)
+          (if (and valid? (not (seen p))) (assoc seen p (select-keys row [:id :title])) seen)
           (if valid? (max high p) high)
-          (conj checked (assoc row :boundary-error error)))))))
+          (conj checked (cond-> (assoc row :boundary-error error)
+                          duplicate (assoc :duplicate-of duplicate))))))))
 
 (defn outline-rows [{:keys [total] :as book} entries edits]
   (let [starts (check-starts book (->> entries
@@ -164,7 +166,8 @@
 (defn detected [state result]
   (let [ready (dissoc state :loading?)]
     (if (:failed? result)
-      (-> ready (assoc :failed? true) (assoc-in [:outline :labels] (:labels result)))
+      (cond-> (assoc ready :failed? true)
+        (seq (:labels result)) (assoc-in [:outline :labels] (:labels result)))
       (cond-> (assoc ready :outline result :failed? false)
         (and (:suggested result) (empty? (:edits state)) (not (:touched? state)))
         (assoc-in [:input :depth] (str (:suggested result)))))))
@@ -174,22 +177,44 @@
                      (if (:depth change) {:text ""} {:depth ""}) change)
         protect? (or (:custom state) (seq edits) (and (seq (:text input)) (seq (:depth next-input))))
         touched (assoc state :touched? true)]
-    (if (and protect? (not= next-input input))
-      (assoc touched :pending next-input)
-      (-> touched (assoc :input next-input) (dissoc :pending :current :undo :field :choices)))))
+    (cond
+      (= next-input input) (dissoc state :pending)
+      protect? (assoc touched :pending next-input)
+      :else (-> touched (assoc :input next-input)
+              (dissoc :pending :current :undo :field :choices :base-outline)))))
+
+(def ^:private proposal-keys [:input :custom :edits :current :base-outline])
+
+(defn undo [state]
+  (if-let [previous (:undo state)]
+    (merge (apply dissoc state :undo :field :pending :choices proposal-keys) previous)
+    state))
+
+(defn- remember [state]
+  ;; Bookmark ids are local to a detection result. Pin the source of the
+  ;; current proposal (and its undo snapshot) while a retry recovers a new one.
+  (let [pinned (cond-> state
+                 (seq (get-in state [:input :depth]))
+                 (assoc :base-outline (or (:base-outline state) (:outline state))))]
+    (assoc (dissoc pinned :field) :undo (select-keys pinned proposal-keys) :touched? true)))
+
+(defn keep-edits [state]
+  (dissoc state :pending))
 
 (defn replace-rows [state]
-  (-> state (assoc :input (:pending state)) (dissoc :pending :edits :custom :current :undo :field :choices)))
+  (-> (remember state)
+    (assoc :input (:pending state))
+    (dissoc :pending :edits :custom :current :base-outline :choices)))
 
 (defn reset-outline [{:keys [outline input] :as state}]
   (let [level (or (not-empty (:depth input)) (:suggested outline)
                 (-> outline :levels first :depth))]
     (assoc state :pending (assoc (:input initial-state) :depth (str level)))))
 
-(defn- input-rows [book {:keys [input outline edits]}]
+(defn- input-rows [book {:keys [input outline base-outline edits]}]
   (let [{:keys [mode text depth]} input]
     (if (seq depth)
-      (let [level (first (filter #(= depth (str (:depth %))) (:levels outline)))]
+      (let [level (first (filter #(= depth (str (:depth %))) (:levels (or base-outline outline))))]
         (outline-rows book (:entries level) edits))
       (when (seq text)
         (mapv (fn [i row] (merge row {:id i} (get edits i)))
@@ -230,16 +255,6 @@
       (and end (adjacent? row (get rows (inc i))))
       (assoc-in [(inc i) :from] (str (inc end))))))
 
-(def ^:private proposal-keys [:input :custom :edits :current])
-
-(defn undo [state]
-  (if-let [previous (:undo state)]
-    (merge (apply dissoc state :undo :field :pending :choices proposal-keys) previous)
-    state))
-
-(defn- remember [state]
-  (assoc (dissoc state :field) :undo (select-keys state proposal-keys) :touched? true))
-
 (defn correct [state book id edit]
   ;; During one field edit, infer adjacency from the original proposal.
   ;; A partial number may temporarily close a gap or blank a shared cut.
@@ -278,6 +293,12 @@
                (save (splice rows i 1 [(assoc row :to (str (dec a)))
                                        (assoc added :to (:to row) :included? (:included? row))]) id)
                state)
+      :merge-start
+      (let [other (first (filter #(= a (:id %)) rows))]
+        (if (or (= a (get-in row [:duplicate-of :id]))
+                (= id (get-in other [:duplicate-of :id])))
+          (-> (correct state book a {:omit? true}) (inspect id))
+          state))
       :merge (if (adjacent? row next-row)
                (save (splice rows i 2 [(assoc row :to (:to next-row))]) id)
                state))))

@@ -330,3 +330,18 @@
   (let [rows (assoc-in june-rows [0 :override] "2030-05-28")
         result (chapter/plan-dates "2030-06-01" "2030-06-10" #{} rows)]
     (is (nil? (get-in result [:chapters 1 :first-learn])))))
+
+(deftest duplicate-merge-keeps-the-chosen-row-and-undo-restores-both
+  (let [outline (chapter/outline book [{:depth 2 :page 7 :title "Part"}
+                                       {:depth 2 :page 7 :title "Shore"}
+                                       {:depth 2 :page 25 :title "Tides"}])
+        original (-> (chapter/detected chapter/initial-state outline)
+                   (chapter/correct book 1 {:included? false})
+                   (chapter/inspect 0))
+        merged (chapter/restructure original book 1 [:merge-start 0])
+        restored (chapter/undo merged)]
+    (is (= [["Front matter" 1 6 false] ["Shore" 7 24 false] ["Tides" 25 100 true]]
+          (mapv (juxt :title :start :end :included?) (:rows (proposal merged)))))
+    (is (= 1 (:current merged)))
+    (is (= (proposal original) (proposal restored)))
+    (is (= 0 (:current restored)))))
