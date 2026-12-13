@@ -14,6 +14,16 @@
 (def ^:private october-campaign-ids
   [:active-study-session :new-getting-started :lapsed-why-stopped])
 
+(def ^:private december-campaign-ids
+  [:active-study-session-2026-12 :new-getting-started-2026-12
+   :lapsed-why-stopped-2026-12])
+
+(def ^:private group-campaign-ids
+  (into october-campaign-ids december-campaign-ids))
+
+(defn- recipients [campaign-ids]
+  (mapcat #(get-in outreach/campaigns [% :recipient-ids]) campaign-ids))
+
 (deftest every-body-greets-links-and-ends-with-the-footer
   (doseq [[id {:keys [body]}] outreach/campaigns]
     (testing (name id)
@@ -44,26 +54,38 @@
           (get-in outreach/campaigns [:booking-link :event-type])))))
 
 (deftest october-campaigns-share-no-recipient
-  (let [ids (mapcat #(get-in outreach/campaigns [% :recipient-ids])
-              october-campaign-ids)]
+  (let [ids (recipients october-campaign-ids)]
     (is (= (count ids) (count (set ids))))
     (is (= 30 (count ids)))))
+
+(deftest december-campaigns-reach-only-users-october-did-not
+  ;; plans/group-outreach-2026-12.md: 24 users who signed up after the October
+  ;; lists were fixed. A user in both waves would get the same text twice.
+  (let [ids (recipients december-campaign-ids)]
+    (is (= (count ids) (count (set ids))))
+    (is (= 24 (count ids)))
+    (is (empty? (filter (set (recipients october-campaign-ids)) ids)))))
+
+(deftest december-campaigns-reuse-the-october-texts
+  (doseq [[dec oct] (map vector december-campaign-ids october-campaign-ids)]
+    (is (= (select-keys (get outreach/campaigns oct) [:subject :body])
+          (select-keys (get outreach/campaigns dec) [:subject :body])))))
 
 (deftest month-name-reads-both-timestamp-types
   (let [t (LocalDateTime/of 2026 9 18 20 42)]
     (is (= "September" (outreach/month-name t)))
     (is (= "September" (outreach/month-name (java.sql.Timestamp/valueOf t))))))
 
-(deftest october-bodies-name-no-settings-preference
+(deftest group-bodies-name-no-settings-preference
   ;; No Settings preference controls outreach mail, so no footer may claim one.
-  (doseq [id october-campaign-ids]
+  (doseq [id group-campaign-ids]
     (let [text ((get-in outreach/campaigns [id :body]) addressee)]
       (is (not (str/includes? text "Settings")))
       (is (str/ends-with? text
             "\n\n---\nYou're receiving this because you signed up for FreeMemo.")))))
 
-(deftest october-campaigns-have-no-open-items
-  (doseq [id october-campaign-ids]
+(deftest group-campaigns-have-no-open-items
+  (doseq [id group-campaign-ids]
     (is (empty? (get-in outreach/campaigns [id :open-items])))))
 
 (deftest a-campaign-with-open-items-sends-nothing
