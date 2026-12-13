@@ -9785,13 +9785,23 @@
 (def ^:private topic-eligible (str " FROM topics t " topic-filter))
 (def ^:private topic-due " AND (t.next_review_at IS NULL OR t.next_review_at::date<=CURRENT_DATE)")
 
-(def ^:private chapter-eligible
-  " FROM study_schedules c JOIN topics t ON t.id=c.root_topic_id AND t.user_id=c.user_id
-    JOIN topic_files f ON f.topic_id=t.id AND f.role='main'
-    WHERE c.user_id=? AND c.archived_at IS NULL AND c.chapter_name IS NOT NULL
-      AND c.chapter_next_review_at IS NOT NULL AND c.first_page>0 AND c.last_page>=c.first_page
-      AND t.kind='pdf' AND t.parent_id IS NULL AND t.staged_delete_id IS NULL
-      AND NOT t.dismissed AND octet_length(f.file_data)>0")
+(defn- chapter-selection [date-condition]
+  (str " FROM study_schedules c JOIN topics t ON t.id=c.root_topic_id AND t.user_id=c.user_id
+         JOIN topic_files f ON f.topic_id=t.id AND f.role='main'
+         WHERE c.user_id=? AND c.chapter_name IS NOT NULL
+           AND c.first_page>0 AND c.last_page>=c.first_page
+           AND t.kind='pdf' AND t.parent_id IS NULL AND "
+    (str/join " AND "
+      (learn-queue/chapter-conditions
+        {:unarchived "c.archived_at IS NULL"
+         :visible "t.status IS DISTINCT FROM 'hidden'"
+         :undismissed "NOT t.dismissed"
+         :unstaged "t.staged_delete_id IS NULL"
+         :pdf-present "octet_length(f.file_data)>0"
+         :in-window date-condition}))))
+
+(def ^:private chapter-eligible (chapter-selection "c.chapter_next_review_at IS NOT NULL"))
+(def ^:private chapter-due (chapter-selection "c.chapter_next_review_at::date<=CURRENT_DATE"))
 
 (def ^:private learn-items
   ;; A book's own review date and completion never gate its chapters.
@@ -9829,7 +9839,7 @@
                         WHERE p.parent_id=t.id AND p.user_id=t.user_id AND p.kind='page'
                           AND p.staged_delete_id IS NULL AND p.status IS DISTINCT FROM 'done'
                           AND p.page_number BETWEEN c.first_page AND c.last_page) AS page"
-           chapter-eligible " AND c.chapter_next_review_at::date<=CURRENT_DATE AND c.id=ANY(?)"
+           chapter-due " AND c.id=ANY(?)"
            (when lock? " FOR UPDATE OF t,c,f"))
          user-id (int-array ids)] {:builder-fn rs/as-unqualified-maps}))))
 

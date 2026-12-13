@@ -37,6 +37,13 @@
               (= :chapter (first item))])
     rows))
 
+(defn chapter-conditions
+  "All conditions must hold. The database supplies SQL predicates so counts,
+   frozen sessions and locked actions filter at the same boundary. The date
+   window belongs to the repetition, independent of progress and deadline."
+  [{:keys [unarchived visible undismissed unstaged pdf-present in-window]}]
+  [unarchived visible undismissed unstaged pdf-present in-window])
+
 (defn- chapter-conflict
   "Current is the owned, active, due chapter read under lock, or nil.
    A changed range needs a second action against the new bounds."
