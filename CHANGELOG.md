@@ -9,6 +9,34 @@ Format contract (see freememo.changelog):
   `### Technical` never leaves the repo — put developer-facing notes there.
 -->
 
+## v20261213-88ad54a0
+
+### For users
+
+- **Choose when to update.** When you see **Update available**, select
+  **Later** to keep studying. Open Settings and select **Reload** when
+  you are ready. FreeMemo waits for edits to save and tasks to finish.
+- **What’s new.** Save release notes for a break. The New badge marks unread updates. Open What’s new in the sidebar. Choose Later to keep the notes unread. Open them again and choose Got it to clear the badge.
+- **Catch up on changes.** After an update, FreeMemo shows new release
+  notes when you have a break in your work. Select **History** to read
+  older notes. On your first visit, open **What’s new** to read the
+  latest notes.
+
+### Known issues
+
+- **Tabs in the background.** After 15 minutes in the background, a tab
+  can update when you return. FreeMemo saves your place in Learn first.
+
+### Technical
+
+- **Hosted updates.** The release router keeps existing tabs on their
+  original server. The next deployment waits for a free server.
+- **Local updates.** Each open tab must confirm that it can restart.
+  If a tab disconnects or declines, the other tabs can continue working.
+- **Release notes.** The build includes the user sections of this file.
+  Each account records which notes FreeMemo displayed and which notes
+  the user marked as read.
+
 ## v20261213-ca2af5e5
 
 ### For users
