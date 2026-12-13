@@ -16,6 +16,12 @@
             [freememo.pdf-viewer :as viewer]
             #?(:clj [freememo.db :as db])))
 
+#?(:clj
+   (defn- preview-plan [{:study_schedules/keys [id root_topic_id first_page last_page target_date]}]
+     ;; The existing Schedule form creates ordinary plans without repetitions.
+     {:id id :root root_topic_id :start first_page :end last_page
+      :open-ended? (nil? last_page) :deadline target_date :repetitions? false}))
+
 (defn inventory [user-id root]
   #?(:clj
      (try
@@ -24,11 +30,13 @@
                (db/topic-file-exists? root))
            (let [pages (into #{} (comp (map :page-number) (filter pos-int?))
                          (db/get-schedule-pages user-id root nil nil))]
-             {:title (or (:topics/title topic) "Untitled PDF")
+             {:root root
+              :plans (mapv preview-plan (db/active-study-schedules-for-root user-id root))
+              :title (or (:topics/title topic) "Untitled PDF")
               :total (reduce max 0 pages) :pages pages})
            {:error "This PDF is unavailable."}))
        (catch Exception _
-         {:error "The page list is unavailable. Close the preview and try again."}))
+         {:error "The page list or schedules are unavailable. Close the preview and try again."}))
      :cljs nil))
 
 (defn detect! [doc book !state _attempt]
@@ -239,15 +247,55 @@
             (Action "Merge with next" (str "Merge with next chapter, " (:title following)) false
               #(swap! !state chapter/restructure book id :merge))))))))
 
-(e/defn Strip [rows total current]
+(e/defn Strip [rows total current skipped]
   (dom/div
     (dom/props {:class "chapter-strip" :aria-hidden "true"})
     (e/for-by :id [row rows]
       (dom/div
-        (dom/props {:class (str (when (:included? row) "chapter-included")
+        (dom/props {:class (str (when (and (:included? row) (not (contains? skipped row))) "chapter-included")
                              (when (= current (:id row)) " chapter-marked"))
                     :style {:left (str (* 100 (/ (dec (:start row)) total)) "%")
                             :width (str (* 100 (/ (:length row) total)) "%")}})))))
+
+(defn- chapter-names [rows]
+  (str/join ", " (map #(str (:title %) " (" (span-text [(:start %) (:end %)]) ")") rows)))
+
+(e/defn Overlaps [!state book result]
+  (let [{:keys [intersections skipped kept archived unresolved]} result]
+    (when (seq intersections)
+      (dom/div
+        (dom/h4 (dom/text "Existing schedules"))
+        (dom/p (dom/text "Keep preserves the schedule and any repetitions. Archive pauses any repetitions. A replacement starts with fresh Learn history."))
+        (dom/div
+          (e/for-by :id [plan intersections]
+            (let [{:keys [id title start end deadline choice affected exact? repetitions?]} plan
+                  label (str (or title "PDF pages") " " (span-text [start end])
+                          (when (:open-ended? plan) " (to the end)") " · Due " deadline)]
+              (dom/div
+                (e/for [[t edit] (fields/RadioGroup! :choice (some-> choice name)
+                                   [["keep" "Keep"] ["archive" "Archive"]]
+                                   (str "chapter-plan-" id) label)]
+                  (case (swap! !state chapter/choose book id (keyword (:choice edit))) (t)))
+                (dom/p
+                  (dom/text (str (chapter-names affected) ". "
+                              (if exact?
+                                "Exact match. Keep skips the proposed chapter. "
+                                "Keep may count shared pages twice. ")
+                              (when-not repetitions? "No Learn item for this ordinary schedule. ")))
+                  (dom/a
+                    (dom/props {:href (str "/schedule/" id) :target "_blank" :rel "noopener"})
+                    (dom/text (str "Edit existing schedule " id))))))))
+        (dom/div
+          (dom/props {:role "status"})
+          (dom/p (dom/text (str "New schedules (" (count (:new result)) ")"
+                              (when (seq (:new result)) (str " · " (chapter-names (:new result)))))))
+          (dom/p (dom/text (str "Skipped matches (" (count skipped) ")"
+                              (when (seq skipped) (str " · " (chapter-names skipped))))))
+          (dom/p (dom/text (str "Kept " (count kept) " · Archived " (count archived)
+                              (when (seq unresolved)
+                                (str " · Choose Keep or Archive for " (count unresolved) " remaining.")))))
+          (when (empty? (:new result))
+            (dom/p (dom/text "No new chapters remain."))))))))
 
 (e/defn Corrections [!state state book result doc]
   (let [{:keys [rows selected unassigned gaps holes]} result
@@ -269,7 +317,7 @@
           (let [label (str "Add chapter " (span-text [a b]))]
             (Action label label false #(swap! !state chapter/restructure book nil [:add a b])))))
       (when valid?
-        (Strip rows total (:id current))
+        (Strip rows total (:id current) (set (:skipped result)))
         (dom/small (dom/text "The outline marks the chapter you’re inspecting. Stripes show pages left out.")))
       (e/for-by :id [row (when current [current])]
         (Divider !state book row (get rows (dec i)) (get rows (inc i)) valid?))
@@ -284,7 +332,8 @@
           (e/for [[index row] (e/diff-by (comp :id second) (map-indexed vector rows))]
             (ChapterRow !state book index row (:labels (:outline state)) repairing? (= current row)))))
       (when valid?
-        (let [n (count (filter :included? rows))]
+        (let [n (count (:new result))]
+          (Overlaps !state book result)
           (dom/p
             (dom/props {:role "status" :tabindex 0})
             (dom/text (str selected " of " total " pages selected. "
@@ -304,7 +353,7 @@
         {:keys [mode text]} (or pending input)
         starts? (= mode "starts")
         draft (chapter/draft book state)
-        result (chapter/preview book draft)]
+        result (chapter/preview book draft (:choices state))]
     (e/on-unmount cleanup)
     (when-not (:error result)
       (OutlineControls !state state !attempt doc))

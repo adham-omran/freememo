@@ -62,20 +62,50 @@
         :when (<= a b)]
     [a b]))
 
-(defn- checked-preview [{:keys [total] :as book} draft]
-  (let [checked (mark-conflicts (mapv #(check-row book %) draft))
-        included (filter :included? checked)]
+(defn- intersections [{:keys [root total plans]} included choices]
+  (vec
+    (for [plan plans
+          :when (and (= root (:root plan)) (not (:archived? plan)))
+          :let [start (or (:start plan) 1)
+                end (or (:end plan) total)
+                affected (filterv #(and (<= start (:end %)) (<= (:start %) end)) included)]
+          :when (seq affected)]
+      (assoc plan :start start :end end :affected affected
+        :choice (get #{:keep :archive} (get choices (:id plan)))
+        :exact? (and (= start (:start (first affected))) (= end (:end (first affected))))))))
+
+(defn- resolve-plans [book included choices]
+  (let [plans (intersections book included choices)
+        exact-keep? #(and (:exact? %) (= :keep (:choice %)))
+        skipped? (into #{} (mapcat :affected) (filter exact-keep? plans))
+        ;; Keep the exact decision visible so the reader can reverse it.
+        remaining (for [plan plans
+                        :let [affected (if (exact-keep? plan) (:affected plan)
+                                         (filterv (complement skipped?) (:affected plan)))]
+                        :when (seq affected)]
+                    (assoc plan :affected affected))
+        ids (fn [choice] (mapv :id (filter #(= choice (:choice %)) remaining)))]
+    {:intersections (vec remaining) :unresolved (ids nil)
+     :kept (ids :keep) :archived (ids :archive)
+     :new (filterv (complement skipped?) included)
+     :skipped (filterv skipped? included)}))
+
+(defn- checked-preview [{:keys [total] :as book} draft choices]
+  (let [checked (mark-conflicts (mapv #(check-row book %) draft))]
     (if (some :error checked)
       {:rows checked}
-      (let [selected (reduce + (map :length included))]
-        {:rows checked :selected selected :unassigned (- total selected)
-         :holes (gaps total checked)
-         :gaps (gaps total included)}))))
+      (let [result (resolve-plans book (filter :included? checked) choices)
+            selected (reduce + (map :length (:new result)))]
+        (assoc result :rows checked :selected selected :unassigned (- total selected)
+          :holes (gaps total checked)
+          :gaps (gaps total (:new result)))))))
 
-(defn preview [book draft]
-  (if (and (pos-int? (:total book)) (seq (:pages book)))
-    (checked-preview book draft)
-    {:error "This PDF has no schedulable pages."}))
+(defn preview
+  ([book draft] (preview book draft {}))
+  ([book draft choices]
+   (if (and (pos-int? (:total book)) (seq (:pages book)))
+     (checked-preview book draft choices)
+     {:error "This PDF has no schedulable pages."})))
 
 (defn outline [{:keys [pages total]} bookmarks]
   (let [levels (mapv (fn [[depth items]]
@@ -146,10 +176,10 @@
         touched (assoc state :touched? true)]
     (if (and protect? (not= next-input input))
       (assoc touched :pending next-input)
-      (-> touched (assoc :input next-input) (dissoc :pending :current :undo :field)))))
+      (-> touched (assoc :input next-input) (dissoc :pending :current :undo :field :choices)))))
 
 (defn replace-rows [state]
-  (-> state (assoc :input (:pending state)) (dissoc :pending :edits :custom :current :undo :field)))
+  (-> state (assoc :input (:pending state)) (dissoc :pending :edits :custom :current :undo :field :choices)))
 
 (defn reset-outline [{:keys [outline input] :as state}]
   (let [level (or (not-empty (:depth input)) (:suggested outline)
@@ -167,6 +197,15 @@
 
 (defn draft [book state]
   (or (:custom state) (input-rows book state)))
+
+(defn- retain-choices [state book]
+  (if-let [choices (:choices state)]
+    (let [{:keys [kept archived]} (preview book (draft book state) choices)]
+      (assoc state :choices (select-keys choices (concat kept archived))))
+    state))
+
+(defn choose [state book id choice]
+  (retain-choices (assoc-in state [:choices id] choice) book))
 
 (defn inspect [state id]
   (assoc state :current id))
@@ -195,7 +234,7 @@
 
 (defn undo [state]
   (if-let [previous (:undo state)]
-    (merge (apply dissoc state :undo :field :pending proposal-keys) previous)
+    (merge (apply dissoc state :undo :field :pending :choices proposal-keys) previous)
     state))
 
 (defn- remember [state]
@@ -212,7 +251,9 @@
     (cond-> (if (some :boundary-error rows)
               (update-in saved [:edits id] merge edit)
               (assoc saved :custom (edit-row rows i edit)))
-      (some edit [:from :to :title]) (assoc :field field))))
+      (some edit [:from :to :title]) (assoc :field field)
+      (contains? edit :included?) (retain-choices book)
+      (some edit [:from :to :omit?]) (dissoc :choices))))
 
 (defn- splice [rows i n replacements]
   (into (into (subvec rows 0 i) replacements) (subvec rows (+ i n))))
@@ -225,7 +266,7 @@
         [op a b] (if (vector? action) action [action])
         added {:id (random-uuid) :title (str "Chapter " (inc (count rows)))
                :included? true :from (str a) :to (str b)}
-        save (fn [rs current] (assoc (remember state) :custom rs :current current))]
+        save (fn [rs current] (assoc (dissoc (remember state) :choices) :custom rs :current current))]
     (case op
       :remove (let [remaining (splice rows i 1 [])]
                 (save remaining (:id (current-row state remaining))))
