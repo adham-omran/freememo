@@ -23,25 +23,30 @@
      {:id id :root root_topic_id :start first_page :end last_page
       :open-ended? (nil? last_page) :deadline target_date :repetitions? false}))
 
+#?(:clj
+   (defn- available-pdf [user-id root]
+     (let [topic (db/get-topic-for-user user-id root)]
+       (when (and (= "pdf" (:topics/kind topic)) (nil? (:topics/parent_id topic))
+               (db/topic-file-exists? root))
+         topic))))
+
 (defn inventory [user-id root]
   #?(:clj
      (try
-       (let [topic (db/get-topic-for-user user-id root)]
-         (if (and (= "pdf" (:topics/kind topic)) (nil? (:topics/parent_id topic))
-               (db/topic-file-exists? root))
-           (let [inventory (db/get-schedule-pages user-id root nil nil)
-                 pages (into #{} (comp (map :page-number) (filter pos-int?)) inventory)]
-             {:root root
-              :covered (into #{} (comp (filter :done?) (map :page-number)) inventory)
-              :plans (mapv preview-plan (db/active-study-schedules-for-root user-id root))
-              :title (or (:topics/title topic) "Untitled PDF")
-              :total (reduce max 0 pages) :pages pages})
-           {:error "This PDF is unavailable."}))
+       (if-let [topic (available-pdf user-id root)]
+         (let [inventory (db/get-schedule-pages user-id root nil nil)
+               pages (into #{} (comp (map :page-number) (filter pos-int?)) inventory)]
+           {:root root :version (count inventory)
+            :covered (into #{} (comp (filter :done?) (map :page-number)) inventory)
+            :plans (mapv preview-plan (db/active-study-schedules-for-root user-id root))
+            :title (or (:topics/title topic) "Untitled PDF")
+            :total (reduce max 0 pages) :pages pages})
+         {:error "This PDF is unavailable."})
        (catch Exception _
          {:error "The page list or schedules are unavailable. Close the preview and try again."}))
      :cljs nil))
 
-(defn detect! [doc book !state _attempt]
+(defn detect! [doc book !state]
   #?(:cljs
      (let [active? (atom true)]
        (when doc
@@ -66,11 +71,14 @@
       (e/for [[t _] (forms/Button! ::retry :label "Retry" :class "btn btn-secondary")]
         (e/on-unmount #(swap! !attempt inc))
         (t)))
+    (when (and failed? (seq levels))
+      (dom/p (dom/props {:role "alert"})
+        (dom/text "Could not refresh bookmarks. Your earlier outline and edits are still available.")))
     (cond
       (nil? doc) nil
       (:loading? state)
       (dom/p (dom/text "Reading bookmarks…"))
-      failed?
+      (and failed? (empty? levels))
       (dom/p (dom/props {:role "alert"})
         (dom/text "Could not read the bookmarks. Enter page numbers or try again."))
       (empty? levels)
@@ -233,6 +241,13 @@
           (case (swap! !state chapter/inspect id) (t)))
         (if repairing?
           (when (not= :front id)
+            (when-let [duplicate (:duplicate-of row)]
+              (let [other (:id duplicate)
+                    prior (:title duplicate)]
+                (Action (str "Merge, keep “" prior "”") (str "Merge row " n " and keep " prior) false
+                  #(swap! !state chapter/restructure book other [:merge-start id]))
+                (Action (str "Merge, keep “" title "”") (str "Merge row " n " and keep " title) false
+                  #(swap! !state chapter/restructure book id [:merge-start other]))))
             (Action "Omit start" (str "Omit start for " title) false
               #(swap! !state chapter/correct book id {:omit? true})))
           (Action "Remove" (str "Remove " title " and leave a gap") false
@@ -402,14 +417,15 @@
 (e/defn ChapterPreview [book doc]
   (let [!state (atom chapter/initial-state)
         !attempt (atom 0)
-        cleanup (detect! doc book !state (e/watch !attempt))
         state (e/watch !state)
         {:keys [input pending]} state
         {:keys [mode text]} (or pending input)
         starts? (= mode "starts")
         draft (chapter/draft book state)
         result (chapter/preview book draft (:choices state))]
-    (e/on-unmount cleanup)
+    (e/for-by identity [_request [[doc (e/watch !attempt)]]]
+      (let [cleanup (detect! doc book !state)]
+        (e/on-unmount cleanup)))
     (when-not (:error result)
       (OutlineControls !state state !attempt doc))
     (if (:error result)
@@ -435,12 +451,12 @@
       (dom/div
         (dom/p (dom/text "Replace your edited rows with the new input?"))
         (e/for [[t _] (forms/Button! ::keep :class "btn btn-secondary" :label "Keep edits")]
-          (e/on-unmount #(swap! !state dissoc :pending))
+          (e/on-unmount #(swap! !state chapter/keep-edits))
           (t))
         (e/for [[t _] (forms/Button! ::replace :class "btn btn-secondary" :label "Replace edited rows")]
           (e/on-unmount #(swap! !state chapter/replace-rows))
           (t))))
-    (when (and (some? draft) (not (:error result)))
+    (when (and (or (some? draft) (:undo state)) (not (:error result)))
       (Corrections !state state book result doc))))
 
 (e/defn DocumentPreview [source key]
@@ -473,7 +489,7 @@
           (cond
             (nil? source) (dom/p (dom/text "Checking pages…"))
             (:error source) (dom/p (dom/props {:role "alert"}) (dom/text (:error source)))
-            :else (e/for-by identity [key [(str root "?v=" (or version 0))]]
+            :else (e/for-by identity [key [(str root "?v=" (or version (:version source) 0))]]
                     (DocumentPreview source key))))
         (dom/p (dom/props {:class "hint"})
           (dom/text "Preview only. Your PDF, Schedule and Learn stay unchanged."))
@@ -530,8 +546,37 @@
         (e/on-unmount #(restore-selection! !range))
         (ChapterDialog user-id root version #(reset! !open nil))))))
 
-(e/defn ChapterButton []
+(e/defn ChapterLauncher [launch!]
   (e/client
     (e/for [[t _] (forms/Button! ::open :class "btn btn-sm btn-secondary chapter-opener"
                     :label "Split into chapters…")]
-      (case (bus/dispatch! :split-chapters) (t)))))
+      (case (launch!) (t)))))
+
+(e/defn ChapterButton []
+  (ChapterLauncher #(bus/dispatch! :split-chapters)))
+
+(defn schedule-source [user-id root]
+  #?(:clj
+     (try
+       (cond
+         (not (available-pdf user-id root)) :unavailable
+         (zero? (db/count-pages root)) :empty
+         :else :available)
+       (catch Exception _ :unavailable))
+     :cljs nil))
+
+(e/defn ScheduleChapterButton [user-id selected]
+  (e/client
+    ;; Own the dialog and its loads in the selection frame. A new PDF gets
+    ;; fresh state even if the previous inventory request is still pending.
+    (e/for-by identity [root (when selected [selected])]
+      (let [!open? (atom false)
+            status (e/server (e/Offload #(schedule-source user-id root)))]
+        (case status
+          :empty (dom/p (dom/text "This PDF has no schedulable pages."))
+          :unavailable (dom/p (dom/text "This PDF is unavailable for splitting."))
+          :available (do
+                       (ChapterLauncher #(reset! !open? true))
+                       (when (e/watch !open?)
+                         (ChapterDialog user-id root nil #(reset! !open? false))))
+          nil)))))

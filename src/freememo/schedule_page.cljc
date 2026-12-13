@@ -25,6 +25,7 @@
    [freememo.navigation :as nav]
    [freememo.page-title :refer [PageTitle]]
    [freememo.tooltip :as tooltip]
+   [freememo.chapter-dialog :refer [ScheduleChapterButton]]
    [freememo.document-picker :as picker]
    [clojure.string :as str]
    #?(:clj [freememo.curriculum :as curriculum])
@@ -225,6 +226,8 @@
                                    :excluded-pages []}])))
                     :type :command
                     :show-buttons false)]
+      ;; Keep preview controls outside the single-range form.
+      (ScheduleChapterButton user-id (e/watch !doc-id))
       ;; `e/for` straight over the commits amb — the skill's service shape.
       ;; `(e/diff-by first (e/as-vec commits))` said the same thing through
       ;; `e/as-vec`, which is a debugging tool: it materializes the very
