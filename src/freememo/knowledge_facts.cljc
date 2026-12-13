@@ -331,7 +331,7 @@
       (dom/tr
         (dom/props {:class (when (even? i) "row-alt")
                     :style {:--order i}})
-        (tape/SelectCell id (str subject_label " " predicate_label) !selected selected)
+        (tape/SelectCell (str subject_label " " predicate_label) (contains? selected id) #(tape/toggle-id! !selected id))
         (dom/td
           (dom/span (dom/props {:class "tape-cell-text" :dir "auto"}) (dom/text subject_label)))
         (dom/td (dom/props {:class "tape-cell-muted"})
@@ -440,7 +440,7 @@
               ;; the status, the search or the sort genuinely means a different list.
               (tape/HeadedTapeTable
                 (e/fn []
-                  (tape/SelectAllHeader facts :id item-count (:shown counts) !selected)
+                  (tape/SelectAllHeader facts :id item-count (:shown counts) #(tape/add-ids! !selected %) #(tape/remove-ids! !selected %))
                   (tape/SortHeader "Subject" :subject :asc order !order)
                   (tape/SortHeader "Predicate" :predicate :asc order !order)
                   (tape/PlainHeader "Object")
@@ -449,7 +449,7 @@
                 ;; Over the header row, not above the table: a bar that pushed the table
                 ;; down by a row on every first tick was visually jarring.
                 (e/fn []
-                  (tape/BatchBar n-selected (:hidden counts) !selected
+                  (tape/BatchBar n-selected (:hidden counts) #(tape/clear-ids! !selected)
                     (e/fn []
                       (when (and searching? (< n-selected doc-fact-count))
                         (SelectDocumentButton doc-ids doc-fact-count !selected))
