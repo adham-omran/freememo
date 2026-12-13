@@ -23,6 +23,7 @@
             [freememo.schedule-forecast :as fc]
             [freememo.logging :as log]
             #?(:clj [freememo.db :as db])
+            #?(:clj [freememo.chapter-store :as chapters])
             #?(:clj [freememo.settings :as settings])
             #?(:clj [freememo.commands :as cmd])))
 
@@ -877,6 +878,9 @@
       nil, which renders as 'Untitled' with nothing in any log."
      [rows]
      (mapv (fn [r] {:id (:study_schedules/id r)
+                    :chapter-name (:study_schedules/chapter_name r)
+                    :start-known (:study_schedules/start_known r)
+                    :start-covered (:study_schedules/start_covered r)
                     :title (or (:topics/doc_title r) "Untitled")
                     :kind (:topics/doc_kind r)
                     :root-topic-id (:study_schedules/root_topic_id r)
@@ -1095,6 +1099,34 @@
   [_refresh user-id schedule-id]
   #?(:clj (db/get-schedule-range-anki-notes user-id schedule-id)
      :cljs {:note-ids [] :unpushed-card-count 0}))
+
+(defn chapter-inventory [user-id root]
+  #?(:clj (chapters/inventory user-id root) :cljs nil))
+
+(defn chapter-state [user-id schedule-id]
+  #?(:clj (chapters/state user-id schedule-id) :cljs nil))
+
+(defn create-chapters!
+  "Pass the session user separately. Submit only selected chapters, with
+   :source-version from chapter-inventory and a stable UUID string :confirmation-id.
+   Call in e/Offload. A :revised response needs renewed approval."
+  [user-id request]
+  #?(:clj
+     (let [result (try
+                    (chapters/create! user-id request range-progress)
+                    (catch Throwable e
+                      (log/log-error (str "[schedule] chapter confirmation failed: " (.getMessage e)))
+                      {:ok false :error "Could not confirm chapters. Retry with the same confirmation."}))]
+       ;; Maintenance cannot turn a committed receipt into a failed confirmation.
+       ;; Leave broad :refresh to the caller after it has consumed the result.
+       (when (:ok result)
+         (try
+           (cmd/bump-channels! user-id #{:schedule-mutations :queue-mutations :undo-mutations})
+           (db/prune-undo-log! db/ds user-id)
+           (catch Exception e
+             (log/log-error (str "[schedule] chapter post-commit failed: " (.getMessage e))))))
+       result)
+     :cljs nil))
 
 (defn create-schedule!
   "Create a schedule and freeze its starting known count (§6.2).
