@@ -40,10 +40,10 @@
   (loop [rows checked i 0 previous nil]
     (if (= i (count rows))
       rows
-      (let [{:keys [included? start end]} (rows i)
+      (let [{:keys [start end]} (rows i)
             prior (get rows previous)
             boundary (max (or (:start prior) 0) (or (:end prior) 0))]
-        (if (and included? start (not (:boundary-error (rows i))))
+        (if (and start (not (:boundary-error (rows i))))
           (let [problem (cond
                           (= start (:start prior)) "Same start as row "
                           (< start (or (:start prior) 0)) "Starts before row "
@@ -56,19 +56,21 @@
               (inc i) (if (or (nil? previous) (> (max start (or end 0)) boundary)) i previous)))
           (recur rows (inc i) previous))))))
 
-(defn- checked-preview
-  "Validate the editable draft in reading order. Withhold totals for invalid selections."
-  [{:keys [total] :as book} draft]
+(defn- gaps [total rows]
+  (for [[left right] (partition 2 1 (concat [{:end 0}] rows [{:start (inc total)}]))
+        :let [a (inc (:end left)) b (dec (:start right))]
+        :when (<= a b)]
+    [a b]))
+
+(defn- checked-preview [{:keys [total] :as book} draft]
   (let [checked (mark-conflicts (mapv #(check-row book %) draft))
         included (filter :included? checked)]
-    (if (or (some :boundary-error checked) (some :error included))
+    (if (some :error checked)
       {:rows checked}
       (let [selected (reduce + (map :length included))]
         {:rows checked :selected selected :unassigned (- total selected)
-         :gaps (for [[left right] (partition 2 1 (concat [{:end 0}] included [{:start (inc total)}]))
-                     :let [a (inc (:end left)) b (dec (:start right))]
-                     :when (<= a b)]
-                 [a b])}))))
+         :holes (gaps total checked)
+         :gaps (gaps total included)}))))
 
 (defn preview [book draft]
   (if (and (pos-int? (:total book)) (seq (:pages book)))
@@ -140,16 +142,21 @@
 (defn change-input [{:keys [input edits pending] :as state} change]
   (let [next-input (merge (or pending input)
                      (if (:depth change) {:text ""} {:depth ""}) change)
-        protect? (or (seq edits) (and (seq (:text input)) (seq (:depth next-input))))
+        protect? (or (:custom state) (seq edits) (and (seq (:text input)) (seq (:depth next-input))))
         touched (assoc state :touched? true)]
     (if (and protect? (not= next-input input))
       (assoc touched :pending next-input)
-      (-> touched (assoc :input next-input) (dissoc :pending)))))
+      (-> touched (assoc :input next-input) (dissoc :pending :current :undo :field)))))
 
 (defn replace-rows [state]
-  (-> state (assoc :input (:pending state)) (dissoc :pending :edits)))
+  (-> state (assoc :input (:pending state)) (dissoc :pending :edits :custom :current :undo :field)))
 
-(defn draft [book {:keys [input outline edits]}]
+(defn reset-outline [{:keys [outline input] :as state}]
+  (let [level (or (not-empty (:depth input)) (:suggested outline)
+                (-> outline :levels first :depth))]
+    (assoc state :pending (assoc (:input initial-state) :depth (str level)))))
+
+(defn- input-rows [book {:keys [input outline edits]}]
   (let [{:keys [mode text depth]} input]
     (if (seq depth)
       (let [level (first (filter #(= depth (str (:depth %))) (:levels outline)))]
@@ -157,3 +164,100 @@
       (when (seq text)
         (mapv (fn [i row] (merge row {:id i} (get edits i)))
           (range) (rows (keyword mode) text (:total book)))))))
+
+(defn draft [book state]
+  (or (:custom state) (input-rows book state)))
+
+(defn inspect [state id]
+  (assoc state :current id))
+
+(defn current-row [state rows]
+  (or (first (filter #(= (:current state) (:id %)) rows))
+    (first (filter :included? rows))
+    (first rows)))
+
+(defn- adjacent? [left right]
+  (let [a (some-> left :to number-of)
+        b (some-> right :from number-of)]
+    (and a b (= (inc a) b))))
+
+(defn- edit-row [rows i edit]
+  (let [row (rows i)
+        start (some-> edit :from number-of)
+        end (some-> edit :to number-of)]
+    (cond-> (update rows i merge edit)
+      (and start (adjacent? (get rows (dec i)) row))
+      (assoc-in [(dec i) :to] (str (dec start)))
+      (and end (adjacent? row (get rows (inc i))))
+      (assoc-in [(inc i) :from] (str (inc end))))))
+
+(def ^:private proposal-keys [:input :custom :edits :current])
+
+(defn undo [state]
+  (if-let [previous (:undo state)]
+    (merge (apply dissoc state :undo :field :pending proposal-keys) previous)
+    state))
+
+(defn- remember [state]
+  (assoc (dissoc state :field) :undo (select-keys state proposal-keys) :touched? true))
+
+(defn correct [state book id edit]
+  ;; During one field edit, infer adjacency from the original proposal.
+  ;; A partial number may temporarily close a gap or blank a shared cut.
+  (let [field [id (first (keys edit))]
+        typing? (= field (:field state))
+        rows (draft book (if typing? (:undo state) state))
+        i (first (keep-indexed #(when (= id (:id %2)) %1) rows))
+        saved (if typing? state (assoc (remember state) :current (:id (current-row state rows))))]
+    (cond-> (if (some :boundary-error rows)
+              (update-in saved [:edits id] merge edit)
+              (assoc saved :custom (edit-row rows i edit)))
+      (some edit [:from :to :title]) (assoc :field field))))
+
+(defn- splice [rows i n replacements]
+  (into (into (subvec rows 0 i) replacements) (subvec rows (+ i n))))
+
+(defn restructure [state book id action]
+  (let [rows (draft book state)
+        i (first (keep-indexed #(when (= id (:id %2)) %1) rows))
+        row (get rows i)
+        next-row (when i (get rows (inc i)))
+        [op a b] (if (vector? action) action [action])
+        added {:id (random-uuid) :title (str "Chapter " (inc (count rows)))
+               :included? true :from (str a) :to (str b)}
+        save (fn [rs current] (assoc (remember state) :custom rs :current current))]
+    (case op
+      :remove (let [remaining (splice rows i 1 [])]
+                (save remaining (:id (current-row state remaining))))
+      :add (if (some #{[a b]} (:holes (preview book rows)))
+             (save (splice rows (count (take-while #(< (number-of (:to %)) a) rows))
+                     0 [added]) (:id added))
+             state)
+      :split (if (and a (< (number-of (:from row)) a (inc (number-of (:to row)))))
+               (save (splice rows i 1 [(assoc row :to (str (dec a)))
+                                       (assoc added :to (:to row) :included? (:included? row))]) id)
+               state)
+      :merge (if (adjacent? row next-row)
+               (save (splice rows i 2 [(assoc row :to (:to next-row))]) id)
+               state))))
+
+(defn can-step? [previous row delta]
+  (let [start (some-> row :from number-of)
+        end (some-> row :to number-of)]
+    (and start end
+      (case delta
+        -1 (if (adjacent? previous row)
+             (< (number-of (:from previous)) (dec start))
+             (> start 1))
+        1 (< start end)
+        false))))
+
+(defn step [state book id delta]
+  (let [rows (draft book state)
+        i (first (keep-indexed #(when (= id (:id %2)) %1) rows))
+        row (get rows i)]
+    (if (and i (can-step? (get rows (dec i)) row delta))
+      (-> (dissoc state :field)
+        (correct book id {:from (str (+ delta (number-of (:from row))))})
+        (dissoc :field))
+      state)))
