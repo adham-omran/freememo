@@ -23,6 +23,7 @@
    [freememo.input-check :as input]
    [freememo.kg-predicate :as kg-predicate]
    [freememo.largeobj :as lo]
+   [freememo.learn-queue :as learn-queue]
    [freememo.quota :as quota]
    [freememo.config :as config]
    [freememo.fsrs :as fsrs]
@@ -9861,24 +9862,20 @@
       {:rows [] :error (ex-message e)})))
 
 (defn- resume-learn-session [user-id session-id index]
-  ;; A changed priority, due date or status must not change a frozen queue.
-  ;; Read only topics this account still owns that have not been deleted.
+  ;; Recheck eligibility, but never rebuild or reorder the saved suffix.
   (if-let [saved (when (and (string? session-id) (nat-int? index))
                    (jdbc/execute-one! ds
                      ["SELECT topic_ids FROM learn_session_queues
                        WHERE user_id = ? AND session_id = ?"
                       user-id (parse-uuid session-id)]))]
-    (let [ids (vec (.getArray ^java.sql.Array (:learn_session_queues/topic_ids saved)))
+    (let [items (learn-queue/thaw (.getArray ^java.sql.Array (:learn_session_queues/topic_ids saved)))
+          topic-ids (keep (fn [[kind id]] (when (= :topic kind) id)) (drop index items))
           rows (jdbc/execute! ds
-                 ["SELECT id, kind FROM topics
-                   WHERE user_id = ? AND staged_delete_id IS NULL AND id = ANY(?::bigint[])"
-                  user-id (long-array (drop index ids))])
-          by-id (into {} (map (juxt :topics/id identity)) rows)]
-      {:session-id session-id :total (count ids)
-       :rows (into [] (keep (fn [i]
-                              (when-let [row (by-id (ids i))]
-                                (assoc row :index i))))
-               (range index (count ids)))})
+                 [(str "SELECT t.id, t.kind FROM topics t " learning-queue-where-sql
+                    " AND t.id = ANY(?::bigint[])")
+                  user-id (long-array topic-ids)])]
+      {:session-id session-id :total (count items)
+       :rows (learn-queue/resolve-items items index rows)})
     {:error "This Learn Session is no longer available." :missing? true}))
 
 (defn open-learn-session!
@@ -9892,11 +9889,13 @@
           error {:error "Could not load the Learn queue."}
           (empty? rows) {:rows [] :total 0}
           :else
-          (let [id (random-uuid)]
+          (let [id (random-uuid)
+                items (mapv learn-queue/item-key rows)]
             (jdbc/execute-one! ds
               ["INSERT INTO learn_session_queues (user_id, session_id, topic_ids)
-                VALUES (?, ?, ?)" user-id id (long-array (map :topics/id rows))])
-            {:session-id (str id) :total (count rows) :rows rows}))))
+                VALUES (?, ?, ?)" user-id id (learn-queue/freeze items)])
+            {:session-id (str id) :total (count items)
+             :rows (mapv #(assoc %1 :index %2 :item %3) rows (range) items)}))))
     (catch Exception e
       (tel/error! {:id ::open-learn-session} e)
       {:error "Could not open the Learn Session. Try again."})))

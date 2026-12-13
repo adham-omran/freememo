@@ -716,7 +716,7 @@
           ;; quantity.
           on-page-change! (fn [p]
                             (let [p (page-merge/clamp-page p (deref !total))]
-                              (resume/remember-page! topic-id p)
+                              (resume/remember-page! (:item queue-ctx) p)
                               (reset! !current-page p)
                               (reset! !last-page-save p)))
           ;; Same-doc page-jump channel from HierarchySidePanel. Hierarchy resets

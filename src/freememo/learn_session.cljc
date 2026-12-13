@@ -168,10 +168,10 @@
    thing read in a session. :on-done! (auto-advance on extract-done) is for
    non-PDF topics only: PDFs have no extract Done button and advance manually
    via Next."
-  [is-pdf? !queue-idx]
+  [is-pdf? !queue-idx item]
   (if is-pdf?
-    {:origin :learn}
-    {:origin :learn :on-done! #(swap! !queue-idx inc)}))
+    {:origin :learn :item item}
+    {:origin :learn :item item :on-done! #(swap! !queue-idx inc)}))
 
 (defn open-session!* [user-id request]
   #?(:clj (db/open-learn-session! user-id request)))
@@ -242,11 +242,12 @@
                 item-present? (e/server (some? item))
                 kind (e/server (:topics/kind item))
                 topic-id (e/server (:topics/id item))
-                queue-ctx (learn-queue-ctx (= kind "pdf") !queue-idx)]
+                item-key (e/server (:item item))
+                queue-ctx (learn-queue-ctx (= kind "pdf") !queue-idx item-key)]
 
             (when item-present?
               (resume/checkpoint! user-id request session-id
-                (e/server (get item :index idx)) total topic-id)
+                (e/server (:index item)) total item-key topic-id)
               (dom/div
                 (dom/props {:style {:flex "1" :min-height "0" :display "flex" :flex-direction "column" :overflow "hidden"}})
                 (dom/div
@@ -254,11 +255,11 @@
                   (TopicPage user-id enc-key topic-id
                     navigate!
                     llm-enabled?
-                    queue-ctx (resume/initial-page request topic-id) nil)
+                    queue-ctx (resume/initial-page request item-key) nil)
                   ;; TopicPage stays mounted across items, so the next topic is
                   ;; a new key on this node, not a mount. The bar below stays
                   ;; still. Last form: an effect gates no frame.
-                  (motion/on-new-key! dom/node topic-id motion/arrive-forward!))
+                  (motion/on-new-key! dom/node item-key motion/arrive-forward!))
                 (BottomBar user-id topic-id kind !queue-idx)))
             ;; The session owns the title. TopicPage never writes one.
             (PageTitle user-id [:topic topic-id])))))))

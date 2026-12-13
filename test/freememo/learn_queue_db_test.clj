@@ -149,3 +149,35 @@
     (is (= "autovacuum_analyze_scale_factor=0.02"
            (:options (one "SELECT array_to_string(reloptions, ',') AS options
                            FROM pg_class WHERE relname = 'topics'"))))))
+
+(deftest legacy-session-resumes-only-its-owners-available-items
+  (when (db-up?)
+    (db/setup-schema)
+    (let [u (new-user!) other (new-user!)]
+      (try
+        (let [a (add-topic! u {:priority 1})
+              b (add-topic! u {:priority 2})
+              c (add-topic! u {:priority 3})
+              d (add-topic! u {:priority 4})
+              foreign (add-topic! other {})
+              started (db/open-learn-session! u nil)
+              legacy (random-uuid)
+              request {:session-id (str legacy) :index 1}]
+          (is (= [[0 [:topic a]] [1 [:topic b]] [2 [:topic c]] [3 [:topic d]]]
+                (mapv (juxt :index :item) (:rows started))))
+          (one "INSERT INTO learn_session_queues (user_id, session_id, topic_ids)
+                VALUES (?, ?, ?)" u legacy (long-array [a b foreign c d]))
+          (db/update-topic-priority! u d 0)
+          (db/stage-topic-for-deletion! u b)
+          (add-topic! u {:priority 1})
+          (let [before (mapv db/get-topic-history [a b c d foreign])
+                resumed (db/open-learn-session! u request)]
+            (is (:missing? (db/open-learn-session! other request)))
+            (is (= 5 (:total resumed)))
+            (is (= [[3 [:topic c]] [4 [:topic d]]]
+                  (mapv (juxt :index :item) (:rows resumed))))
+            (is (= [[2 [:topic c]] [3 [:topic d]]]
+                  (mapv (juxt :index :item)
+                    (:rows (db/open-learn-session! u (assoc request :session-id (:session-id started)))))))
+            (is (= before (mapv db/get-topic-history [a b c d foreign])))))
+        (finally (cleanup! u) (cleanup! other))))))
