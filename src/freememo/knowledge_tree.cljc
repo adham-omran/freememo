@@ -381,6 +381,82 @@
     (swap! !selection #(if (contains? % id) (dissoc % id) (assoc % id subject))))
   nil)
 
+(defn range-subjects
+  "The subjects a Shift+click ticks: one `tree-row-subject` per flattened row
+   from display order `anchor-pos` to `clicked-pos`, either way round, in
+   shown order, skipping page rows (D6, D15). An `anchor-pos` that is nil or
+   outside the list gives the clicked row only, and a `clicked-pos` outside
+   the list gives nothing. Runs on the server inside the click token, the way
+   `tree-dnd/drag-range` finds a drag range, so no id list crosses until the
+   click."
+  [flat-rows anchor-pos clicked-pos]
+  (let [n (count flat-rows)
+        in-list? #(and (int? %) (< -1 % n))]
+    (if-not (in-list? clicked-pos)
+      []
+      (let [a (if (in-list? anchor-pos) anchor-pos clicked-pos)]
+        (select-all-subjects (subvec (vec flat-rows) (min a clicked-pos)
+                               (inc (max a clicked-pos))))))))
+
+(defn shift-click-subjects
+  "`range-subjects` between the rows of topic ids `anchor-id` and
+   `clicked-id`, found where the list shows them now: a filter, a sort or a
+   collapse since the anchor's tick moves its display order. An anchor the
+   list no longer shows makes the Shift+click a plain click (the clicked row
+   only)."
+  [flat-rows anchor-id clicked-id]
+  (let [pos-of (fn [id] (first (keep-indexed
+                                 (fn [i row] (when (= id (:topics/id (:topic row))) i))
+                                 flat-rows)))]
+    (range-subjects flat-rows (pos-of anchor-id) (pos-of clicked-id))))
+
+(defn shift-click-request
+  "What a checkbox click asks the server, or nil for a plain click: a
+   Shift+click on row `clicked-id` while the anchor `anchor-id` is a ticked
+   row other than it. `at` is the event's time stamp, so two equal requests
+   still differ. Post: {:anchor :clicked :at} or nil."
+  [selection anchor-id clicked-id shift? at]
+  (when (and shift? (some? anchor-id) (not= anchor-id clicked-id)
+             (contains? selection anchor-id))
+    {:anchor anchor-id :clicked clicked-id :at at}))
+
+(defn plain-click!
+  "A plain click on the checkbox of `subject`'s row: toggle it in the Row
+   Selection, and when that ticks it, make it the anchor of the next
+   Shift+click (D15). Returns nil."
+  [!selection !anchor subject]
+  (let [id (:topic-id subject)
+        tick? (not (contains? @!selection id))]
+    (toggle-subject! !selection subject)
+    (when tick? (reset! !anchor id))
+    nil))
+
+(defn apply-range!
+  "Tick every subject of `subjects`, the server's range for a Shift+click on
+   `subject`'s row, and make that row the next anchor. Ticked rows stay
+   ticked. No subjects (the list no longer shows the clicked row) leaves the
+   click a plain one. Returns nil."
+  [!selection !anchor subject subjects]
+  (if (seq subjects)
+    (do (add-subjects! !selection subjects)
+        (reset! !anchor (:topic-id subject)))
+    (plain-click! !selection !anchor subject))
+  nil)
+
+(defn on-check-click!
+  "The click handler of a Documents View row's checkbox. It stops the click
+   from opening the row. A Shift+click with a ticked anchor returns its
+   `shift-click-request` and cancels the browser's own toggle, since the
+   range comes from the server and sets the box; any other click is a
+   `plain-click!` and returns nil."
+  [!selection !anchor subject e]
+  #?(:cljs (do (.stopPropagation e)
+               (if-let [req (shift-click-request @!selection @!anchor (:topic-id subject)
+                              (.-shiftKey e) (.-timeStamp e))]
+                 (do (.preventDefault e) req)
+                 (plain-click! !selection !anchor subject)))
+     :clj [!selection !anchor subject e]))
+
 ;; Badge helper — delegated to bibliography-form/topic-badge so wiki sources
 ;; render as "Wikipedia" via container-title even when topic.kind='web'.
 
@@ -498,14 +574,32 @@
   nil)
 
 (e/defn DocumentSelectCell
-  "A Documents View row's first cell: the shared `tape/SelectCell`, or an
-   empty cell for a PDF page row (D6). Its own e/defn: DocumentRow is near the
-   bytecode limit."
-  [subject selected? !selection]
+  "A Documents View row's first cell: a checkbox with `tape/SelectCell`'s
+   look and recycling rule, or an empty cell for a PDF page row (D6). Not
+   `tape/SelectCell` itself: a Shift+click needs the event, and that widget's
+   toggle takes none. A plain click toggles the row and a tick makes it the
+   anchor; a Shift+click ticks every shown row from the anchor to this one
+   (D15). The range is found on the server in `!shown-rows`, the shown flat
+   rows, inside the click token, so only two ids cross, and only at the click.
+   `req` is snapshotted: a later plain click turns it nil while the token
+   runs. Its own e/defn: DocumentRow is near the bytecode limit."
+  [subject selected? !selection !anchor !shown-rows]
   (e/client
     (if (selectable? subject)
-      (do (tape/SelectCell (:title subject) selected?
-            (fn [] (toggle-subject! !selection subject)))
+      (do (dom/td
+            (dom/props {:class "tape-cell-check"})
+            (dom/input
+              (dom/props {:type "checkbox" :aria-label (str "Select " (:title subject))})
+              ;; Imperative: rows are recycled as the window moves, so the
+              ;; box follows `selected?`, never its own last click.
+              (tape/set-check-state! dom/node selected? false)
+              (let [req (dom/On "click" (fn [e] (on-check-click! !selection !anchor subject e)) nil)
+                    [t _] (e/Token req)]
+                (when t
+                  (let [{:keys [anchor clicked]} (e/snapshot req)
+                        subjects (e/server (shift-click-subjects @!shown-rows anchor clicked))]
+                    (case (apply-range! !selection !anchor subject subjects)
+                      (t)))))))
           ;; Last, so its value is the body's (docs/electric-patterns.md,
           ;; "Every Expression in a `let` Body Must Be Used").
           (when selected? (refresh-subject! !selection subject)))
@@ -601,7 +695,7 @@
 
 (e/defn DocumentRow [user-id navigate! row-dto i row-height
                      toggle-row! !drag-src drag-src forbidden-range !drop-cmd
-                     selection shared !selection]
+                     selection shared !selection !anchor !shown-rows]
   (e/client
     ;; The caller projects one bounded DTO on the server. Reading it here makes
     ;; one row payload cross instead of one reactive transfer per field.
@@ -646,7 +740,7 @@
         ;; but events from its cells still bubble through it.
         (menu-surface/RowMenu target)
         ;; Column 0: the Row Selection checkbox (empty on a PDF page row).
-        (DocumentSelectCell subject (contains? selection id) !selection)
+        (DocumentSelectCell subject (contains? selection id) !selection !anchor !shown-rows)
         ;; Column 1: Document (arrow + badge + title)
         ;; --row-indent carries the depth indent as a custom property.
         ;; `.library-document-main` applies it as padding-left, and the phone
@@ -753,7 +847,7 @@
 (e/defn LibraryTableBody
   [request-key user-id navigate! row-height grid-cols
    toggle-row! !scroll-node !drag-src drag-src !drop-cmd
-   selection !selection !list-counts !shown-rows]
+   selection !selection !anchor !list-counts !shown-rows]
   (e/client
     ;; Row ids of the last window, server-side, for row-motion/arrivals!.
     ;; Outside the region, so a refresh that remounts it keeps them.
@@ -873,7 +967,7 @@
                       (e/for [row-dto window]
                         (DocumentRow user-id navigate! row-dto (:pos row-dto) row-height
                           toggle-row! !drag-src drag-src forbidden-range !drop-cmd
-                          selection shared !selection)))))
+                          selection shared !selection !anchor !shown-rows)))))
                 (when (zero? row-count)
                   (dom/div
                     (dom/props {:class "library-document-empty" :role "status"})
@@ -947,7 +1041,10 @@
           !list-counts (atom {:shown 0 :hidden 0 :selectable 0})
           list-counts (e/watch !list-counts)
           ;; The shown flat rows, server side, for the select-all's click.
-          !shown-rows (e/server (atom []))]
+          !shown-rows (e/server (atom []))
+          ;; The topic id of the row a plain click last ticked: one end of
+          ;; the next Shift+click's range (D15, DocumentSelectCell).
+          !anchor (atom nil)]
             ;; These server values update client atoms as sibling statements.
             ;; Pending reads cannot suppress the table shell or its controls.
             (let [server-revision
@@ -1041,7 +1138,7 @@
 
               (LibraryTableBody request-key user-id navigate! row-height grid-cols
                 toggle-row! !scroll-node !drag-src drag-src !drop-cmd
-                selection !selection !list-counts !shown-rows)))))
+                selection !selection !anchor !list-counts !shown-rows)))))
 
 
 ;; Legacy ContentsPage — no longer routed, kept for reference
