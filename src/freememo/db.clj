@@ -1255,7 +1255,7 @@
       action_type TEXT NOT NULL CHECK (action_type IN
         ('delete-card','bulk-delete-cards','remove-pin','reset-prompt','delete-document','delete-curriculum','move-topic',
          'reject-question','reject-fact','bulk-reject-facts','mark-duplicate-facts',
-         'bulk-reject-questions','delete-assistant-chat','split-article')),
+         'bulk-reject-questions','delete-assistant-chat','split-article','split-chapters')),
       entity_type TEXT NOT NULL CHECK (entity_type IN ('flashcard','pin','setting','document','curriculum','question','fact',
                     'assistant-chat')),
       entity_refs JSONB NOT NULL,
@@ -1275,7 +1275,7 @@
                       CHECK (action_type IN
                         ('delete-card','bulk-delete-cards','remove-pin','reset-prompt','delete-document','delete-curriculum','move-topic',
                          'reject-question','reject-fact','bulk-reject-facts','mark-duplicate-facts',
-                         'bulk-reject-questions','delete-assistant-chat','split-article'))"])
+                         'bulk-reject-questions','delete-assistant-chat','split-article','split-chapters'))"])
   (jdbc/execute! ds ["ALTER TABLE undo_log DROP CONSTRAINT IF EXISTS undo_log_entity_type_check"])
   (jdbc/execute! ds ["ALTER TABLE undo_log ADD CONSTRAINT undo_log_entity_type_check
                       CHECK (entity_type IN ('flashcard','pin','setting','document','curriculum','question','fact',
@@ -2057,6 +2057,22 @@
       covered_baseline_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       archived_at TIMESTAMPTZ
+    )"])
+  ;; Nullable state lives on the owned schedule. Ordinary ranges have no Learn item.
+  (jdbc/execute! ds ["ALTER TABLE study_schedules
+                      ADD COLUMN IF NOT EXISTS chapter_name TEXT,
+                      ADD COLUMN IF NOT EXISTS chapter_priority DOUBLE PRECISION,
+                      ADD COLUMN IF NOT EXISTS chapter_interval_days REAL,
+                      ADD COLUMN IF NOT EXISTS chapter_a_factor REAL,
+                      ADD COLUMN IF NOT EXISTS chapter_next_review_at TIMESTAMP,
+                      ADD COLUMN IF NOT EXISTS chapter_last_review_at TIMESTAMP"])
+  ;; Retry receipts outlive the undo window. IDs refer only to this installation.
+  (jdbc/execute! ds ["
+    CREATE TABLE IF NOT EXISTS chapter_confirmations (
+      confirmation_id UUID PRIMARY KEY,
+      user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      request_edn TEXT NOT NULL,
+      result_edn TEXT NOT NULL
     )"])
   ;; §1.3 sums the daily load across every ACTIVE schedule, so that is the
   ;; query shape the index serves.
@@ -16307,6 +16323,10 @@
     (update :study_schedules/excluded_pages #(vec (or (sql-int-array->vec %) [])))
     (assoc :study_schedules/target_date (some-> (:study_schedules/target_date r) str))))
 
+(def ^:dynamic *schedule-connection*
+  "Bind to the split transaction so preview and baseline reads see locked rows."
+  nil)
+
 (defn- schedules-where
   "Schedules the user owns, filtered by `archived-clause`, soonest target first.
 
@@ -16316,7 +16336,7 @@
    to forecast either way."
   [user-id archived-clause]
   (mapv schedule-row->map
-    (jdbc/execute! ds
+    (jdbc/execute! (or *schedule-connection* ds)
       (sql/format {:select [:s/* [:t/title :doc_title] [:t/kind :doc_kind]]
                    :from [[:study_schedules :s]]
                    :join [[:topics :t] [:= :s/root_topic_id :t/id]]
@@ -16573,7 +16593,7 @@
                  :page-number (:topics/page_number r)
                  :done? (= "done" (:topics/status r))
                  :done-at (:topics/done_at r)})
-    (jdbc/execute! ds
+    (jdbc/execute! (or *schedule-connection* ds)
       (sql/format {:select [:t/id :t/page_number :t/status :t/done_at]
                    :from [[:topics :t]]
                    :where (cond-> [:and
@@ -16601,7 +16621,7 @@
   (mapv (fn [r] {:flashcard-id (:flashcards/id r)
                  :page-id (:flashcards/topic_id r)
                  :anki-note-id (:flashcards/anki_note_id r)})
-    (jdbc/execute! ds
+    (jdbc/execute! (or *schedule-connection* ds)
       (sql/format {:select [:f/id :f/topic_id :f/anki_note_id]
                    :from [[:flashcards :f]]
                    :join [[:topics :p] [:= :f/topic_id :p/id]]
@@ -16653,7 +16673,7 @@
     {}
     (into {}
       (map (fn [r] [(:anki_card_states/anki_card_id r) r]))
-      (jdbc/execute! ds
+      (jdbc/execute! (or *schedule-connection* ds)
         (sql/format {:select [:*] :from [:anki_card_states]
                      :where [:and [:= :user_id user-id]
                              [:= :anki_note_id [:any [:lift (long-array note-ids)]]]
@@ -16723,7 +16743,7 @@
    `fetched_at` rather than taking a named deck keeps the read correct for a
    user who moved their cards between decks."
   [user-id]
-  (some-> (jdbc/execute-one! ds
+  (some-> (jdbc/execute-one! (or *schedule-connection* ds)
             (sql/format {:select [:*] :from [:anki_deck_configs]
                          :where [:= :user_id user-id]
                          :order-by [[:fetched_at :desc]]

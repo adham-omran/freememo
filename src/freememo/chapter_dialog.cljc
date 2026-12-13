@@ -20,12 +20,6 @@
             #?(:clj [freememo.db :as db])))
 
 #?(:clj
-   (defn- preview-plan [{:study_schedules/keys [id root_topic_id first_page last_page target_date]}]
-     ;; The existing Schedule form creates ordinary plans without repetitions.
-     {:id id :root root_topic_id :start first_page :end last_page
-      :open-ended? (nil? last_page) :deadline target_date :repetitions? false}))
-
-#?(:clj
    (defn- available-pdf [user-id root]
      (let [topic (db/get-topic-for-user user-id root)]
        (when (and (= "pdf" (:topics/kind topic)) (nil? (:topics/parent_id topic))
@@ -35,15 +29,7 @@
 (defn inventory [user-id root]
   #?(:clj
      (try
-       (if-let [topic (available-pdf user-id root)]
-         (let [inventory (db/get-schedule-pages user-id root nil nil)
-               pages (into #{} (comp (map :page-number) (filter pos-int?)) inventory)]
-           {:root root :version (count inventory)
-            :covered (into #{} (comp (filter :done?) (map :page-number)) inventory)
-            :plans (mapv preview-plan (db/active-study-schedules-for-root user-id root))
-            :title (or (:topics/title topic) "Untitled PDF")
-            :total (reduce max 0 pages) :pages pages})
-         {:error "This PDF is unavailable."})
+       (schedule/chapter-inventory user-id root)
        (catch Exception _
          {:error "The page list or schedules are unavailable. Close the preview and try again."}))
      :cljs nil))

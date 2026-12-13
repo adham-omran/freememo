@@ -1,0 +1,111 @@
+(ns freememo.chapter-store
+  "Schedule's PDF inventory and atomic chapter confirmation."
+  (:require [clojure.edn :as edn]
+            [freememo.chapter-confirmation :as confirmation]
+            [freememo.db :as db]
+            [next.jdbc :as jdbc]
+            [next.jdbc.result-set :as rs]))
+
+(def ^:private opts {:builder-fn rs/as-unqualified-maps})
+
+(defn- preview-plan
+  [{:study_schedules/keys [id root_topic_id first_page last_page target_date chapter_name]}]
+  {:id id :root root_topic_id :start first_page :end last_page
+   :open-ended? (nil? last_page) :deadline target_date :title chapter_name
+   :repetitions? (some? chapter_name)})
+
+(defn- source [conn user-id root lock?]
+  (jdbc/execute-one! conn
+    [(str "SELECT t.title, coalesce(t.priority,50) AS priority,
+                  encode(sha256(f.file_data),'hex') AS digest
+             FROM topics t JOIN topic_files f ON f.topic_id=t.id AND f.role='main'
+            WHERE t.id=? AND t.user_id=? AND t.kind='pdf' AND t.parent_id IS NULL
+              AND t.staged_delete_id IS NULL AND octet_length(f.file_data)>0"
+       (when lock? " FOR UPDATE OF t,f"))
+     root user-id] opts))
+
+(defn- book [user-id root {:keys [digest title]}]
+  (let [inventory (db/get-schedule-pages user-id root nil nil)
+        pages (into #{} (map :page-number) inventory)
+        ;; Completion changes dates, not source identity. Include page replacements
+        ;; and renumbering even when the PDF's byte length and page count agree.
+        ids (mapv (juxt :page-number :page-id) inventory)
+        hash (.digest (java.security.MessageDigest/getInstance "SHA-256")
+               (.getBytes (pr-str ids) "UTF-8"))]
+    (if (and (every? pos-int? pages) (= (count pages) (count inventory)))
+      {:root root :title title :version (count inventory)
+       :source-version (str digest "-" (format "%064x" (BigInteger. 1 hash)))
+       :pages pages :total (reduce max 0 pages)
+       :covered (into #{} (comp (filter :done?) (map :page-number)) inventory)
+       :plans (mapv preview-plan (db/active-study-schedules-for-root user-id root))}
+      {:error "Check the PDF page inventory."})))
+
+(defn inventory [user-id root]
+  (if-let [pdf (source db/ds user-id root false)]
+    (book user-id root pdf)
+    {:error "This PDF is unavailable."}))
+
+(defn state [user-id id]
+  (when-let [row (db/get-study-schedule user-id id)]
+    (when (:study_schedules/chapter_name row)
+      {:item [:chapter id]
+       :priority (:study_schedules/chapter_priority row)
+       :interval-days (:study_schedules/chapter_interval_days row)
+       :a-factor (:study_schedules/chapter_a_factor row)
+       :due (some-> (:study_schedules/chapter_next_review_at row) .toLocalDateTime .toLocalDate str)
+       :last-review (:study_schedules/chapter_last_review_at row)})))
+
+(defn- insert! [tx user-id root priority progress
+               {:keys [start end title deadline daily-capacity first-learn]}]
+  (let [{:keys [known covered]} (progress user-id {:root-topic-id root :first-page start
+                                                  :last-page end :daily-capacity daily-capacity})]
+    (:id (jdbc/execute-one! tx
+           ["INSERT INTO study_schedules
+               (user_id,root_topic_id,chapter_name,first_page,last_page,target_date,
+                daily_capacity,start_known,start_covered,covered_baseline_at,
+                chapter_priority,chapter_interval_days,chapter_a_factor,chapter_next_review_at)
+             VALUES (?,?,?,?,?,?::date,?,?,?,now(),?,1.0,2.0,?::date) RETURNING id"
+            user-id root title start end deadline daily-capacity known covered priority first-learn]
+           opts))))
+
+(defn- save! [tx user-id {:keys [root confirmation-id] :as request} pdf chapters progress]
+  (let [ids (mapv #(insert! tx user-id root (:priority pdf) progress %) chapters)
+        undo-id (db/insert-undo-entry-raw! tx user-id "split-chapters" "document" ids
+                  {:source-topic-id root :created (mapv #(assoc %1 :id %2) chapters ids)
+                   :archived []})
+        result {:ok true :created ids :undo-id undo-id}]
+    (jdbc/execute-one! tx
+      ["INSERT INTO chapter_confirmations(confirmation_id,user_id,request_edn,result_edn)
+        VALUES (?::uuid,?,?,?)" confirmation-id user-id (pr-str request) (pr-str result)])
+    result))
+
+(defn- confirm! [tx user-id {:keys [root confirmation-id] :as request} progress]
+  ;; Serialize the identity across roots, then different confirmations on one PDF.
+  ;; A committed receipt wins before the newly created schedules can conflict.
+  (jdbc/execute-one! tx ["SELECT pg_advisory_xact_lock(hashtextextended(?,0))" confirmation-id])
+  (if-let [receipt (jdbc/execute-one! tx
+                     ["SELECT * FROM chapter_confirmations WHERE confirmation_id=?::uuid"
+                      confirmation-id] opts)]
+    (confirmation/replay user-id request
+      {:user-id (:user_id receipt) :request (edn/read-string (:request_edn receipt))
+       :result (edn/read-string (:result_edn receipt))})
+    (if-let [pdf (source tx user-id root true)]
+      (do
+        (jdbc/execute! tx ["SELECT id FROM topics WHERE parent_id=? AND kind='page'
+                            ORDER BY id FOR SHARE" root])
+        (jdbc/execute! tx ["SELECT id FROM study_schedules WHERE root_topic_id=?
+                            ORDER BY id FOR UPDATE" root])
+        (let [current (book user-id root pdf)
+              today (str (java.time.LocalDate/now))
+              decision (confirmation/decide today current request)]
+          (if (:ok decision)
+            (save! tx user-id request pdf (:chapters decision) progress)
+            decision)))
+      {:ok false :error "This PDF is unavailable."})))
+
+(defn create! [user-id request progress]
+  (if (and (pos-int? user-id) (confirmation/valid-request? request))
+    (jdbc/with-transaction [tx db/ds]
+      (binding [db/*schedule-connection* tx]
+        (confirm! tx user-id request progress)))
+    {:ok false :error "Check the chapter confirmation."}))
