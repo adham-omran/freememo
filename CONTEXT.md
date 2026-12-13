@@ -122,6 +122,26 @@ Document**'s Branch is its whole tree.
 _Avoid_: Subtree (outside code), descendants (for the whole), children (for
 the whole)
 
+**Documents View**:
+The Library page that lists every **Source Document** as a row, with its
+extracts below it as a tree the reader expands. The other Library page lists
+cards.
+_Avoid_: Library (alone, for this page), document list, knowledge tree (outside
+code), contents
+
+**Row Selection**:
+The rows a reader has ticked in a list such as the **Documents View**, to act
+on all of them at once. It stays while the reader filters, sorts, expands or
+collapses the list, and ends when the reader clears it or reloads the page. It
+is not a **Selected Passage**.
+_Avoid_: Selection (alone), checked items, multi-select (for the set)
+
+**Batch Bar**:
+The bar that appears over a list's header while a **Row Selection** exists. It
+says how many rows are selected and how many of them the list does not show
+now, and offers the actions that apply to them.
+_Avoid_: Bulk bar, action bar, toolbar (for this bar)
+
 **Viewer**:
 The page that opens one topic outside a Learn Session, from the Library,
 Import, search, Continue or a link. It shows the topic's body, its toolbars,
