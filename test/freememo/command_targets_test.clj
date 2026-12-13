@@ -287,3 +287,27 @@
   (is (= :many (:arity (commands/command :dismiss))))
   (is (= :many (:arity (commands/command :undismiss)))))
 
+
+(deftest set-topic-priority-reaches-every-selected-topic
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D1, story 19.
+  (is (= :many (:arity (commands/command :set-topic-priority))))
+  (let [subjects [(topic-subject 1 "done") (assoc (topic-subject 2 "active") :dismissed? true)
+                  (assoc (topic-subject 3 "active") :root? false :deletable? false)]
+        [r] (targets/batch-actions commands/registry [:set-topic-priority] subjects)]
+    (testing "the Batch Bar shows it for every selection of topic rows, with no \"of\""
+      (is (true? (:show? r)))
+      (is (= [1 2 3] (mapv :topic-id (:subjects r))))
+      (is (= "Set priority…" (:label r))))
+    (testing "one topic shows it too"
+      (is (true? (:show? (first (targets/batch-actions commands/registry [:set-topic-priority]
+                                  [(topic-subject 7 "active")]))))))
+    (testing "the context menu offers it for several subjects"
+      (is (targets/applicable? (commands/command :set-topic-priority) (apply topic-target subjects))))))
+
+(deftest a-shared-input-value-prefills-only-when-every-subject-agrees
+  ;; Set priority… on many topics asks once: the field shows their common
+  ;; priority, or nothing when they differ.
+  (is (= 40 (targets/shared-input-value {:subjects [{:priority 40}]} :priority)))
+  (is (= 40 (targets/shared-input-value {:subjects [{:priority 40} {:priority 40}]} :priority)))
+  (is (nil? (targets/shared-input-value {:subjects [{:priority 40} {:priority 60}]} :priority)))
+  (is (nil? (targets/shared-input-value {:subjects []} :priority))))
