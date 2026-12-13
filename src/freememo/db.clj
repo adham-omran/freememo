@@ -11104,6 +11104,16 @@
             {:builder-fn rs/as-unqualified-maps})
     parse-undo-row))
 
+(defn lock-chapter-undo
+  "Read only this reader's split, holding the receipt until commit."
+  [tx user-id entry-id]
+  (some-> (jdbc/execute-one! tx
+            ["SELECT *, occurred_at > now() - interval '12 hours' AS live
+                FROM undo_log WHERE id=? AND user_id=? AND action_type='split-chapters'
+                FOR UPDATE" entry-id user-id]
+            {:builder-fn rs/as-unqualified-maps})
+    parse-undo-row))
+
 (defn topic-parent-id
   "The parent_id of topic-id (a staged topic keeps its parent), or nil."
   [topic-id]

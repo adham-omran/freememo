@@ -174,3 +174,34 @@
         (is (empty? (:choices reopened)))
         (is (= "26" (:from (nth (preview/draft fresh reopened) 2))))
         (is (nil? (:proposal (preview/review fresh reopened "2026-06-01"))))))))
+
+(deftest undo-replacement-after-study
+  (let [fresh {:id 7 :title "New" :start 3 :end 4 :daily-capacity 30}
+        prior {:id 6 :title "Original" :start 3 :end 4 :archived-at "yesterday"}
+        whole {:id 4 :archived-at "yesterday"}
+        batch {:created [fresh] :archived [prior whole] :other-ranges [{:id 5 :start 1 :end 2}]}
+        kept {:id 5 :title "Skipped match" :start 1 :end 2}]
+    (is (= {:ok true :archive [7] :restore [6 4]}
+          (confirmation/reversal batch
+            [prior whole kept (assoc fresh :history ["advance"] :due "tomorrow")])))))
+
+(deftest undo-refuses-changes-to-either-side-of-a-replacement
+  (let [new {:id 8 :title "Chapter" :start 3 :end 4 :daily-capacity 30}
+        old {:id 6 :archived-at "yesterday" :deadline "2026-06-10"}
+        batch {:created [new] :archived [old]}]
+    (doseq [plans [[old] [new] [new (dissoc old :archived-at)]
+                   [new (assoc old :deadline "2026-06-11")]
+                   [new (assoc old :archived-at "today")]
+                   [(assoc new :archived-at "today") old]
+                   [(assoc new :title "Renamed") old]
+                   [(assoc new :daily-capacity 42) old]
+                   [(assoc new :end 5) old]]]
+      (is (= {:ok false :error "A schedule changed after this split. No schedules were changed by Undo."}
+            (confirmation/reversal batch plans))))))
+
+(deftest undo-wont-restore-over-a-new-overlap
+  (let [new {:id 8 :start 3 :end 4}
+        old {:id 6 :start 2 :end 4 :archived-at "yesterday"}
+        check #(confirmation/reversal {:created [new] :archived [old]} [new old %])]
+    (is (:ok (check {:id 9 :start 5})))
+    (is (re-find #"overlap" (or (:error (check {:id 9 :end 2})) "")))))

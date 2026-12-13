@@ -77,7 +77,7 @@
       "move-topic"      (into #{:library-documents}
                           (topics [(:old-parent-id snap)
                                    (parent-of (:topic-id snap))]))
-      "split-article"   (topics [(:source-topic-id snap)])
+      ("split-article" "split-chapters") (topics [(:source-topic-id snap)])
       "delete-curriculum" #{:curriculum}
       "delete-assistant-chat" #{:assistant}
       ("reject-question" "bulk-reject-questions") #{:knowledge-questions}

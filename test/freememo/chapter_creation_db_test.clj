@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [freememo.db :as db]
             [freememo.schedule :as schedule]
+            [freememo.undo :as undo]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]))
 
@@ -369,3 +370,65 @@
           (is (= "Book" (:title (schedule/chapter-inventory user root))))
           (schedule/archive-schedule! user a)
           (is (false? (:ok (edit! {:first_page 1})))))))))
+
+(deftest undo-after-review-is-atomic-and-owned
+  (with-book
+    (fn [user other request]
+      (let [[a b whole submit] (replacement user request)
+            original (schedule/chapter-state user b)
+            {:keys [created undo-id]} (schedule/create-chapters! user submit)
+            fresh (first created)
+            states #(mapv (partial schedule/chapter-state user) [a b whole fresh])
+            reverse! #(undo/undo-entry! user undo-id)]
+        (is (:interval-days (db/advance-chapter! user (db/current-learn-item user [:chapter fresh]))))
+        (let [[kept _ _ reviewed :as before] (states)
+              history (db/chapter-history user fresh)
+              execute! jdbc/execute-one!
+              interrupted (atom false)]
+          (is (false? (:ok? (undo/undo-entry! other undo-id))))
+          (with-redefs [jdbc/execute-one!
+                        (fn [conn [sql & params :as statement] & options]
+                          (let [result (apply execute! conn statement options)]
+                            (when (and (some #{fresh} params)
+                                    (re-find #"(?i)UPDATE study_schedules SET archived_at" sql))
+                              (reset! interrupted true)
+                              (throw (java.sql.SQLException. "Disconnected after archive")))
+                            result))]
+            (is (false? (:ok? (reverse!)))))
+          (is @interrupted)
+          (is (= #{a fresh} (active user)))
+          (is (= #{b whole} (archived user)))
+          (is (= before (states)))
+          (is (:ok? (reverse!)))
+          (is (:nothing? (reverse!)))
+          (is (= #{a b whole} (active user)))
+          (is (= #{fresh} (archived user)))
+          (is (= [kept original nil (assoc reviewed :paused? true)] (states)))
+          (is (= history (db/chapter-history user fresh))))))))
+
+(deftest undo-refuses-a-renamed-chapter
+  (with-book
+    (fn [user _ request]
+      (let [{:keys [created undo-id]} (schedule/create-chapters! user request)]
+        (is (:ok (schedule/update-schedule! user (second created) {:chapter_name "Revised"})))
+        (is (re-find #"changed" (:error (undo/undo-entry! user undo-id))))
+        (is (= (set created) (active user)))
+        (is (empty? (archived user)))))))
+
+(deftest concurrent-undo-after-source-restoration
+  (with-book
+    (fn [user _ {:keys [root] :as request}]
+      (let [{:keys [created undo-id]} (schedule/create-chapters! user request)
+            {:keys [entry-id]} (db/stage-topic-for-deletion! user root)
+            reverse! #(undo/undo-entry! user undo-id)]
+        (is (re-find #"unavailable" (:error (reverse!))))
+        (db/restore-staged-document! user (db/get-undo-entry entry-id))
+        (is (= (set created) (active user)))
+        (let [start (promise)
+              submit #(future @start (reverse!))
+              x (submit) y (submit)]
+          (deliver start true)
+          (is (every? :ok? [@x @y]))
+          (is (= 1 (count (filter :nothing? [@x @y]))))
+          (is (empty? (active user)))
+          (is (= (set created) (archived user))))))))
