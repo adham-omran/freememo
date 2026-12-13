@@ -1,0 +1,36 @@
+(ns freememo.learn-chapter-test
+  (:require [clojure.test :refer [deftest is]]
+            [freememo.activity :as activity]
+            [freememo.db :as db]
+            [freememo.editor-pane :as editor]
+            [freememo.learn-session :as session]))
+
+(def shown {:item [:chapter 7] :topics/id 7 :bounds [7 24]})
+
+(deftest chapter-next-stays-on-a-failed-page-save
+  (let [writes (atom [])
+        pending {:html "edited" :edit-id "edit" :edit-seq 9
+                 :save-scope {:user-id 3 :topic-id 42 :client-id "tab"}}]
+    (with-redefs [editor/save-editor-html!* (fn [edit]
+                                            (swap! writes conj (:topic-id edit))
+                                            {:success false :error "refused"})
+                  activity/record-failure! (constantly nil)
+                  db/advance-chapter! (fn [& _] (swap! writes conj :chapter))]
+      (is (= {:success false :error "refused"}
+            (session/advance-chapter* 3 shown pending nil)))
+      (is (= [42] @writes)))))
+
+(deftest chapter-next-never-advances-past-an-unsaved-card
+  (let [writes (atom [])]
+    (with-redefs [activity/record-failure! (constantly nil)
+                  db/advance-chapter! (fn [& _] (swap! writes conj :review))]
+      (is (= {:success false :error "Missing answer"}
+            (session/advance-chapter* 3 shown nil {:error "Missing answer"})))
+      (is (empty? @writes)))))
+
+(deftest chapter-next-exposes-a-changed-range-before-accepting-another-action
+  (let [current (assoc shown :chapter "Shores" :topics/title "Book" :bounds [7 25] :page 8)]
+    (with-redefs [db/advance-chapter! (fn [_ _] {:changed current})]
+      (let [answer (session/advance-chapter* 3 shown nil nil)]
+        (is (false? (:success answer)))
+        (is (= "Shores · Book · pages 7–25" (session/chapter-label (:changed answer))))))))

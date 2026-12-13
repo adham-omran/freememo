@@ -213,3 +213,53 @@
           (is (= #{a fresh} (active user)))
           (is (= #{b whole} (archived user)))
           (is (= 2 (count (db/get-undo-entries user)))))))))
+
+(deftest learn-freezes-before-split-and-advances-one-chapter-once
+  (with-book
+    (fn [user other {:keys [root] :as request}]
+      (let [old (db/open-learn-session! user nil)
+            today (str (java.time.LocalDate/now))
+            [a b] (:created (schedule/create-chapters! user
+                              (-> request (assoc :finish today)
+                                (assoc-in [:chapters 1 :deadline] today)
+                                (assoc-in [:chapters 1 :first-learn] today))))
+            pdf-state #(select-keys (db/get-topic root)
+                         [:topics/priority :topics/status :topics/interval_days :topics/a_factor
+                          :topics/next_review_at :topics/last_review_at])
+            book (pdf-state)
+            history (db/get-topic-history root)
+            pages (db/get-schedule-pages user root nil nil)
+            [card] (db/insert-flashcards!
+                     [{:topic_id (:page-id (second pages)) :root_topic_id root
+                       :kind "basic" :question "What is a shore?" :answer "An edge of land."
+                       :anki_note_id 71}])
+            _ (db/upsert-anki-card-states! user
+                [{:anki_card_id 72 :anki_note_id 71 :flashcard_id card
+                  :interval_days 14 :reps 3 :config_fingerprint "fixture"}])
+            anki (db/get-anki-card-states user [71] "fixture")
+            sibling (schedule/chapter-state user b)
+            dates (mapv :target-date (schedule/list-schedules nil user))
+            shown (db/current-learn-item user [:chapter a])
+            fresh (db/open-learn-session! user nil)
+            resume #(db/open-learn-session! user {:session-id (:session-id %) :index 0})]
+        (is (= [[:topic root]] (mapv :item (:rows (resume old)))))
+        (is (= 3 (:due-today (db/get-queue-summary user)) (db/get-learning-queue-count user)))
+        (is (= #{[:topic root] [:chapter a] [:chapter b]} (set (map :item (:rows fresh)))))
+        (is (= (mapv :item (:rows fresh)) (mapv :item (:rows (db/get-learning-queue-ids user)))))
+        (is (= 2 (:page shown)))
+        (is (:skipped? (db/advance-chapter! other shown)))
+        (is (:changed (db/advance-chapter! user (assoc shown :bounds [1 1]))))
+        (is (= [] (db/chapter-history user a)))
+        (is (= 2.0 (:interval-days (db/advance-chapter! user shown))))
+        (is (:skipped? (db/advance-chapter! user shown)))
+        (is (= ["advance"] (mapv :event_type (db/chapter-history user a))))
+        (is (= 2.0 (:interval-days (schedule/chapter-state user a))))
+        (is (= (remove #(= [:chapter a] (:item %)) (:rows fresh)) (:rows (resume fresh))))
+        (is (= [] (db/chapter-history user b)))
+        (is (= sibling (schedule/chapter-state user b)))
+        (is (= dates (mapv :target-date (schedule/list-schedules nil user))))
+        (is (= pages (db/get-schedule-pages user root nil nil)))
+        (is (= #{72} (set (keys anki))))
+        (is (= anki (db/get-anki-card-states user [71] "fixture")))
+        (is (= book (pdf-state)))
+        (is (= history (db/get-topic-history root)))))))
