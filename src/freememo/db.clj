@@ -11455,7 +11455,8 @@
                          topic-ids {:cards (mapv unqualify-row deleted)})
               freed (reduce + 0 (map #(subtree-file-bytes tx %) topic-ids))]
           ;; Staging DOES destroy the Anki notes — the caller hands `:note-ids`
-          ;; straight to `try-delete-anki-notes!` (knowledge_tree.cljc:447), and
+          ;; straight to `try-delete-anki-notes!` (the :delete-topic outcome
+          ;; handler in freememo.target-handlers), and
           ;; `restore-flashcards-tx!` brings a card back UNSYNCED because of it.
           ;; So the tombstone belongs here and not at purge time: the note is
           ;; already being destroyed and the client attempt is fire-and-forget.

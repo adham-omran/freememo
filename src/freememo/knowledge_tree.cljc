@@ -584,6 +584,14 @@
       :set-topic-priority (set-fact :priority input)
       selection)))
 
+(defn publish-shown-rows!
+  "Hold `flat-rows`, the rows the list shows now, in the server atom
+   `!shown-rows` for the select-all and Shift+click tokens. Returns nil, so
+   the Electric form that calls it sends nothing to the client."
+  [!shown-rows flat-rows]
+  (reset! !shown-rows flat-rows)
+  nil)
+
 (defn follow-topic-ack!
   "Apply the last acked topic command (`ack`, see `apply-topic-ack`) to the
    Row Selection in `!selection`. Idempotent, so a repeated ack changes
@@ -961,8 +969,10 @@
                   (let [selected-ids (set (keys selection))]
                     (e/server (shown-list-counts flat-rows selected-ids))))
                 ;; The rows a select-all reaches. Server side only: the header
-                ;; reads them inside its click token (DocumentSelectHead).
-                (e/server (do (reset! !shown-rows flat-rows) nil))
+                ;; reads them inside its click token (DocumentSelectHead). The
+                ;; write is the server form's value, so it is never optimized
+                ;; away, and that value is nil, so no row crosses.
+                (e/server (publish-shown-rows! !shown-rows flat-rows))
                 (let [[offset limit] (Scroll-window row-height row-count dom/node
                                        {:overquery-factor 1.5
                                         :reset-key view-key})]
