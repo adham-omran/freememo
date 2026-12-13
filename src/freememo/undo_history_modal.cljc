@@ -42,7 +42,9 @@
          "bulk-delete-cards"  (str "Deleted " (plural "card"))
          "remove-pin"         "Removed a pin"
          "reset-prompt"       "Reset a prompt"
-         "delete-document"    "Deleted a document"
+         ;; One bulk Delete of the Documents View writes one entry for all
+         ;; its documents (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D3).
+         "delete-document"    (if (< 1 n) (str "Deleted " (plural "document")) "Deleted a document")
          "delete-curriculum"  "Deleted a curriculum"
          "delete-assistant-chat" "Deleted chat"
          "move-topic"         "Moved a topic"

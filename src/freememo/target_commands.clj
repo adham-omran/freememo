@@ -165,19 +165,17 @@
 ;; The client finishes a delete in its ack (freememo.target-handlers): it
 ;; removes the deleted cards' Anki notes and the PDFs' cached bytes, which only
 ;; the browser can reach.
+;; Every topmost subject is staged in one transaction under one undo entry, so
+;; one undo brings a bulk Delete back
+;; (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D3).
 (defmethod opt/run-command! :delete-topic [user-id {:keys [payload]}]
-  (let [outcome (each-owned! user-id payload
-                  (fn [topic]
-                    (when-let [r (staged-delete/stage-deletion! user-id (:topics/id topic) true)]
-                      (assoc r :topic-id (:topics/id topic))))
-                  (constantly nil)
-                  topmost-topics)]
+  (let [outcome (each-owned! user-id payload identity (constantly nil) topmost-topics)]
     (if (:ok? outcome)
-      (let [staged (remove nil? (:results outcome))]
-        {:ok? (boolean (seq staged))
-         :error (when-not (seq staged) "Could not delete the topic.")
-         :anki-note-ids (vec (mapcat :note-ids staged))
-         :deleted-topic-ids (mapv :topic-id staged)})
+      (if-let [staged (staged-delete/stage-deletions! user-id (mapv :topics/id (:results outcome)))]
+        {:ok? true
+         :anki-note-ids (vec (:note-ids staged))
+         :deleted-topic-ids (:topic-ids staged)}
+        (refuse "Could not delete the topic."))
       outcome)))
 
 ;; ---------------------------------------------------------------------------

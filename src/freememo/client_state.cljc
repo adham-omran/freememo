@@ -17,6 +17,8 @@
      :pending-cards     map of tempid -> overlay entry — this tab's add-* rows
      :pending-deletions map of command id -> member ids and deletion status
      :manual-note-deletion-owner authenticated root's Anki deletion tasks
+     :deleted-topics    nil, or {:ids [...]} of the last acked topic Delete; a
+                        fresh map per Delete, so a watcher sees each one
 
    Consequence (intended): a command still pending when the tab reloads is lost,
    not resumed — an optimistic add is cheap to reissue, and per-session isolation
@@ -39,7 +41,7 @@
   "Return this session's atom for `k`, creating it on first use. Same atom for
    repeated calls with the same `k` within one page load. Pre: k ∈
    #{:pending-commands :pending-cards :pending-deletions :anki-overlay-refresh
-     :manual-note-deletion-owner}."
+     :manual-note-deletion-owner :deleted-topics}."
   [k]
   (-> (swap! registry
         (fn [m]
@@ -50,5 +52,6 @@
                                :pending-cards    {}
                                :pending-deletions {}
                                :anki-overlay-refresh 0
-                               :manual-note-deletion-owner nil))))))
+                               :manual-note-deletion-owner nil
+                               :deleted-topics nil))))))
     (get k)))

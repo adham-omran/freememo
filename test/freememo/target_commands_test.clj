@@ -9,7 +9,8 @@
             [freememo.commands :as commands]
             [freememo.db :as db]
             [freememo.optimistic :as opt]
-            [freememo.target-commands]))
+            [freememo.target-commands]
+            [freememo.undo :as undo]))
 
 (deftest every-queued-target-command-has-a-server-effect
   (let [queued (for [[id entry] commands/registry
@@ -160,3 +161,80 @@
       (is (:ok? (run! owner :set-topic-priority three)))
       (doseq [id [root a child]]
         (is (== 100 (:priority (topic-row id))) (str id " has the clamped priority"))))))
+
+(defn- new-card! [topic-id root-id q]
+  (:id (one "INSERT INTO flashcards (topic_id, root_topic_id, kind, question, answer)
+             VALUES (?, ?, 'basic', ?, '<p>a</p>') RETURNING id" topic-id root-id q)))
+
+(defn- new-file! [topic-id size]
+  (one "INSERT INTO topic_files (topic_id, file_data, file_size, mime_type)
+        VALUES (?, decode('ab', 'hex'), ?, 'application/pdf')" topic-id size))
+
+(defn- card-count [root-id]
+  (:n (one "SELECT count(*) AS n FROM flashcards WHERE root_topic_id = ?" root-id)))
+
+(defn- usage [uid] (:usage_bytes (one "SELECT usage_bytes FROM users WHERE id = ?" uid)))
+
+(defn- delete-entries [uid]
+  (jdbc/execute! db/ds ["SELECT id, entity_refs FROM undo_log
+                         WHERE user_id = ? AND action_type = 'delete-document'" uid]
+    plain))
+
+(deftest ^:db a-delete-of-two-documents-writes-one-undo-entry
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D3, stories 20 and 23.
+  (with-two-users [owner _other a]
+    (let [b (new-topic! owner "B")
+          _ (new-card! a a "<p>a1</p>")
+          _ (new-card! a a "<p>a2</p>")
+          _ (new-card! b b "<p>b1</p>")
+          _ (new-file! a 1000)
+          _ (new-file! b 500)
+          _ (jdbc/execute! db/ds ["UPDATE users SET usage_bytes = 1500 WHERE id = ?" owner])
+          result (run! owner :delete-topic {:kind :topic
+                                            :subjects [{:topic-id a} {:topic-id b}]})]
+      (testing "the Delete succeeds and names both documents"
+        (is (:ok? result))
+        (is (= #{a b} (set (:deleted-topic-ids result)))))
+      (testing "both documents are staged under one entry with two refs"
+        (let [entries (delete-entries owner)
+              entry-id (:id (first entries))]
+          (is (= 1 (count entries)))
+          (let [entry (db/get-undo-entry entry-id)]
+            (is (= #{a b} (set (:entity_refs entry))))
+            (is (= 3 (count (:cards (:snapshot entry)))) "the snapshot holds every deleted card"))
+          (is (= entry-id (:staged_delete_id (topic-row a)) (:staged_delete_id (topic-row b))))
+          (is (zero? (card-count a)))
+          (is (zero? (card-count b)))
+          (is (zero? (usage owner)) "the freed bytes of both documents")
+          (testing "one undo restores both, their cards and their usage bytes"
+            (is (:ok? (undo/undo-entry! owner entry-id)))
+            (is (nil? (:staged_delete_id (topic-row a))))
+            (is (nil? (:staged_delete_id (topic-row b))))
+            (is (= 2 (card-count a)))
+            (is (= 1 (card-count b)))
+            (is (= 1500 (usage owner)))))))))
+
+(deftest ^:db a-delete-of-a-document-and-its-extract-stages-the-document-once
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D5, story 25.
+  (with-two-users [owner _other root]
+    (let [extract (new-child! owner root "Extract")
+          result (run! owner :delete-topic {:kind :topic
+                                            :subjects [{:topic-id extract} {:topic-id root}]})
+          entries (delete-entries owner)]
+      (is (:ok? result))
+      (is (= [root] (:deleted-topic-ids result)))
+      (is (= 1 (count entries)))
+      (is (= [root] (vec (:entity_refs (db/get-undo-entry (:id (first entries)))))))
+      (is (some? (:staged_delete_id (topic-row root))))
+      (is (= (:staged_delete_id (topic-row root)) (:staged_delete_id (topic-row extract)))))))
+
+(deftest ^:db a-delete-naming-another-users-topic-writes-nothing
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md, "Server effects".
+  (with-two-users [owner other mine]
+    (let [theirs (new-topic! other "Theirs")
+          result (run! owner :delete-topic {:kind :topic
+                                            :subjects [{:topic-id mine} {:topic-id theirs}]})]
+      (is (false? (:ok? result)))
+      (is (nil? (:staged_delete_id (topic-row mine))))
+      (is (nil? (:staged_delete_id (topic-row theirs))))
+      (is (empty? (delete-entries owner))))))

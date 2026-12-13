@@ -16,6 +16,7 @@
             [freememo.card-components :as card-components]
             [freememo.card-copy :as card-copy]
             [freememo.card-export-modal :as card-export]
+            [freememo.client-state :as cs]
             [freememo.command-bus :as bus]
             [freememo.command-targets :as targets]
             [freememo.context-menu :as cm]
@@ -94,12 +95,15 @@
 ;; A topic delete finishes in the browser: the deleted cards' Anki notes go
 ;; through AnkiConnect on localhost, and the cached PDF bytes live in
 ;; IndexedDB. Both are best effort, as in the library's delete dialog.
+;; The deleted ids are published, so the Documents View's Row Selection drops
+;; them (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md, story 27).
 (opt/register-outcome-handler! :delete-topic
   (fn [_command result]
     (when (:ok? result)
       (card-components/try-delete-anki-notes! (:anki-note-ids result))
       (doseq [id (:deleted-topic-ids result)]
-        (pdf-cache/cache-delete id)))))
+        (pdf-cache/cache-delete id))
+      (reset! (cs/get-atom :deleted-topics) {:ids (vec (:deleted-topic-ids result))}))))
 
 ;; ---------------------------------------------------------------------------
 ;; Card

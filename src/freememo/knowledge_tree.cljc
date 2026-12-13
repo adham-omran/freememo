@@ -23,6 +23,7 @@
    [freememo.command-bus :as bus]
    [freememo.command-targets :as targets]
    [freememo.commands :as commands]
+   [freememo.client-state :as cs]
    #?(:clj [freememo.db :as db])
    #?(:clj [freememo.topic-move :as topic-move])
    #?(:clj [freememo.user-state :as us])))
@@ -366,7 +367,13 @@
   "The registry commands the Documents View's Batch Bar offers, in order.
    No Generate cards: one click would start paid AI work on every selected
    topic (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D2)."
-  [:dismiss :undismiss :mark-topic-done :set-topic-priority])
+  [:dismiss :undismiss :mark-topic-done :set-topic-priority :delete-topic])
+
+(defn batch-subjects
+  "The selected subjects Batch Bar command `id` reaches now: those that
+   qualify, read from the Row Selection when it runs."
+  [!selection id]
+  (:subjects (first (targets/batch-actions commands/registry [id] (vec (vals @!selection))))))
 
 (defn dispatch-batch!
   "Run Batch Bar command `id` on the selected subjects that qualify, through
@@ -382,6 +389,29 @@
       (bus/dispatch! id {:kind :topic :subjects (:subjects row)
                          :surface {:origin :library :anchor-el anchor-el}}
         :button))))
+
+(defn dispatch-batch-delete!
+  "Ask once to Delete `subjects`, the Source Documents of the Row Selection,
+   which hold `cards` cards in all (D12): the context menu's confirmation,
+   anchored to `anchor-el`, with a prompt that states both counts. Confirm
+   queues one :delete-topic for all of them. Returns the dispatch result, or
+   nil for no subjects."
+  [subjects cards anchor-el]
+  (when (seq subjects)
+    (bus/dispatch! :delete-topic
+      {:kind :topic :subjects (vec subjects)
+       :surface {:origin :library :anchor-el anchor-el
+                 :prompt (targets/delete-prompt (count subjects) cards)}}
+      :button)))
+
+(defn drop-deleted!
+  "Remove the topics of the last acked Delete (`deleted`, {:ids [...]} or
+   nil) from the Row Selection, so its count stays true (story 27). The
+   Batch Bar closes when nothing remains. Returns nil."
+  [!selection deleted]
+  (when-let [ids (seq (:ids deleted))]
+    (swap! !selection #(apply dissoc % ids)))
+  nil)
 
 (e/defn DocumentSelectCell
   "A Documents View row's first cell: the shared `tape/SelectCell`, or an
@@ -405,6 +435,26 @@
     (dom/th (dom/props {:role "columnheader" :aria-label "Select"
                         :class "library-th-check"}))))
 
+(e/defn DocumentBatchDelete
+  "The Batch Bar's Delete… button. Its click token reads the reached Source
+   Documents from the Row Selection, counts their cards on the server, and
+   only then asks once with both counts (D12), so no card count is read on a
+   keystroke. Its own e/defn: DocumentBatchBar is near the bytecode limit."
+  [user-id !selection label]
+  (e/client
+    (dom/button
+      (let [[t _error] (e/Token (dom/On "click" identity nil))]
+        (dom/props {:type "button" :class "btn btn-sm btn-secondary"
+                    :aria-busy (some? t)})
+        (dom/text label)
+        (when t
+          (let [anchor dom/node
+                subjects (batch-subjects !selection :delete-topic)
+                ids (mapv :topic-id subjects)
+                cards (e/server (e/Offload #(db/subtrees-card-count user-id ids)))]
+            (case (dispatch-batch-delete! subjects cards anchor)
+              (t))))))))
+
 (e/defn DocumentBatchBar
   "The Batch Bar over the Documents View's header row: \"N selected\", the
    commands of `batch-command-ids` that reach at least one selected topic, and
@@ -412,7 +462,7 @@
    show now. Its own e/defn: DocumentTreeView is near the bytecode limit.
    Pre: `!selection` holds a map from topic id to row subject, `selection`
         is its watched value."
-  [!selection selection hidden]
+  [user-id !selection selection hidden]
   (e/client
     (tape/BatchBar (count selection) hidden (fn [] (reset! !selection {}))
       (e/fn []
@@ -423,11 +473,15 @@
             ;; tape/BatchAction's look, but the click hands its button to
             ;; dispatch-batch!, where Set priority…'s field anchors.
             (when (:show? row)
-              (dom/button
-                (dom/props {:type "button" :class "btn btn-sm btn-secondary"})
-                (dom/text (:label row))
-                (dom/On "click" (fn [e] (dispatch-batch! !selection (:id row) (.-currentTarget e)))
-                  nil)))))))))
+              (if (= :delete-topic (:id row))
+                (DocumentBatchDelete user-id !selection (:label row))
+                (dom/button
+                  (dom/props {:type "button" :class "btn btn-sm btn-secondary"})
+                  (dom/text (:label row))
+                  (dom/On "click" (fn [e] (dispatch-batch! !selection (:id row) (.-currentTarget e)))
+                    nil))))))))
+    ;; Last, so its value is the body's: the deleted rows leave the selection.
+    (drop-deleted! !selection (e/watch (cs/get-atom :deleted-topics)))))
 
 ;; ---------------------------------------------------------------------------
 ;; DocumentRow — extracted from DocumentTreeView so Electric's macroexpander
@@ -855,7 +909,7 @@
                           (dom/props {:role "columnheader"
                                       :style (merge th-style {:text-align "right" :padding "8px 6px" :cursor "default"})})
                           (dom/text "Actions"))))))
-                (DocumentBatchBar !selection selection hidden-selected))
+                (DocumentBatchBar user-id !selection selection hidden-selected))
 
               (LibraryTableBody request-key user-id navigate! row-height grid-cols
                 toggle-row! !scroll-node !drag-src drag-src !drop-cmd

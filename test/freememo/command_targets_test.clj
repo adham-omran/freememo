@@ -311,3 +311,37 @@
   (is (= 40 (targets/shared-input-value {:subjects [{:priority 40} {:priority 40}]} :priority)))
   (is (nil? (targets/shared-input-value {:subjects [{:priority 40} {:priority 60}]} :priority)))
   (is (nil? (targets/shared-input-value {:subjects []} :priority))))
+
+(deftest delete-reaches-only-the-source-documents
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D4, story 22.
+  (let [doc {:topic-id 1 :root? true :dismissed? false :status "active" :deletable? true}
+        extract (fn [id] {:topic-id id :root? false :dismissed? false :status "active"
+                          :deletable? false})
+        row (fn [subjects] (first (targets/batch-actions commands/registry [:delete-topic] subjects)))]
+    (testing "one document and two extracts: Delete 1 of 3, on the document only"
+      (let [r (row [doc (extract 2) (extract 3)])]
+        (is (true? (:show? r)))
+        (is (= "Delete 1 of 3…" (:label r)))
+        (is (= [1] (mapv :topic-id (:subjects r))))))
+    (testing "only extracts: Delete hides"
+      (is (false? (:show? (row [(extract 2) (extract 3)])))))
+    (testing "every row a document: the menu label"
+      (is (= "Delete…" (:label (row [doc (assoc doc :topic-id 4)]))))))
+  (testing "a label without an ellipsis keeps its plain form"
+    (is (= "Mark done 3 of 5"
+           (:label (first (targets/batch-actions commands/registry [:mark-topic-done]
+                            (concat (map #(topic-subject % "active") [1 2 3])
+                                    (map #(topic-subject % "done") [4 5])))))))))
+
+(deftest the-delete-prompt-states-the-counts-and-the-undo-window
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D12, story 21.
+  (is (= "Delete 1 document? You can undo for 12 hours."
+         (targets/delete-prompt 1 0)))
+  (is (= "Delete 1 document and its 12 cards? You can undo for 12 hours."
+         (targets/delete-prompt 1 12)))
+  (is (= "Delete 1 document and its 1 card? You can undo for 12 hours."
+         (targets/delete-prompt 1 1)))
+  (is (= "Delete 5 documents and their 312 cards? You can undo for 12 hours."
+         (targets/delete-prompt 5 312)))
+  (is (= "Delete 5 documents? You can undo for 12 hours."
+         (targets/delete-prompt 5 0))))

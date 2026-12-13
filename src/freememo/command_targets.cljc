@@ -170,6 +170,16 @@
     (sort-by (juxt :group :rank :label))
     (mapv #(dissoc % :rank))))
 
+(defn- count-label
+  "`label` with \" N of M\" when `n` < `total`. A trailing ellipsis stays
+   last: \"Delete…\" reaching one of three reads \"Delete 1 of 3…\"."
+  [label n total]
+  (if (< 0 n total)
+    (let [dots? (str/ends-with? label "…")
+          base (cond-> label dots? (subs 0 (dec (count label))))]
+      (str base " " n " of " total (when dots? "…")))
+    label))
+
 (defn batch-actions
   "The Batch Bar's rows for a Row Selection
    (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D4).
@@ -193,13 +203,25 @@
                   qualifying (filterv (fn [s] (every? #(% s) tests)) subjects)
                   n (count qualifying)]
               {:id id
-               :label (str (menu-label entry)
-                           (when (< 0 n total) (str " " n " of " total)))
+               :label (count-label (menu-label entry) n total)
                :subjects qualifying
                :show? (and (some? entry)
                            (pos? n)
                            (or (= :many (:arity entry)) (= 1 n)))}))
       ids)))
+
+(defn delete-prompt
+  "The Batch Bar's Delete confirmation for `documents` Source Documents
+   holding `cards` cards in all
+   (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D12).
+   Pre : `documents` ≥ 1, `cards` ≥ 0.
+   Post: \"Delete 5 documents and their 312 cards? You can undo for 12 hours.\""
+  [documents cards]
+  (let [one? (= 1 documents)]
+    (str "Delete " documents (if one? " document" " documents")
+         (when (pos? cards)
+           (str (if one? " and its " " and their ") cards (if (= 1 cards) " card" " cards")))
+         "? You can undo for 12 hours.")))
 
 (defn shared-input-value
   "The value a :menu-input field opens with for `target`: the subjects'

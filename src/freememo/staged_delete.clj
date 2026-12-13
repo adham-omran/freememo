@@ -11,6 +11,7 @@
   (:require
    [freememo.db :as db]
    [freememo.commands :as commands]
+   [freememo.logging :as log]
    [taoensso.telemere :as tel]))
 
 (defn stage-deletion!
@@ -30,4 +31,26 @@
       (select-keys r [:note-ids :parent-id :entry-id]))
     (catch Exception e
       (tel/error! {:id ::stage-deletion} e)
+      nil)))
+
+(defn stage-deletions!
+  "Stage every topic of `topic-ids` (and their subtrees) for deletion in one
+   transaction under one undo entry, so one undo brings all of them back
+   (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D3). Writes
+   one audit line per document and bumps the library's channels once.
+   Pre : the caller has reduced `topic-ids` to the topmost ones.
+   Returns {:note-ids [...] :topic-ids [...] :entry-id _}, or nil when nothing
+   was staged (a topic not owned by user-id, or a failed write)."
+  [user-id topic-ids]
+  (try
+    (when-let [r (db/stage-topics-for-deletion! user-id topic-ids)]
+      (commands/bump-channels! user-id #{:tree-mutations :refresh})
+      (doseq [id topic-ids]
+        (log/audit! {:id ::document-staged :user-id user-id :action :delete
+                     :entity :document :entity-id id}))
+      (tel/log! :info (str "Staged document delete topic-ids=" (vec topic-ids)
+                        " cards=" (:card-count r) " entry-id=" (:entry-id r)))
+      {:note-ids (:note-ids r) :topic-ids (vec topic-ids) :entry-id (:entry-id r)})
+    (catch Exception e
+      (tel/error! {:id ::stage-deletions} e)
       nil)))
