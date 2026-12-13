@@ -27,6 +27,7 @@
             [freememo.neoreader-picker :as neoreader]
             [freememo.optimistic :as opt]
             [freememo.pdf-cache :as pdf-cache]
+            [freememo.priority :as priority]
             [freememo.rich-text-editor :as rich-text-editor]
             [freememo.target-modals :as modals]))
 
@@ -103,7 +104,24 @@
       (card-components/try-delete-anki-notes! (:anki-note-ids result))
       (doseq [id (:deleted-topic-ids result)]
         (pdf-cache/cache-delete id))
-      (reset! (cs/get-atom :deleted-topics) {:ids (vec (:deleted-topic-ids result))}))))
+      (reset! (cs/get-atom :topic-acks)
+        {:type :delete-topic :ids (vec (:deleted-topic-ids result))}))))
+
+;; The Documents View's Row Selection holds each row's subject from its tick,
+;; and its Batch Bar labels its buttons from those subjects. A row the scroll
+;; window does not mount cannot refresh its own, so a landed command publishes
+;; the topics it named and the value it wrote (knowledge-tree/apply-topic-ack).
+;; A failed command publishes nothing: some of its writes may not have landed.
+(doseq [type [:dismiss :undismiss :mark-topic-done :set-topic-priority]]
+  (opt/register-outcome-handler! type
+    (fn [command result]
+      (when (:ok? result)
+        (let [payload (:payload command)]
+          (reset! (cs/get-atom :topic-acks)
+            {:type type
+             :ids (mapv :topic-id (:subjects payload))
+             :input (when (= :set-topic-priority type)
+                      (priority/normalize (:input payload)))}))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Card

@@ -564,13 +564,32 @@
                  :prompt (targets/delete-prompt (count subjects) cards)}}
       :button)))
 
-(defn drop-deleted!
-  "Remove the topics of the last acked Delete (`deleted`, {:ids [...]} or
-   nil) from the Row Selection, so its count stays true (story 27). The
-   Batch Bar closes when nothing remains. Returns nil."
-  [!selection deleted]
-  (when-let [ids (seq (:ids deleted))]
-    (swap! !selection #(apply dissoc % ids)))
+(defn apply-topic-ack
+  "The Row Selection `selection` (topic id → subject) after the acked topic
+   command `ack` ({:type :ids :input}, or nil). A Delete drops its rows, so
+   the count stays true (story 27), and the Batch Bar closes when nothing
+   remains. Dismiss, Undismiss, Mark done and Set priority write their new
+   fact into each selected subject they named, so the Batch Bar's labels stay
+   true for rows the scroll window does not mount (a mounted row also
+   refreshes its own, `refresh-subject!`). Ids not in the selection, and any
+   other command, leave it as it is."
+  [selection {:keys [type ids input]}]
+  (let [ids (filter #(contains? selection %) ids)
+        set-fact (fn [k v] (reduce #(assoc-in %1 [%2 k] v) selection ids))]
+    (case type
+      :delete-topic (apply dissoc selection ids)
+      :dismiss (set-fact :dismissed? true)
+      :undismiss (set-fact :dismissed? false)
+      :mark-topic-done (set-fact :status "done")
+      :set-topic-priority (set-fact :priority input)
+      selection)))
+
+(defn follow-topic-ack!
+  "Apply the last acked topic command (`ack`, see `apply-topic-ack`) to the
+   Row Selection in `!selection`. Idempotent, so a repeated ack changes
+   nothing. Returns nil."
+  [!selection ack]
+  (when ack (swap! !selection apply-topic-ack ack))
   nil)
 
 (e/defn DocumentSelectCell
@@ -684,8 +703,9 @@
                   (dom/text (:label row))
                   (dom/On "click" (fn [e] (dispatch-batch! !selection (:id row) (.-currentTarget e)))
                     nil))))))))
-    ;; Last, so its value is the body's: the deleted rows leave the selection.
-    (drop-deleted! !selection (e/watch (cs/get-atom :deleted-topics)))))
+    ;; Last, so its value is the body's: the deleted rows leave the selection,
+    ;; and the other acked commands refresh the facts the labels count.
+    (follow-topic-ack! !selection (e/watch (cs/get-atom :topic-acks)))))
 
 ;; ---------------------------------------------------------------------------
 ;; DocumentRow — extracted from DocumentTreeView so Electric's macroexpander

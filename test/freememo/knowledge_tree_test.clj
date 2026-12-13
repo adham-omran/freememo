@@ -337,3 +337,33 @@
         (tree/apply-range! !sel !anchor (s 6) [])
         (is (= #{3 6} (set (keys @!sel))))
         (is (= 6 @!anchor))))))
+
+(deftest an-acked-command-keeps-the-batch-bar-labels-true
+  ;; A row the scroll window does not mount never refreshes its own subject,
+  ;; so the ack must (apply-topic-ack).
+  (let [subject (fn [id] (tree/tree-row-subject
+                           {:id id :title (str "T" id) :kind "basic" :is-root true
+                            :dismissed? false :status "active" :priority 50}))
+        sel {1 (subject 1) 2 (subject 2)}]
+    (testing "Mark done writes done into every named selected subject"
+      (let [after (tree/apply-topic-ack sel {:type :mark-topic-done :ids [1 2 9]})]
+        (is (= ["done" "done"] (mapv #(get-in after [% :status]) [1 2])))
+        (is (not (contains? after 9)) "an id outside the selection is not added")))
+    (testing "Dismiss and Undismiss flip :dismissed? on the named subjects only"
+      (let [after (tree/apply-topic-ack sel {:type :dismiss :ids [1]})]
+        (is (true? (get-in after [1 :dismissed?])))
+        (is (false? (get-in after [2 :dismissed?])))
+        (is (false? (get-in (tree/apply-topic-ack after {:type :undismiss :ids [1]})
+                      [1 :dismissed?])))))
+    (testing "Set priority writes the value"
+      (is (= 80.0 (get-in (tree/apply-topic-ack sel {:type :set-topic-priority :ids [2] :input 80.0})
+                    [2 :priority]))))
+    (testing "Delete drops the rows"
+      (is (= #{2} (set (keys (tree/apply-topic-ack sel {:type :delete-topic :ids [1]}))))))
+    (testing "No ack, or another command, leaves the selection"
+      (is (= sel (tree/apply-topic-ack sel nil)))
+      (is (= sel (tree/apply-topic-ack sel {:type :review-topic :ids [1]}))))
+    (testing "follow-topic-ack! applies it to the atom"
+      (let [!sel (atom sel)]
+        (tree/follow-topic-ack! !sel {:type :mark-topic-done :ids [2]})
+        (is (= "done" (get-in @!sel [2 :status])))))))
