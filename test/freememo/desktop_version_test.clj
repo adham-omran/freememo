@@ -54,9 +54,12 @@
    Then set both values here to what the test prints.
    2026-11-12, kept at 2: the Windows app exe is unsigned with CompanyName
    FreeMemo, and binds IPv4 loopback. It changes one firewall prompt, so only
-   new installs get it."
+   new installs get it.
+   2026-12-13, kept at 2: build.mjs retries a download on a 429, a 5xx or a
+   network error. It is a build-only step. build.mjs pins each file by SHA-256,
+   so the installer that it makes does not change."
   {:runtime 2
-   :sha256 "095576a6dd3dbc31188df8ddc50c132c2ab59674552fcdd74a796f2e2dfd053f"})
+   :sha256 "49ae35f1f646b252eed8ac3b9eccc15a83bb7d5b19af3d5aa773e86442a084f0"})
 
 (deftest each-installer-change-has-a-runtime-decision
   (let [now {:runtime desktop-version/runtime :sha256 (installer-digest)}]
