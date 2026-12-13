@@ -9,9 +9,11 @@
 (def ^:private opts {:builder-fn rs/as-unqualified-maps})
 
 (defn- preview-plan
-  [{:study_schedules/keys [id root_topic_id first_page last_page target_date chapter_name]}]
+  [{:study_schedules/keys [id root_topic_id first_page last_page target_date chapter_name
+                           daily_capacity theta excluded_pages]}]
   {:id id :root root_topic_id :start first_page :end last_page
    :open-ended? (nil? last_page) :deadline target_date :title chapter_name
+   :daily-capacity daily_capacity :theta (some-> theta double) :excluded-pages excluded_pages
    :repetitions? (some? chapter_name)})
 
 (defn- source [conn user-id root lock?]
@@ -48,12 +50,14 @@
 (defn state [user-id id]
   (when-let [row (db/get-study-schedule user-id id)]
     (when (:study_schedules/chapter_name row)
-      {:item [:chapter id]
-       :priority (:study_schedules/chapter_priority row)
-       :interval-days (:study_schedules/chapter_interval_days row)
-       :a-factor (:study_schedules/chapter_a_factor row)
-       :due (some-> (:study_schedules/chapter_next_review_at row) .toLocalDateTime .toLocalDate str)
-       :last-review (:study_schedules/chapter_last_review_at row)})))
+      (cond->
+        {:item [:chapter id]
+         :priority (:study_schedules/chapter_priority row)
+         :interval-days (:study_schedules/chapter_interval_days row)
+         :a-factor (:study_schedules/chapter_a_factor row)
+         :due (some-> (:study_schedules/chapter_next_review_at row) .toLocalDateTime .toLocalDate str)
+         :last-review (:study_schedules/chapter_last_review_at row)}
+        (:study_schedules/archived_at row) (assoc :paused? true)))))
 
 (defn- insert! [tx user-id root priority progress
                {:keys [start end title deadline daily-capacity first-learn]}]
@@ -68,12 +72,24 @@
             user-id root title start end deadline daily-capacity known covered priority first-learn]
            opts))))
 
-(defn- save! [tx user-id {:keys [root confirmation-id] :as request} pdf chapters progress]
+(defn- archive! [tx user-id root id]
+  ;; The schedule owns its Learn state. archived_at pauses it in place,
+  ;; leaving the due date and all review history attached to the same ID.
+  (when-not (jdbc/execute-one! tx
+              ["UPDATE study_schedules SET archived_at=now()
+                WHERE id=? AND user_id=? AND root_topic_id=? AND archived_at IS NULL
+                RETURNING id" id user-id root] opts)
+    (throw (ex-info "Schedule is no longer active" {:id id}))))
+
+(defn- save! [tx user-id {:keys [root confirmation-id] :as request} pdf
+              {:keys [chapters archived] :as decision} progress]
+  (doseq [id archived] (archive! tx user-id root id))
   (let [ids (mapv #(insert! tx user-id root (:priority pdf) progress %) chapters)
-        undo-id (db/insert-undo-entry-raw! tx user-id "split-chapters" "document" ids
+        archived? (set archived)
+        undo-id (db/insert-undo-entry-raw! tx user-id "split-chapters" "document" (into ids archived)
                   {:source-topic-id root :created (mapv #(assoc %1 :id %2) chapters ids)
-                   :archived []})
-        result {:ok true :created ids :undo-id undo-id}]
+                   :archived (filterv #(archived? (:id %)) (:reviewed-plans request))})
+        result (assoc (dissoc decision :chapters) :created ids :undo-id undo-id)]
     (jdbc/execute-one! tx
       ["INSERT INTO chapter_confirmations(confirmation_id,user_id,request_edn,result_edn)
         VALUES (?::uuid,?,?,?)" confirmation-id user-id (pr-str request) (pr-str result)])
@@ -93,13 +109,16 @@
       (do
         (jdbc/execute! tx ["SELECT id FROM topics WHERE parent_id=? AND kind='page'
                             ORDER BY id FOR SHARE" root])
+        ;; The root FOR UPDATE conflicts with the FK key-share lock on
+        ;; ordinary inserts. Lock even archived rows against edits/restores
+        ;; before rereading the active set on this same connection.
         (jdbc/execute! tx ["SELECT id FROM study_schedules WHERE root_topic_id=?
                             ORDER BY id FOR UPDATE" root])
         (let [current (book user-id root pdf)
               today (str (java.time.LocalDate/now))
               decision (confirmation/decide today current request)]
           (if (:ok decision)
-            (save! tx user-id request pdf (:chapters decision) progress)
+            (save! tx user-id request pdf decision progress)
             decision)))
       {:ok false :error "This PDF is unavailable."})))
 
