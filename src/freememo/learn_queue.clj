@@ -37,14 +37,23 @@
               (= :chapter (first item))])
     rows))
 
-(defn chapter-next
+(defn- chapter-conflict
   "Current is the owned, active, due chapter read under lock, or nil.
    A changed range needs a second action against the new bounds."
-  [shown current cap]
+  [shown current]
   (cond
     (or (not= :chapter (first (:item shown)))
         (not= (:item shown) (:item current))
         (not= (:topics/id shown) (:topics/id current))) {:skipped? true}
-    (not= (:bounds shown) (:bounds current)) {:changed current}
-    :else {:interval-days (min cap (* (max 1.0 (or (:interval-days current) 1.0))
-                                      (or (:a-factor current) 2.0)))}))
+    (not= (:bounds shown) (:bounds current)) {:changed current}))
+
+(defn chapter-postpone [shown current days]
+  (or (chapter-conflict shown current)
+      (if (and (integer? days) (<= 1 days 365))
+        {:postpone-days days}
+        {:error "Choose a whole number of days from 1 to 365."})))
+
+(defn chapter-next [shown current cap]
+  (or (chapter-conflict shown current)
+      {:interval-days (min cap (* (max 1.0 (or (:interval-days current) 1.0))
+                                  (or (:a-factor current) 2.0)))}))

@@ -34,3 +34,26 @@
       (let [answer (session/advance-chapter* 3 shown nil nil)]
         (is (false? (:success answer)))
         (is (= "Shores · Book · pages 7–25" (session/chapter-label (:changed answer))))))))
+
+(deftest postpone-stays-on-the-chapter-when-the-consulted-page-cannot-save
+  (let [writes (atom [])
+        pending {:html "edited" :edit-id "edit" :edit-seq 10
+                 :save-scope {:user-id 3 :topic-id 42 :client-id "tab"}}]
+    (with-redefs [editor/save-editor-html!* (fn [edit]
+                                            (swap! writes conj (:topic-id edit))
+                                            {:success false :error "refused"})
+                  activity/record-failure! (constantly nil)
+                  db/postpone-chapter! (fn [& _] (swap! writes conj :chapter))
+                  db/postpone-topic! (fn [& _] (swap! writes conj :topic))]
+      (is (= {:success false :error "refused"}
+            (session/advance-review* 3 {:chapter shown :pending pending :days 5})))
+      (is (= [42] @writes)))))
+
+(deftest postpone-requires-a-fresh-action-after-a-range-change
+  (let [current (assoc shown :bounds [8 24] :chapter "Shores" :topics/title "Book")]
+    (with-redefs [db/postpone-chapter! (fn [user subject days]
+                                        (when (= [3 shown 5] [user subject days])
+                                          {:changed current}))]
+      (let [answer (session/advance-review* 3 {:chapter shown :topic-id [:chapter 7] :days 5})]
+        (is (false? (:success answer)))
+        (is (= "Shores · Book · pages 8–24" (session/chapter-label (:changed answer))))))))

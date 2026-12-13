@@ -9846,27 +9846,34 @@
                (dissoc :topics/next_review_at))
     :topic (some-> (due-topic ds user-id id false) (assoc :item item))))
 
-(defn advance-chapter! [user-id shown]
-  ;; Lock the source and schedule through the write. A concurrent Next sees
-  ;; the future due date and skips. History travels with its schedule and
-  ;; contains no installation-specific IDs.
+(defn- review-chapter! [user-id shown decide]
+  ;; Lock the source and schedule through the write. A concurrent action
+  ;; sees the future due date and skips. Only Next counts as a review.
   (jdbc/with-transaction [tx ds]
     (let [id (second (:item shown))
           current (first (chapters tx user-id [id] true))
-          {:keys [interval-days] :as decision}
-          (learn-queue/chapter-next shown current max-topic-interval-days)]
-      (when interval-days
+          {:keys [interval-days postpone-days] :as decision} (decide shown current)]
+      (when-let [days (or postpone-days interval-days)]
         (jdbc/execute-one! tx
-          ["UPDATE study_schedules SET
+          (cond-> [(str "UPDATE study_schedules SET
               chapter_history=(coalesce(chapter_history,'[]')::jsonb ||
-                jsonb_build_object('event_type','advance','event_at',now()::timestamp,
+                jsonb_build_object('event_type',?::text,'event_at',now()::timestamp,
                   'interval_days_before',chapter_interval_days,'a_factor_before',chapter_a_factor,
                   'next_review_at_before',chapter_next_review_at,
                   'last_review_at_before',chapter_last_review_at,'priority_before',chapter_priority))::text,
-              chapter_interval_days=?, chapter_last_review_at=now(),
-              chapter_next_review_at=now()+? * interval '1 day'
-            WHERE id=? AND user_id=?" interval-days interval-days id user-id]))
+              chapter_next_review_at=now()+? * interval '1 day'"
+                    (when interval-days ", chapter_interval_days=?, chapter_last_review_at=now()")
+                    " WHERE id=? AND user_id=?")
+                   (if postpone-days "postpone" "advance") days]
+            interval-days (conj interval-days)
+            true (conj id user-id))))
       decision)))
+
+(defn advance-chapter! [user-id shown]
+  (review-chapter! user-id shown #(learn-queue/chapter-next %1 %2 max-topic-interval-days)))
+
+(defn postpone-chapter! [user-id shown days]
+  (review-chapter! user-id shown #(learn-queue/chapter-postpone %1 %2 days)))
 
 (defn chapter-history [user-id id]
   (some-> (jdbc/execute-one! ds

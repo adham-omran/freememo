@@ -71,3 +71,15 @@
       (is (= {:interval-days 2.0} (queue/chapter-next changed changed 36500))))
     (is (= {:interval-days 36500}
           (queue/chapter-next shown (assoc current :interval-days 20000) 36500)))))
+
+(deftest postpone-moves-only-the-confirmed-chapters-due-date
+  (let [shown {:item [:chapter 7] :topics/id 7 :bounds [7 24]}
+        current (assoc shown :interval-days 14.0 :a-factor 2.5)
+        changed (assoc current :bounds [7 25])]
+    (is (= {:postpone-days 5} (queue/chapter-postpone shown current 5)))
+    (doseq [missing [nil (assoc current :item [:topic 7])
+                     (assoc current :item [:chapter 8]) (assoc current :topics/id 8)]]
+      (is (= {:skipped? true} (queue/chapter-postpone shown missing 5))))
+    (is (= {:changed changed} (queue/chapter-postpone shown changed 5)))
+    (doseq [days [nil 0 -1 1.5 366]]
+      (is (:error (queue/chapter-postpone shown current days))))))
