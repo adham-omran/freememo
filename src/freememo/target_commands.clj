@@ -39,20 +39,48 @@
   [message]
   {:ok? false :error message})
 
+(defn- topmost-ids
+  "The subjects of a Branch command that no other subject already covers
+   (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D5).
+   Pre : `ids` are topic ids in payload order; `ancestors` maps an id to the
+         ids of its proper ancestors (a missing entry means none).
+   Post: the distinct ids of `ids` with no ancestor among `ids`, in input
+         order."
+  [ids ancestors]
+  (let [chosen (set ids)]
+    (into [] (comp (distinct)
+                   (remove (fn [id] (some chosen (get ancestors id)))))
+      ids)))
+
+(defn- topmost-topics
+  "`topics` reduced to the topmost ones: a topic whose ancestor is also among
+   them is dropped, since Dismiss, Undismiss and Delete already reach its
+   Branch. The database read behind `topmost-ids`."
+  [topics]
+  (let [ids (mapv :topics/id topics)
+        keep (set (topmost-ids ids (db/ancestor-ids-by-topic ids)))]
+    (into [] (comp (filter #(keep (:topics/id %)))
+                   (distinct))
+      topics)))
+
 (defn- each-owned!
   "Run `f` on each subject topic `user-id` owns. A subject it does not own
    refuses the whole command before anything runs.
    `failure`, when given, is `(fn [result])` returning an error string for a
    result that means the write did not land, else nil. The first error fails
    the command.
+   `narrow`, when given, is `(fn [topics])` choosing the topics `f` runs on,
+   such as `topmost-topics`. It runs after the ownership check, so every
+   subject in the payload is checked.
    Post: {:ok? true :results [...]} or a refusal."
   ([user-id payload f] (each-owned! user-id payload f (constantly nil)))
-  ([user-id payload f failure]
+  ([user-id payload f failure] (each-owned! user-id payload f failure identity))
+  ([user-id payload f failure narrow]
    (let [ids (subject-ids payload)
          topics (mapv #(owned-topic user-id %) ids)]
      (if (or (empty? ids) (some nil? topics))
        (refuse "That topic is not available.")
-       (let [results (mapv f topics)]
+       (let [results (mapv f (narrow topics))]
          (if-some [error (some failure results)]
            (refuse error)
            {:ok? true :results results}))))))
@@ -125,7 +153,8 @@
           (log/audit! {:id (if dismissed? ::topic-dismissed ::topic-undismissed)
                        :user-id user-id :action :update :entity :document :entity-id id}))
         changed))
-    (fn [changed] (when-not changed "That topic is not available."))))
+    (fn [changed] (when-not changed "That topic is not available."))
+    topmost-topics))
 
 (defmethod opt/run-command! :dismiss [user-id {:keys [payload]}]
   (set-dismissed! user-id payload true))
@@ -140,7 +169,9 @@
   (let [outcome (each-owned! user-id payload
                   (fn [topic]
                     (when-let [r (staged-delete/stage-deletion! user-id (:topics/id topic) true)]
-                      (assoc r :topic-id (:topics/id topic)))))]
+                      (assoc r :topic-id (:topics/id topic))))
+                  (constantly nil)
+                  topmost-topics)]
     (if (:ok? outcome)
       (let [staged (remove nil? (:results outcome))]
         {:ok? (boolean (seq staged))

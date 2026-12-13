@@ -20,6 +20,22 @@
     (doseq [id queued]
       (is (contains? methods id) (str id " has no run-command! method")))))
 
+(deftest topmost-ids-drop-a-subject-whose-ancestor-is-a-subject
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D5: Dismiss,
+  ;; Undismiss and Delete act on the topmost selected topics only. Database-free.
+  (let [topmost #'freememo.target-commands/topmost-ids]
+    (testing "a parent and its child reduce to the parent"
+      (is (= [1] (topmost [1 2] {1 [] 2 [1]})))
+      (is (= [1] (topmost [2 1] {1 [] 2 [1]}))))
+    (testing "two unrelated topics both stay"
+      (is (= [1 5] (topmost [1 5] {1 [] 5 [9]}))))
+    (testing "a grandchild under a selected grandparent is dropped"
+      (is (= [1] (topmost [3 1] {1 [] 3 [2 1]}))))
+    (testing "the input order of the kept ids is preserved"
+      (is (= [7 3 5] (topmost [7 3 4 5] {7 [] 3 [] 4 [3] 5 [8]}))))
+    (testing "a repeated id is kept once, and an id with no ancestor entry stays"
+      (is (= [4 6] (topmost [4 4 6] {4 []}))))))
+
 (defn- db-up? []
   (try (jdbc/execute-one! db/ds ["SELECT 1"]) true (catch Exception _ false)))
 
@@ -107,3 +123,29 @@
         (is (not-any? dismissed? [section extract]))
         (is (dismissed? chapter) "the parent keeps its own flag")
         (is (not-any? dismissed? [root sibling]))))))
+
+(defn- repetitions [id event-type]
+  (:n (one "SELECT count(*) AS n FROM topic_repetitions WHERE topic_id = ? AND event_type = ?"
+        id event-type)))
+
+(deftest ^:db dismiss-of-a-parent-and-its-child-writes-the-branch-once
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D5, story 25.
+  (with-two-users [owner other root]
+    (let [child (new-child! owner root "Child")
+          grandchild (new-child! owner child "Grandchild")
+          both {:kind :topic :subjects [{:topic-id child} {:topic-id root}]}]
+      (testing "another user's topic among the owner's refuses before any write"
+        (is (false? (:ok? (run! owner :dismiss {:kind :topic
+                                                 :subjects [{:topic-id root}
+                                                            {:topic-id (new-topic! other "Theirs")}]}))))
+        (is (not-any? dismissed? [root child grandchild])))
+      (testing "Dismiss of a parent and its child succeeds and dismisses the Branch once"
+        (is (:ok? (run! owner :dismiss both)))
+        (is (every? dismissed? [root child grandchild]))
+        (is (= 1 (repetitions root "dismiss")))
+        (is (zero? (repetitions child "dismiss"))))
+      (testing "Undismiss of both restores the Branch"
+        (is (:ok? (run! owner :undismiss both)))
+        (is (not-any? dismissed? [root child grandchild]))
+        (is (= 1 (repetitions root "undismiss")))
+        (is (zero? (repetitions child "undismiss")))))))
