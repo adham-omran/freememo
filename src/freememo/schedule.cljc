@@ -423,14 +423,12 @@
       project anything: the page rows, θ, the scheduler, and the projection
       input.
 
-      Pre : `row` came from `db/get-study-schedule` or
-            `db/active-study-schedule-for-root`, so ownership is already
-            checked.
+      Pre : `row` describes a saved or proposed range on an owned document.
       Post: {:origin-ms :capacity :horizon :pages :cfg-row :theta :scheduler
              :pcards :lead :status}. `:status` is
-              :ok         — Anki state exists for this document's cards
+              :ok         — Anki state exists for this range's cards
               :no-config  — Anki has never been read for this user (§8.1)
-              :no-cards   — it has, but this document has none (§8.3)
+              :no-cards   — no eligible card in this range has cached state (§8.3)
       Post: `:lead` is the maturation lead in days, and it is measured HERE
             because three readers need it — the plan, the pace line and the
             feasibility test — and each deriving its own would let them
@@ -447,8 +445,9 @@
            root (:study_schedules/root_topic_id row)
            excluded (set (:study_schedules/excluded_pages row))
            capacity (long (:study_schedules/daily_capacity row))
-           horizon (min max-horizon-days
-                     (days-until (:study_schedules/target_date row)))
+           horizon (if-let [target (:study_schedules/target_date row)]
+                     (min max-horizon-days (days-until target))
+                     0)
            all-pages (db/get-schedule-pages user-id root
                        (:study_schedules/first_page row)
                        (:study_schedules/last_page row))
@@ -470,8 +469,8 @@
                ;; Lever I5: an excluded page's cards are withheld, so the page
                ;; falls to done-with-no-cards and its cost lands in the exposure
                ;; figure rather than out of sight (§6.6.4.1).
-               excluded-page-ids (set (map :page-id (filter :excluded? pages)))
-               cards (remove #(contains? excluded-page-ids (:page-id %))
+               eligible-page-ids (into #{} (comp (remove :excluded?) (map :page-id)) pages)
+               cards (filter #(contains? eligible-page-ids (:page-id %))
                        (db/get-schedule-cards user-id root))
                states (db/get-anki-card-states user-id
                         (distinct (map :anki-note-id cards))
@@ -505,6 +504,22 @@
        (if (= :ok status)
          (second (known-at scheduler pcards pages theta 0 {}))
          (fc/page-verdicts pages [] theta)))))
+
+(defn range-progress
+  "Today's progress for an unsaved range on an owned document. Accepts the
+   same attributes as create-schedule! without requiring a target date.
+   Both starting counts come from one pass over the current page verdicts."
+  [user-id {:keys [root-topic-id first-page last-page excluded-pages daily-capacity theta]}]
+  #?(:clj
+     (current-progress
+       (schedule-inputs user-id
+         #:study_schedules{:root_topic_id root-topic-id
+                           :first_page first-page
+                           :last_page last-page
+                           :excluded_pages excluded-pages
+                           :daily_capacity (or daily-capacity 60)
+                           :theta theta}))
+     :cljs nil))
 
 #?(:clj
    (defn- pace-of
@@ -608,7 +623,7 @@
                          for the two lists, so the tab cannot show a schedule in
                          one place and refuse it in another
            :no-config  — Anki has never been read for this user (§8.1)
-           :no-cards   — the document has no pushed cards (§8.3)
+           :no-cards   — no eligible card in this range has cached state (§8.3)
          and which always carries `:progress`, so a document with no cards
          still renders its done-page count rather than an error.
    Post: `:progress` is TODAY and `:projected` is the target date. §1.1 needs
@@ -686,7 +701,7 @@
                               :pages-remaining uncovered
                               :cover-by (day->iso-date (dec reading-days))}}]
          (if (not= :ok status)
-           ;; Anki has never been read, or this document has no pushed cards.
+           ;; Anki has never been read, or this range has no cached cards.
            ;; Either way there is no R and no review load. The PAGE plan needs
            ;; neither, and it is the half of §1.2 the user can act on today —
            ;; so it renders here rather than waiting on a connection they may
@@ -1040,8 +1055,8 @@
          it was made reads `on plan`. `start_known` is the known count at the
          same instant, kept for the record.
 
-   Both baselines come from ONE `current-progress` map, read by running the
-   forecast once at horizon 0 after the row exists. Two measurements would let
+   Both baselines come from ONE `current-progress` map for the inserted
+   range at horizon 0. Two measurements would let
    the pace line's two ends describe different moments, and taking the covered
    count from a second query is how that drift starts."
   [user-id attrs]
@@ -1049,7 +1064,7 @@
      (try
        (let [row (db/create-study-schedule! user-id (assoc attrs :start-known 0))
              id (:study_schedules/id row)
-             progress (:progress (forecast 0 user-id id))
+             progress (current-progress (schedule-inputs user-id row))
              known-now (or (:known progress) 0)
              covered-now (or (:covered progress) 0)]
          (db/set-schedule-baselines! user-id id known-now covered-now)
