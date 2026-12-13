@@ -314,3 +314,59 @@
       [(if (= 1 page) [nil "Start of PDF"] [(dec page) (caption (dec page))])
        [page (str (:title current) " begins")]]
       [[page (caption page)]])))
+
+;; Treat ISO dates as calendar days. UTC here only encodes the day number
+;; in JS. Schedule supplies today from the server's local calendar.
+(defn- iso-date [day]
+  #?(:clj (str (java.time.LocalDate/ofEpochDay day))
+     :cljs (subs (.toISOString (js/Date. (* day 86400000))) 0 10)))
+
+(defn- day-number [iso]
+  (when (and (string? iso) (re-matches #"[0-9]{4}-[0-9]{2}-[0-9]{2}" iso))
+    #?(:clj (try (.toEpochDay (java.time.LocalDate/parse iso))
+              (catch java.time.DateTimeException _ nil))
+       :cljs (let [day (/ (js/Date.parse iso) 86400000)]
+               ;; Date.parse normalizes some impossible dates into next month.
+               (when (and (js/Number.isFinite day) (= iso (iso-date day))) day)))))
+
+(defn- suggestions [start days covered rows]
+  (let [weights (mapv (fn [{:keys [start end]}]
+                        (max 1 (count (remove covered (range start (inc end))))))
+                  rows)
+        total (reduce + weights)]
+    ;; Zero-based offset = ceil(days * cumulative / total) - 1.
+    (mapv #(+ start (quot (dec (* days %)) total))
+      (rest (reductions + 0 weights)))))
+
+(defn plan-dates
+  "Plan the validated :new rows of a preview in physical order.
+   covered is the set of physical pages marked done. Pass Schedule's current
+   ISO day again at confirmation, so a changed day or progress revises dates."
+  [today finish covered rows]
+  (let [start (day-number today)
+        end (day-number finish)]
+    (if-not (and end (<= start end))
+      {:valid? false :finish-error (str "Choose a finish date on or after " today ".")}
+      (let [automatic (suggestions start (inc (- end start)) covered rows)
+            deadlines (mapv (fn [row day]
+                              (if-some [date (:override row)] (day-number date) day))
+                        rows automatic)
+            counts (frequencies deadlines)
+            chapters
+            (mapv (fn [row suggested deadline previous]
+                    (let [error (cond
+                                  (not (and deadline (<= start deadline end)))
+                                  (str "Choose a deadline from " today " through " finish ".")
+                                  (and previous (< deadline previous))
+                                  (str "Choose " (iso-date previous) " or later."))]
+                      (assoc row :suggested (iso-date suggested)
+                        :deadline (some-> deadline iso-date)
+                        :shared? (and (some? deadline) (> (counts deadline) 1))
+                        :date-error error
+                        :first-learn (when (and (not error) previous)
+                                       (iso-date (min deadline (inc previous)))))))
+              rows automatic deadlines
+              (cons (dec start) (map #(when (and % (<= start % end)) %) deadlines)))
+            valid? (and (pos? (count chapters)) (not-any? :date-error chapters))]
+        {:chapters chapters :valid? valid?
+         :unused-days (when valid? (- end (peek deadlines)))}))))

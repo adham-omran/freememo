@@ -1,6 +1,7 @@
 (ns freememo.chapter-dialog
   "Read-only PDF chapter preview. All edits live in the dialog's client frame."
   (:require [clojure.string :as str]
+            #?(:clj [missionary.core :as m])
             [hyperfiddle.electric3 :as e]
             [hyperfiddle.electric-dom3 :as dom]
             [hyperfiddle.electric-forms5 :as forms]
@@ -28,9 +29,10 @@
        (let [topic (db/get-topic-for-user user-id root)]
          (if (and (= "pdf" (:topics/kind topic)) (nil? (:topics/parent_id topic))
                (db/topic-file-exists? root))
-           (let [pages (into #{} (comp (map :page-number) (filter pos-int?))
-                         (db/get-schedule-pages user-id root nil nil))]
+           (let [inventory (db/get-schedule-pages user-id root nil nil)
+                 pages (into #{} (comp (map :page-number) (filter pos-int?)) inventory)]
              {:root root
+              :covered (into #{} (comp (filter :done?) (map :page-number)) inventory)
               :plans (mapv preview-plan (db/active-study-schedules-for-root user-id root))
               :title (or (:topics/title topic) "Untitled PDF")
               :total (reduce max 0 pages) :pages pages})
@@ -170,7 +172,38 @@
                                         " · ")) caption)))
             (when n (PageImage doc n zoom))))))))
 
-(e/defn ChapterRow [!state book i row labels repairing? current?]
+(defn schedule-days []
+  ;; Wake at local midnight, including on short and long daylight-saving days.
+  #?(:clj
+     (let [zone (java.time.ZoneId/systemDefault)
+           today (java.time.LocalDate/now zone)]
+       (->> (m/ap
+              (loop [day today]
+                (let [midnight (-> (.plusDays day 1) (.atStartOfDay zone) .toInstant .toEpochMilli)]
+                  (m/? (m/sleep (max 1 (- midnight (System/currentTimeMillis)))))
+                  (let [next-day (java.time.LocalDate/now zone)]
+                    (m/amb (str next-day) (recur next-day))))))
+         (m/reductions (fn [_ day] day) (str today))
+         (m/relieve {})))
+     :cljs nil))
+
+(e/defn ChapterDates [!state book n plan]
+  (let [{:keys [id deadline override suggested first-learn shared? date-error]} plan]
+    (dom/div
+      (dom/props {:class "chapter-actions chapter-dates"})
+      (dom/label
+        (dom/text "Deadline")
+        (e/for [[t edit] (forms/Input! :override (or override deadline "") :type "date"
+                           :aria-label (str "Deadline for row " n) :class "input")]
+          (case (swap! !state chapter/correct book id {:override (not-empty (:override edit))}) (t))))
+      (when override
+        (Action (str "Use " suggested) (str "Use automatic deadline for row " n) false
+          #(swap! !state chapter/correct book id {:override nil})))
+      (when shared? (dom/strong (dom/text "Shared deadline")))
+      (when first-learn (dom/span (dom/text (str "First Learn date " first-learn))))
+      (when date-error (dom/span (dom/props {:role "alert"}) (dom/text date-error))))))
+
+(e/defn ChapterRow [!state book i row labels repairing? current? plan]
   (let [{:keys [id title included? from to start end length error parent]} row
         n (inc i)
         first-label (page-label labels start)
@@ -204,6 +237,7 @@
               #(swap! !state chapter/correct book id {:omit? true})))
           (Action "Remove" (str "Remove " title " and leave a gap") false
             #(swap! !state chapter/restructure book id :remove))))
+      (when plan (ChapterDates !state book n plan))
       (when error
         (dom/div (dom/props {:role "alert"})
           (dom/text (str "Row " n ". " error)))))))
@@ -299,6 +333,11 @@
 
 (e/defn Corrections [!state state book result doc]
   (let [{:keys [rows selected unassigned gaps holes]} result
+        today (e/server (e/input (schedule-days)))
+        finish (or (:finish state) "")
+        dates (chapter/plan-dates today finish (:covered book) (:new result))
+        by-id (into {} (map (juxt :id identity) (:chapters dates)))
+        unused (:unused-days dates)
         total (:total book)
         valid? (some? selected)
         current (chapter/current-row state rows)
@@ -316,6 +355,22 @@
         (e/for-by identity [[a b] holes]
           (let [label (str "Add chapter " (span-text [a b]))]
             (Action label label false #(swap! !state chapter/restructure book nil [:add a b])))))
+      (dom/div
+        (dom/props {:class "chapter-dates"})
+        (dom/label
+          (dom/text "Finish date")
+          (e/for [[t edit] (forms/Input! :finish finish :type "date" :min today
+                             :aria-label "Finish date" :class "input")]
+            (case (swap! !state merge edit) (t))))
+        (dom/p (dom/props {:class "hint"})
+          (dom/text (str "Starting " today ", chapters with more pages left to finish get more time. "
+                      "Learn dates show when repetitions begin. Each forecast uses current progress.")))
+        (when (and (seq finish) (:finish-error dates))
+          (dom/p (dom/props {:role "alert"}) (dom/text (:finish-error dates))))
+        (when (and unused (pos? unused))
+          (dom/p (dom/props {:role "status"})
+            (dom/text (str unused (if (= 1 unused) " unused day" " unused days")
+                        " after the last deadline.")))))
       (when valid?
         (Strip rows total (:id current) (set (:skipped result)))
         (dom/small (dom/text "The outline marks the chapter you’re inspecting. Stripes show pages left out.")))
@@ -330,7 +385,7 @@
           (dom/props {:class "chapter-list"})
           (dom/p (dom/text "Include · Name · First PDF page · Last PDF page"))
           (e/for [[index row] (e/diff-by (comp :id second) (map-indexed vector rows))]
-            (ChapterRow !state book index row (:labels (:outline state)) repairing? (= current row)))))
+            (ChapterRow !state book index row (:labels (:outline state)) repairing? (= current row) (get by-id (:id row))))))
       (when valid?
         (let [n (count (:new result))]
           (Overlaps !state book result)
