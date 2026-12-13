@@ -209,3 +209,59 @@
   (let [rows (:rows (preview :ranges "7-24,30-59"))]
     (is (= [[29 "Unassigned"] [30 "Chapter 2 begins"]]
           (chapter/inspection rows (second rows) 30)))))
+
+(def scheduled-book
+  (assoc book :root 8 :plans
+    [{:id 1 :root 8 :deadline "2027-01-01"}
+     {:id 2 :root 8 :start 7 :end 24 :title "Old title" :repetitions? true}
+     {:id 3 :root 8 :start 24 :end 30}
+     {:id 4 :root 8 :start 25 :end 29}
+     {:id 5 :root 8 :archived? true}
+     {:id 6 :root 9}]))
+
+(def proposed (chapter/rows :ranges "7-24,30-59" 100))
+
+(deftest only-active-plans-on-this-pdf-intersect-inclusively
+  (let [result (chapter/preview scheduled-book proposed)]
+    (is (= [[1 1 100 [7 30]] [2 7 24 [7]] [3 24 30 [7 30]]]
+          (mapv (fn [{:keys [id start end affected]}]
+                  [id start end (mapv :start affected)]) (:intersections result))))
+    (is (= [1 2 3] (:unresolved result)))
+    (is (= "2027-01-01" (-> result :intersections first :deadline)))))
+
+(deftest exact-keep-skips-even-with-another-name-and-rechecks-the-rest
+  (let [result (chapter/preview scheduled-book proposed {1 :keep 2 :keep 3 :archive})]
+    (is (= ["Chapter 1"] (mapv :title (:skipped result))))
+    (is (= ["Chapter 2"] (mapv :title (:new result))))
+    (is (= [1 2] (:kept result)))
+    (is (= [3] (:archived result)))
+    (is (= [[30] [7] [30]] (mapv #(mapv :start (:affected %)) (:intersections result))))
+    (is (= [] (:unresolved result)))
+    (is (= 30 (:selected result)))
+    (is (= [[1 29] [60 100]] (:gaps result)))))
+
+(deftest skipped-and-unchecked-rows-cannot-leave-an-archive-behind
+  (let [state (-> chapter/initial-state
+                (chapter/change-input {:mode "ranges" :text "7-24,30-59"})
+                (chapter/choose scheduled-book 1 :archive)
+                (chapter/choose scheduled-book 3 :archive)
+                (chapter/correct scheduled-book 1 {:included? false})
+                (chapter/choose scheduled-book 2 :keep))
+        show #(chapter/preview scheduled-book (chapter/draft scheduled-book %) (:choices %))
+        result (show state)]
+    (is (= [[] [] [] [2] 0] ((juxt :new :archived :unresolved :kept :selected) result)))
+    (is (= [1 3] (:unresolved (show (chapter/choose state scheduled-book 2 :archive)))))
+    (is (= [1 3] (:unresolved (show (chapter/correct state scheduled-book 1 {:included? true})))))
+    (is (= [1 2 3] (:unresolved (show (chapter/undo state)))))))
+
+(deftest a-whole-book-plan-matches-a-single-chapter-through-the-last-page
+  (let [whole (assoc book :root 8 :plans [{:id 1 :root 8}])
+        rows (chapter/rows :starts "1" 100)
+        kept (chapter/preview whole rows {1 :keep})
+        replacement (chapter/preview whole rows {1 :archive})]
+    (is (true? (-> kept :intersections first :exact?)))
+    (is (= [1] (:kept kept)))
+    (is (= 0 (:selected kept)))
+    (is (= [1] (:archived replacement)))
+    (is (= 100 (:selected replacement)))
+    (is (= [1] (:unresolved (chapter/preview whole rows {1 :other}))))))
