@@ -85,46 +85,147 @@
   (when (and page (<= 1 page (count labels)))
     (get labels (dec page))))
 
-(e/defn ChapterRow [!state i row labels outline?]
+(e/defn Action [label accessible disabled? run!]
+  (e/for [[t _] (forms/Button! ::action :class "btn btn-sm btn-secondary"
+                  :label label :aria-label accessible :disabled disabled?)]
+    (e/on-unmount run!)
+    (t)))
+
+(e/defn ChapterRow [!state book i row labels repairing? current?]
   (let [{:keys [id title included? from to start end length error parent]} row
         n (inc i)
         first-label (page-label labels start)
         last-label (page-label labels end)]
     (dom/div
-      (dom/props {:class "chapter-row"})
+      (dom/props {:class (str "chapter-row" (when current? " chapter-current"))})
       (let [edits (e/amb
                     (forms/Checkbox! :included? included? :aria-label (str "Include " title))
-                    (forms/Input! :title title :class "input" :dir "auto"
+                    (forms/Input! :title title :as :textarea :rows 1 :class "input" :dir "auto"
                       :aria-label (str "Name of row " n))
                     (forms/Input! :from from :class "input" :inputmode "numeric"
                       :aria-label (str "Start of row " n))
                     (forms/Input! :to to :class "input" :inputmode "numeric"
                       :aria-label (str "End of row " n)))]
         (e/for [[token edit] (e/diff-by first (e/as-vec edits))]
-          (case (swap! !state update-in [:edits id] merge edit) (token))))
+          (case (swap! !state chapter/correct book id edit) (token))))
       (dom/span (dom/text (str "Row " n (when length (str " · " length (if (= 1 length) " page" " pages"))))))
       (when (seq parent)
         (dom/small (dom/props {:dir "auto"}) (dom/text parent)))
-      (when (and outline? (not= :front id))
-        (dom/small
-          (e/for [[t _] (forms/Button! ::omit :label "Omit start" :class "btn btn-sm btn-secondary"
-                          :aria-label (str "Omit start for " title))]
-            (e/on-unmount #(swap! !state assoc-in [:edits id :omit?] true))
-            (t))))
       (when (or first-label last-label)
         (dom/small (dom/text (str "Page labels " first-label " – " last-label))))
+      (dom/div
+        (dom/props {:class "chapter-actions"})
+        (e/for [[t _] (forms/Button! ::inspect :class "btn btn-sm btn-secondary"
+                        :aria-pressed (str current?) :aria-label (str "Inspect " title)
+                        :label (if current? "Inspecting" "Inspect"))]
+          (case (swap! !state chapter/inspect id) (t)))
+        (if repairing?
+          (when (not= :front id)
+            (Action "Omit start" (str "Omit start for " title) false
+              #(swap! !state chapter/correct book id {:omit? true})))
+          (Action "Remove" (str "Remove " title " and leave a gap") false
+            #(swap! !state chapter/restructure book id :remove))))
       (when error
         (dom/div (dom/props {:role "alert"})
           (dom/text (str "Row " n ". " error)))))))
+
+(e/defn Divider [!state book row previous following valid?]
+  (let [{:keys [id title from start end]} row
+        !split (atom "")
+        split (e/watch !split)
+        page (when (re-matches #"[0-9]+" split) (parse-long split))
+        inside? (and valid? page (< start page (inc end)))]
+    (dom/div
+      (dom/props {:class "chapter-divider"})
+      (dom/strong (dom/props {:dir "auto"})
+        (dom/text (str "Inspecting " title (when valid? (str " · PDF " (span-text [start end]))))))
+      (dom/div
+        (dom/props {:class "chapter-actions"})
+        (Action "One page earlier" "One page earlier" (not (and valid? (chapter/can-step? previous row -1)))
+          #(swap! !state chapter/step book id -1))
+        (dom/label (dom/text "Divider page")
+          (e/for [[t change] (forms/Input! :from from :class "input" :inputmode "numeric"
+                               :aria-label "Divider page")]
+            (case (swap! !state chapter/correct book id change) (t))))
+        (Action "One page later" "One page later" (not (and valid? (chapter/can-step? previous row 1)))
+          #(swap! !state chapter/step book id 1)))
+      (when (:error row)
+        (dom/p (dom/props {:role "alert"}) (dom/text (:error row))))
+      (when valid?
+        (dom/div
+          (dom/props {:class "chapter-actions"})
+          (when (< start end)
+            (dom/label (dom/text "New divider")
+              (e/for [[t change] (forms/Input! :split split :class "input" :inputmode "numeric"
+                                   :aria-label "New divider")]
+                (case (reset! !split (:split change)) (t))))
+            (Action "Split here" (str "Split here in " title) (not inside?)
+              (fn [] (reset! !split "") (swap! !state chapter/restructure book id [:split page])))
+            (when (and (seq split) (not inside?))
+              (dom/small (dom/props {:role "alert"})
+                (dom/text (str "Enter a page from " (inc start) " to " end ".")))))
+          (when (= (inc end) (:start following))
+            (Action "Merge with next" (str "Merge with next chapter, " (:title following)) false
+              #(swap! !state chapter/restructure book id :merge))))))))
+
+(e/defn Strip [rows total current]
+  (dom/div
+    (dom/props {:class "chapter-strip" :aria-hidden "true"})
+    (e/for-by :id [row rows]
+      (dom/div
+        (dom/props {:class (str (when (:included? row) "chapter-included")
+                             (when (= current (:id row)) " chapter-marked"))
+                    :style {:left (str (* 100 (/ (dec (:start row)) total)) "%")
+                            :width (str (* 100 (/ (:length row) total)) "%")}})))))
+
+(e/defn Corrections [!state state book result]
+  (let [{:keys [rows selected unassigned gaps holes]} result
+        total (:total book)
+        valid? (some? selected)
+        current (chapter/current-row state rows)
+        i (first (keep-indexed #(when (= current %2) %1) rows))
+        repairing? (boolean (some :boundary-error rows))]
+    (dom/div
+      (dom/On "focusout" (fn [_] (swap! !state dissoc :field) nil) nil)
+      (dom/div
+        (dom/props {:class "chapter-actions"})
+        (Action "Undo correction" "Undo correction" (nil? (:undo state))
+          #(swap! !state chapter/undo))
+        (when (seq (:levels (:outline state)))
+          (Action "Reset to outline" "Reset to outline" false
+            #(swap! !state chapter/reset-outline)))
+        (e/for-by identity [[a b] holes]
+          (let [label (str "Add chapter " (span-text [a b]))]
+            (Action label label false #(swap! !state chapter/restructure book nil [:add a b])))))
+      (when valid?
+        (Strip rows total (:id current))
+        (dom/small (dom/text "The outline marks the chapter you’re inspecting. Stripes show pages left out.")))
+      (e/for-by :id [row (when current [current])]
+        (Divider !state book row (get rows (dec i)) (get rows (inc i)) valid?))
+      (dom/div
+        (dom/props {:class "chapter-list"})
+        (dom/p (dom/text "Include · Name · First PDF page · Last PDF page"))
+        (e/for [[index row] (e/diff-by (comp :id second) (map-indexed vector rows))]
+          (ChapterRow !state book index row (:labels (:outline state)) repairing? (= current row))))
+      (when valid?
+        (let [n (count (filter :included? rows))]
+          (dom/p
+            (dom/props {:role "status" :tabindex 0})
+            (dom/text (str selected " of " total " pages selected. "
+                        unassigned " unassigned"
+                        (when (seq gaps)
+                          (str " (" (str/join ", " (map span-text gaps)) ")"))
+                        ". Pages outside this split may already be scheduled elsewhere. "
+                        n (if (= n 1) " schedule" " schedules") " and " n
+                        (if (= n 1) " independent Learn item." " independent Learn items.")))))))))
 
 (e/defn ChapterPreview [book doc]
   (let [!state (atom chapter/initial-state)
         !attempt (atom 0)
         cleanup (detect! doc book !state (e/watch !attempt))
         state (e/watch !state)
-        {:keys [input pending outline]} state
+        {:keys [input pending]} state
         {:keys [mode text]} (or pending input)
-        total (:total book)
         starts? (= mode "starts")
         draft (chapter/draft book state)
         result (chapter/preview book draft)]
@@ -159,19 +260,8 @@
         (e/for [[t _] (forms/Button! ::replace :class "btn btn-secondary" :label "Replace edited rows")]
           (e/on-unmount #(swap! !state chapter/replace-rows))
           (t))))
-    (when (seq (:rows result))
-      (dom/div
-        (dom/props {:class "chapter-list"})
-        (dom/p (dom/text "Include · Name · First PDF page · Last PDF page"))
-        (e/for [[i row] (e/diff-by (comp :id second) (map-indexed vector (:rows result)))]
-          (ChapterRow !state i row (:labels outline) (seq (:depth input)))))
-      (when-some [selected (:selected result)]
-        (dom/p
-          (dom/props {:role "status"})
-          (dom/text (str selected " of " total " pages selected. "
-                      (:unassigned result) " unassigned"
-                      (when (seq (:gaps result))
-                        (str " (" (str/join ", " (map span-text (:gaps result))) ")")) ".")))))))
+    (when (and (some? draft) (not (:error result)))
+      (Corrections !state state book result))))
 
 (e/defn ChapterDialog [user-id root version close!]
   (e/client

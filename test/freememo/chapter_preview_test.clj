@@ -119,3 +119,81 @@
         pending (chapter/change-input manual {:depth "1"})]
     (is (= "7,25" (get-in pending [:input :text])))
     (is (= "1" (get-in pending [:pending :depth])))))
+
+(defn proposal [state]
+  (chapter/preview book (chapter/draft book state)))
+
+(deftest inspecting-moving-and-skipping-a-chapter
+  (let [initial (chapter/change-input chapter/initial-state {:text "7,25,60"})
+        inspected (chapter/inspect initial 2)
+        moved (chapter/correct inspected book 2 {:from "26"})
+        skipped (chapter/correct moved book 2 {:included? false})
+        spans #(mapv (juxt :start :end :length) (:rows (proposal %)))]
+    (is (= 2 (:current moved)))
+    (is (= 94 (:selected (proposal inspected)) (:selected (proposal moved))))
+    (is (= [[1 6 6] [7 25 19] [26 59 34] [60 100 41]] (spans moved) (spans skipped)))
+    (is (= 60 (:selected (proposal skipped))))
+    (is (= [[1 6] [26 59]] (:gaps (proposal skipped))))))
+
+(deftest typing-one-correction-preserves-the-original-cut-and-undo
+  (let [initial (chapter/change-input chapter/initial-state {:mode "ranges" :text "7-24,30-59,60-100"})
+        edited (-> initial
+                 (chapter/correct book 1 {:from "25"})
+                 (chapter/correct book 1 {:from "26"}))
+        moved (chapter/correct edited book 1 {:to "63"})
+        spans #(mapv (juxt :start :end) (:rows (proposal %)))]
+    (is (= [[7 24] [26 63] [64 100]] (spans moved)))
+    (is (= (spans edited) (spans (chapter/undo moved))))
+    (is (= (spans initial) (spans (chapter/undo edited))))
+    (let [retyped (-> initial
+                    (chapter/correct book 2 {:from ""})
+                    (chapter/correct book 2 {:from "61"}))]
+      (is (= [[7 24] [30 60] [61 100]] (spans retyped))))))
+
+(deftest remove-add-split-and-merge-under-an-editable-name
+  (let [initial (chapter/change-input chapter/initial-state {:text "7,25,60"})
+        removed (chapter/restructure initial book 2 :remove)
+        added (chapter/restructure removed book nil [:add 25 59])
+        divided (chapter/restructure added book (:current added) [:split 40])
+        merged (chapter/restructure divided book (:current added) :merge)
+        renamed (chapter/correct merged book (:current merged) {:title "Coasts"})]
+    (is (= [[25 59]] (:holes (proposal removed))))
+    (is (= removed (chapter/restructure removed book 1 :merge)))
+    (is (= [6 18 15 20 41] (mapv :length (:rows (proposal divided)))))
+    (is (= ["Coasts" 25 59] ((juxt :title :start :end) (get-in (proposal renamed) [:rows 2]))))
+    (is (= 94 (:selected (proposal renamed))))
+    (is (= (proposal divided) (proposal (chapter/undo merged))))))
+
+(deftest outline-repair-and-reset-protect-a-custom-split
+  (let [outline (chapter/outline book (mapv #(hash-map :depth 2 :page %) [7 7 60]))
+        initial (chapter/detected chapter/initial-state outline)
+        repaired (chapter/correct initial book 1 {:from "25"})
+        removed (chapter/restructure repaired book 1 :remove)
+        pending (chapter/reset-outline removed)
+        manual (chapter/change-input removed {:text "10,30"})]
+    (is (= 94 (:selected (proposal repaired))))
+    (is (:pending pending))
+    (is (= [[25 59]] (:holes (proposal (dissoc pending :pending)))))
+    (is (= (proposal initial) (proposal (chapter/replace-rows pending))))
+    (is (= 91 (:selected (proposal (chapter/replace-rows manual)))))
+    (is (= 94 (:selected (proposal (chapter/correct initial book 1 {:omit? true})))))))
+
+(deftest undo-one-step-at-a-time
+  (let [initial (chapter/change-input chapter/initial-state {:text "7,25,60"})
+        twice (-> initial (chapter/step book 2 1) (chapter/step book 2 1))]
+    (is (= 27 (get-in (proposal twice) [:rows 2 :start])))
+    (is (= 26 (get-in (proposal (chapter/undo twice)) [:rows 2 :start])))))
+
+(deftest inclusion-does-not-change-the-inspected-row
+  (let [state (chapter/change-input chapter/initial-state {:text "7,25,60"})
+        skipped (chapter/correct state book 1 {:included? false})
+        front (chapter/correct skipped book 0 {:included? true})]
+    (doseq [s [state skipped front]]
+      (is (= "Chapter 1" (:title (chapter/current-row s (:rows (proposal s)))))))))
+
+(deftest a-step-cannot-erase-a-single-page-chapter
+  (let [state (chapter/change-input chapter/initial-state {:text "1,2,100"})
+        earlier (chapter/step state book 2 -1)]
+    (is (= state (chapter/step state book 1 -1)))
+    (is (= state (chapter/step state book 2 1)))
+    (is (= [1 97 2] (mapv :length (:rows (proposal earlier)))))))
