@@ -25,6 +25,7 @@
    [freememo.navigation :as nav]
    [freememo.page-title :refer [PageTitle]]
    [freememo.tooltip :as tooltip]
+   [freememo.chapter-dialog :refer [ScheduleChapterButton]]
    [freememo.document-picker :as picker]
    [clojure.string :as str]
    #?(:clj [freememo.curriculum :as curriculum])
@@ -225,6 +226,8 @@
                                    :excluded-pages []}])))
                     :type :command
                     :show-buttons false)]
+      ;; Keep preview controls outside the single-range form.
+      (ScheduleChapterButton user-id (e/watch !doc-id))
       ;; `e/for` straight over the commits amb — the skill's service shape.
       ;; `(e/diff-by first (e/as-vec commits))` said the same thing through
       ;; `e/as-vec`, which is a debugging tool: it materializes the very
@@ -252,6 +255,38 @@
                   (token)))
               (token (e/server (:error res))))))))))
 
+(defn- chapter-number [s]
+  (when (re-matches #"[0-9]+" (str s))
+    (parse-long (str s))))
+
+(defn- progress-line [label {:keys [total covered known]}]
+  (str label " • " total (if (= total 1) " page" " pages")
+    ", " covered " covered, " known " known"))
+
+(e/defn ChapterEditCommand [user-id schedule-id fields]
+  (e/client
+    (let [changes {:chapter_name (str/trim (:chapter-name fields))
+                   :first_page (chapter-number (:first-page fields))
+                   :last_page (chapter-number (:last-page fields))
+                   :daily_capacity (chapter-number (:capacity fields))
+                   :target_date (:target-date fields)}
+          preview (peek (e/as-vec (e/server (e/Offload #(sched/preview-chapter-edit user-id schedule-id changes)))))]
+      ;; Offload keeps its previous value while the new measurement runs.
+      ;; Only enable Save for the exact draft whose counts are on screen.
+      (if (and (:ok preview) (= changes (:plan preview)))
+        (do
+          (dom/div
+            (dom/props {:class "chapter-progress" :role "status"})
+            (dom/div (dom/text (progress-line "Before" (:before preview))))
+            (dom/div (dom/text (progress-line "After" (:after preview))))
+            (dom/p
+              (dom/text (if (:baseline preview)
+                          "Pace will start from the new counts. "
+                          "Your pace baseline stays the same. ")
+                "Learn keeps your review history, interval and next review date.")))
+          [`UpdateSchedule changes])
+        (ex-info (or (:error preview) "Checking chapter progress…") {})))))
+
 ;; ---------------------------------------------------------------------------
 ;; Edit form — the levers of §6.6 that have a control
 ;; ---------------------------------------------------------------------------
@@ -273,25 +308,31 @@
   (e/client
     (let [commits (forms/Form!
                     seed
-                    (e/fn Fields [{:keys [target-date first-page last-page capacity]}]
+                    (e/fn Fields [{:keys [chapter-name target-date first-page last-page capacity]}]
                       (e/amb
+                        (e/When (some? chapter-name)
+                          (e/amb
+                            (FieldLabel "Chapter name")
+                            (forms/Input! :chapter-name chapter-name :aria-label "Chapter name"
+                              :dir "auto" :class "input input-full"
+                              :style {:margin-bottom "var(--sp-3)"})))
                         (FieldLabel "Target date")
-                        (forms/Input! :target-date (or target-date "") :type "date"
+                        (forms/Input! :target-date (or target-date "") :aria-label "Target date" :type "date"
                           :class "input input-full"
                           :style {:margin-bottom "var(--sp-3)"})
 
                         (FieldLabel "First page")
-                        (forms/Input! :first-page (or first-page "1") :type "number"
+                        (forms/Input! :first-page (or first-page "1") :aria-label "First page" :type "number"
                           :class "input input-full"
                           :style {:margin-bottom "var(--sp-3)"})
 
-                        (FieldLabel "Last page (blank = to the end)")
-                        (forms/Input! :last-page (or last-page "") :type "number"
+                        (FieldLabel (if chapter-name "Last page" "Last page (blank = to the end)"))
+                        (forms/Input! :last-page (or last-page "") :aria-label "Last page" :type "number"
                           :class "input input-full"
                           :style {:margin-bottom "var(--sp-3)"})
 
                         (FieldLabel "Daily review capacity")
-                        (forms/Input! :capacity (or capacity "60") :type "number"
+                        (forms/Input! :capacity (or capacity "60") :aria-label "Daily review capacity" :type "number"
                           :class "input input-full"
                           :style {:margin-bottom "var(--sp-3)"})
 
@@ -312,8 +353,10 @@
                     ;; spend a token and be told no afterwards.
                     :Parse (e/fn [fields _tempid]
                              (let [target (str (:target-date fields))]
-                               (if (str/blank? target)
-                                 (ex-info "Pick a target date." {})
+                               (cond
+                                 (some? (:chapter-name seed)) (ChapterEditCommand user-id schedule-id fields)
+                                 (str/blank? target) (ex-info "Pick a target date." {})
+                                 :else
                                  [`UpdateSchedule
                                   {:target_date target
                                    :first_page (parse-int-or-nil (:first-page fields))
@@ -357,6 +400,9 @@
 (defn document-path [root-topic-id]
   (str "/viewer/topic/" root-topic-id))
 
+(defn schedule-document-path [{:keys [root-topic-id document-page]}]
+  (str (document-path root-topic-id) (when document-page (str "/" document-page))))
+
 ;; Pre : `root-topic-id` is non-nil; `navigate!` is the tab's navigate fn.
 ;; Post: a click handler that navigates in-app and cancels TWO defaults.
 ;;       `preventDefault` keeps the anchor's href from reloading the page, so
@@ -376,11 +422,11 @@
 ;;       reading-mode reads `:origin`, gated on `:learn`, so this value changes
 ;;       no behaviour today.
 ;; Inv : the ONLY place this tab names a document destination.
-(defn open-document! [navigate! root-topic-id]
+(defn open-document! [navigate! {:keys [root-topic-id document-page]}]
   (fn [e]
     #?(:cljs (do (.preventDefault e) (.stopPropagation e))
        :clj nil)
-    (navigate! :viewer (nav/nav-topic root-topic-id :schedule))))
+    (navigate! :viewer (nav/nav-topic root-topic-id :schedule document-page))))
 
 ;; Pre : `root-topic-id` non-nil; `title` is the document's title.
 ;; Post: an icon-only anchor to the document. A real `dom/a` with an href, so
@@ -390,15 +436,15 @@
 ;;       schedule and the title is that card's label, so leading the label
 ;;       somewhere else would put two destinations on one card with nothing to
 ;;       tell them apart. The icon is the second destination, stated as one.
-(e/defn DocumentIconLink [root-topic-id title navigate!]
+(e/defn DocumentIconLink [document navigate!]
   (e/client
     (dom/a
-      (dom/props {:href (document-path root-topic-id)
+      (dom/props {:href (schedule-document-path document)
                   :class "sched-doc-link"
-                  :aria-label (str "Open document: " title)})
+                  :aria-label (str "Open document: " (:title document))})
       (tooltip/Tooltip! "Open document")
       (icons/Icon :book-open :size 14)
-      (dom/On "click" (open-document! navigate! root-topic-id) nil))))
+      (dom/On "click" (open-document! navigate! document) nil))))
 
 ;; ---------------------------------------------------------------------------
 ;; Schedule list
@@ -424,10 +470,11 @@
           (dom/div
             (dom/props {:style {:font-weight "600" :font-size "13px"
                                 :overflow "hidden" :text-overflow "ellipsis"
-                                :white-space "nowrap"}})
+                                :white-space (if (:document-page s) "normal" "nowrap")
+                                :overflow-wrap "anywhere"}})
             (tooltip/Tooltip! (:title s))
             (dom/text (:title s)))
-          (DocumentIconLink (:root-topic-id s) (:title s) navigate!))
+          (DocumentIconLink s navigate!))
         (dom/div
           (dom/props {:style {:font-size "12px" :color "var(--color-text-secondary)"
                               :margin-top "2px"}})
@@ -438,7 +485,7 @@
           ;; looked due today on the one surface a user scans to triage.
           (dom/text (str (:target-date s) ", "
                       (fc/deadline-token (:days-to-target s))
-                      (when (:first-page s)
+                      (when (and (:first-page s) (not (:chapter-name s)))
                         (str ", pages " (:first-page s) "–"
                           (or (:last-page s) "end"))))))))))
 
@@ -453,7 +500,7 @@
     ;; and giving it the same weight as the active set would bury the schedules
     ;; the user is actually working.
     (let [refresh (e/server (e/watch (us/get-atom user-id :schedule-mutations)))
-          archived (e/server (sched/list-archived-schedules refresh user-id))
+          archived (peek (e/as-vec (e/server (e/Offload #(sched/list-archived-schedules refresh user-id)))))
           !open? (atom false)
           open? (e/watch !open?)]
       (when (seq archived)
@@ -475,7 +522,7 @@
 (e/defn ScheduleSidebar [user-id navigate! selected-id !new-open?]
   (e/client
     (let [refresh (e/server (e/watch (us/get-atom user-id :schedule-mutations)))
-          schedules (e/server (sched/list-schedules refresh user-id))]
+          schedules (peek (e/as-vec (e/server (e/Offload #(sched/list-schedules refresh user-id)))))]
       (dom/div
         (dom/props {:class "sched-sidebar"})
         (dom/button
@@ -483,9 +530,10 @@
           (icons/Icon :plus :size 15)
           (dom/text "New schedule")
           (dom/On "click" (fn [_] (reset! !new-open? true)) nil))
-        (e/for [s (e/diff-by :id schedules)]
-          (ScheduleCard s navigate! (= (:id s) selected-id)))
-        (when (empty? schedules)
+        (dom/div
+          (e/for [s (e/diff-by :id schedules)]
+            (ScheduleCard s navigate! (= (:id s) selected-id))))
+        (when (and (some? schedules) (empty? schedules))
           (dom/div
             (dom/props {:style {:font-size "13px" :color "var(--color-text-secondary)"
                                 :padding "12px 0"}})
@@ -535,11 +583,13 @@
         (dom/props {:class "sched-doc-heading"})
         (when (some? (:root-topic-id document))
           (dom/a
-            (dom/props {:href (document-path (:root-topic-id document))
-                        :class "sched-doc-heading-link"})
+            (dom/props {:href (schedule-document-path document)
+                        :class "sched-doc-heading-link"
+                        :style (when (:document-page document)
+                                 {:white-space "normal" :overflow-wrap "anywhere"})})
             (tooltip/Tooltip! "Open document")
             (dom/text (:title document))
-            (dom/On "click" (open-document! navigate! (:root-topic-id document)) nil)))
+            (dom/On "click" (open-document! navigate! document) nil)))
         (dom/span
           (dom/props {:class "sched-doc-heading-note"})
           (dom/text (if archived? "Forecast (archived)" "Forecast"))))
@@ -594,20 +644,15 @@
           ;; a different schedule never inherits the previous one's open form.
           !edit-open? (atom false)
           edit-open? (e/watch !edit-open?)]
-      ;; Two fields, read one at a time off the server-form binding rather than
-      ;; shipped as a row: the row carries an array column and a page range the
-      ;; header has no use for. `:topics/doc_title` is the JOINED column, and
-      ;; next.jdbc qualifies it by `topics` — a bare `:doc_title` reads nil.
       (ScheduleHeader user-id schedule-id navigate! archived?
-        {:title (e/server (or (get-in forecast [:schedule :topics/doc_title]) "Untitled"))
-         :root-topic-id (e/server (get-in forecast [:schedule :study_schedules/root_topic_id]))}
-        !edit-open?)
+        (e/server (:document forecast)) !edit-open?)
       (when edit-open?
         ;; The seed is read field by field rather than shipped as one row: the
         ;; row carries an array column and a page-range that mean nothing here.
         (e/for-by identity [_k [schedule-id]]
           (EditScheduleForm user-id schedule-id
-            {:target-date (e/server (str (get-in forecast [:schedule :study_schedules/target_date])))
+            {:chapter-name (e/server (get-in forecast [:schedule :study_schedules/chapter_name]))
+             :target-date (e/server (str (get-in forecast [:schedule :study_schedules/target_date])))
              :first-page (e/server (str (or (get-in forecast [:schedule :study_schedules/first_page]) 1)))
              :last-page (e/server (str (or (get-in forecast [:schedule :study_schedules/last_page]) "")))
              :capacity (e/server (str (get-in forecast [:schedule :study_schedules/daily_capacity])))}
@@ -631,7 +676,7 @@
             (dom/text "Back to schedules")
             (dom/On "click" (fn [_] (navigate! :schedule)) nil)))
         (ScheduleForecast user-id schedule-id forecast anki-status navigate!))
-      ;; A schedule has no name of its own. Its tab title is its document's.
+      ;; Keep the browser tab tied to the source document.
       (PageTitle user-id
         (if (e/server (= :not-found (:status forecast)))
           :not-found
@@ -670,10 +715,11 @@
             (dom/div
               (dom/props {:style {:font-weight "600" :font-size "14px"
                                   :overflow "hidden" :text-overflow "ellipsis"
-                                  :white-space "nowrap"}})
+                                  :white-space (if (:document-page s) "normal" "nowrap")
+                                  :overflow-wrap "anywhere"}})
               (tooltip/Tooltip! (:title s))
               (dom/text (:title s)))
-            (DocumentIconLink (:root-topic-id s) (:title s) navigate!))
+            (DocumentIconLink s navigate!))
           (dom/span
             (dom/props {:class "toolbar-badge"})
             (dom/text (fc/deadline-token (:days-to-target s)))))

@@ -23,6 +23,7 @@
             [freememo.schedule-forecast :as fc]
             [freememo.logging :as log]
             #?(:clj [freememo.db :as db])
+            #?(:clj [freememo.chapter-store :as chapters])
             #?(:clj [freememo.settings :as settings])
             #?(:clj [freememo.commands :as cmd])))
 
@@ -386,9 +387,8 @@
       A flashcard can map to SEVERAL Anki cards — a cloze note yields one per
       deletion — and §5.1 averages over all of them. The join is therefore
       note-id to state rows, not card to state."
-     [states cards origin-ms capacity]
-     (let [by-note (group-by :anki_card_states/anki_note_id (vals states))
-           rows (for [c cards
+     [by-note cards origin-ms capacity]
+     (let [rows (for [c cards
                       s (get by-note (:anki-note-id c) [])]
                   (let [last-day (day-index origin-ms (:anki_card_states/last_review_at s))
                         ivl (double (or (:anki_card_states/interval_days s) 0.0))]
@@ -409,6 +409,59 @@
        (fc/assign-first-review-days (vec rows) capacity))))
 
 #?(:clj
+   (defn- chapter-load [scheduler by-note origin cards {:keys [daily-capacity deadline]}]
+     (let [horizon (days-until deadline)
+           states (mapcat #(by-note (:anki-note-id %)) cards)]
+       (cond
+         (empty? cards) {:status :no-cards}
+         (some #(nil? (by-note (:anki-note-id %))) cards) {:status :incomplete}
+         ;; A refresh of another document cannot make these cards fresh.
+         (some #(let [stamp (:anki_card_states/updated_at %)]
+                  (or (nil? stamp) (< (inst-ms stamp) origin))) states) {:status :stale}
+         (> horizon max-horizon-days) {:status :limited}
+         :else
+         (let [projected (fc/project-cards scheduler
+                           (projection-cards by-note cards origin daily-capacity)
+                           {:horizon-days horizon})]
+           (if (some #(get-in % [:projected :capped?]) projected)
+             {:status :limited}
+             {:status :ok :daily-load (fc/daily-review-load projected)}))))))
+
+#?(:clj
+   (defn- chapter-cards [pages by-page {:keys [start end]}]
+     ;; A missing page invalidates this estimate even if its neighbors
+     ;; have fresh card data. An empty vector means a complete, cardless range.
+     (when (and (pos-int? start) (pos-int? end) (<= start end)
+             (< (- end start) (count pages)))
+       (let [numbers (range start (inc end))]
+         (when (every? pages numbers)
+           (into [] (mapcat (comp by-page pages)) numbers))))))
+
+(defn chapter-reviews
+  "Read one PDF and its selected cached notes once. Each proposed range
+   assigns its own backlog from today, independently of first Learn dates."
+  [user-id root plans]
+  #?(:clj
+     (let [cfg (db/get-anki-deck-config user-id)]
+       (if-let [deck (:anki_deck_configs/config cfg)]
+         (let [origin (start-of-today-ms)
+               scheduler (sf/scheduler-from-deck-config deck (or (:desiredRetention deck) 0.9))
+               pages (into {} (map (juxt :page-number :page-id))
+                       (db/get-schedule-pages user-id root nil nil))
+               by-page (group-by :page-id (db/get-schedule-cards user-id root))
+               ranges (into {} (map (juxt :id #(chapter-cards pages by-page %))) plans)
+               notes (distinct (map :anki-note-id (mapcat val ranges)))
+               states (db/get-anki-card-states user-id notes (:anki_deck_configs/fingerprint cfg))
+               by-note (group-by :anki_card_states/anki_note_id (vals states))]
+           (into {}
+             (for [{:keys [id] :as plan} plans]
+               [id (if-let [cards (ranges id)]
+                     (chapter-load scheduler by-note origin cards plan)
+                     {:status :unavailable})])))
+         (into {} (map (fn [plan] [(:id plan) {:status :no-config}]) plans))))
+     :cljs nil))
+
+#?(:clj
    (defn- known-at
      "Known-page count for `pages` at `horizon`, and the verdicts behind it.
       Post: [known-count verdicts projected-cards]."
@@ -423,14 +476,12 @@
       project anything: the page rows, θ, the scheduler, and the projection
       input.
 
-      Pre : `row` came from `db/get-study-schedule` or
-            `db/active-study-schedule-for-root`, so ownership is already
-            checked.
+      Pre : `row` describes a saved or proposed range on an owned document.
       Post: {:origin-ms :capacity :horizon :pages :cfg-row :theta :scheduler
              :pcards :lead :status}. `:status` is
-              :ok         — Anki state exists for this document's cards
+              :ok         — Anki state exists for this range's cards
               :no-config  — Anki has never been read for this user (§8.1)
-              :no-cards   — it has, but this document has none (§8.3)
+              :no-cards   — no eligible card in this range has cached state (§8.3)
       Post: `:lead` is the maturation lead in days, and it is measured HERE
             because three readers need it — the plan, the pace line and the
             feasibility test — and each deriving its own would let them
@@ -447,8 +498,9 @@
            root (:study_schedules/root_topic_id row)
            excluded (set (:study_schedules/excluded_pages row))
            capacity (long (:study_schedules/daily_capacity row))
-           horizon (min max-horizon-days
-                     (days-until (:study_schedules/target_date row)))
+           horizon (if-let [target (:study_schedules/target_date row)]
+                     (min max-horizon-days (days-until target))
+                     0)
            all-pages (db/get-schedule-pages user-id root
                        (:study_schedules/first_page row)
                        (:study_schedules/last_page row))
@@ -470,8 +522,8 @@
                ;; Lever I5: an excluded page's cards are withheld, so the page
                ;; falls to done-with-no-cards and its cost lands in the exposure
                ;; figure rather than out of sight (§6.6.4.1).
-               excluded-page-ids (set (map :page-id (filter :excluded? pages)))
-               cards (remove #(contains? excluded-page-ids (:page-id %))
+               eligible-page-ids (into #{} (comp (remove :excluded?) (map :page-id)) pages)
+               cards (filter #(contains? eligible-page-ids (:page-id %))
                        (db/get-schedule-cards user-id root))
                states (db/get-anki-card-states user-id
                         (distinct (map :anki-note-id cards))
@@ -482,7 +534,8 @@
                (assoc base :status :ok :theta theta
                  :scheduler scheduler
                  :lead (maturation-lead-for scheduler theta)
-                 :pcards (projection-cards states cards origin-ms capacity)))))))))
+                 :pcards (projection-cards (group-by :anki_card_states/anki_note_id (vals states))
+                           cards origin-ms capacity)))))))))
 
 #?(:clj
    (defn- current-progress
@@ -505,6 +558,22 @@
        (if (= :ok status)
          (second (known-at scheduler pcards pages theta 0 {}))
          (fc/page-verdicts pages [] theta)))))
+
+(defn range-progress
+  "Today's progress for an unsaved range on an owned document. Accepts the
+   same attributes as create-schedule! without requiring a target date.
+   Both starting counts come from one pass over the current page verdicts."
+  [user-id {:keys [root-topic-id first-page last-page excluded-pages daily-capacity theta]}]
+  #?(:clj
+     (current-progress
+       (schedule-inputs user-id
+         #:study_schedules{:root_topic_id root-topic-id
+                           :first_page first-page
+                           :last_page last-page
+                           :excluded_pages excluded-pages
+                           :daily_capacity (or daily-capacity 60)
+                           :theta theta}))
+     :cljs nil))
 
 #?(:clj
    (defn- pace-of
@@ -590,6 +659,14 @@
    :no-cards "no cards pushed"
    :not-found "schedule is gone"})
 
+#?(:clj
+   (defn- document-plan [row]
+     {:title (or (:topics/doc_title row) "Untitled")
+      :root-topic-id (:study_schedules/root_topic_id row)
+      :chapter-name (:study_schedules/chapter_name row)
+      :first-page (:study_schedules/first_page row)
+      :last-page (:study_schedules/last_page row)}))
+
 (defn forecast
   "The whole forecast for one schedule (§1.1, §1.2, §5, §6).
 
@@ -608,7 +685,7 @@
                          for the two lists, so the tab cannot show a schedule in
                          one place and refuse it in another
            :no-config  — Anki has never been read for this user (§8.1)
-           :no-cards   — the document has no pushed cards (§8.3)
+           :no-cards   — no eligible card in this range has cached state (§8.3)
          and which always carries `:progress`, so a document with no cards
          still renders its done-page count rather than an error.
    Post: `:progress` is TODAY and `:projected` is the target date. §1.1 needs
@@ -644,6 +721,7 @@
              covered-today (:covered-today progress)
              reading-days (fc/coverage-window horizon lead)
              base {:schedule row
+                   :document (fc/document-link (document-plan row) pages)
                    :horizon-days horizon
                    ;; SIGNED, so the pane can say how long ago the target was.
                    ;; `:horizon-days` cannot: it is `days-until`'s floored count
@@ -686,7 +764,7 @@
                               :pages-remaining uncovered
                               :cover-by (day->iso-date (dec reading-days))}}]
          (if (not= :ok status)
-           ;; Anki has never been read, or this document has no pushed cards.
+           ;; Anki has never been read, or this range has no cached cards.
            ;; Either way there is no R and no review load. The PAGE plan needs
            ;; neither, and it is the half of §1.2 the user can act on today —
            ;; so it renders here rather than waiting on a connection they may
@@ -807,11 +885,20 @@
       `:topics/doc_kind`: next.jdbc qualifies an aliased column by the table it
       was selected FROM, not by the alias. Reading a bare `:doc_title` returns
       nil, which renders as 'Untitled' with nothing in any log."
-     [rows]
-     (mapv (fn [r] {:id (:study_schedules/id r)
-                    :title (or (:topics/doc_title r) "Untitled")
+     [user-id rows]
+     ;; Share one ordered page inventory across all chapters of a book.
+     (let [roots (into #{} (keep #(when (:study_schedules/chapter_name %)
+                                    (:study_schedules/root_topic_id %))) rows)
+           books (into {} (for [root roots]
+                            [root (db/get-schedule-pages user-id root nil nil)]))]
+       (mapv (fn [r]
+               (let [plan (document-plan r)]
+                 (merge plan
+                   (fc/document-link plan (books (:root-topic-id plan)))
+                   {:id (:study_schedules/id r)
+                    :start-known (:study_schedules/start_known r)
+                    :start-covered (:study_schedules/start_covered r)
                     :kind (:topics/doc_kind r)
-                    :root-topic-id (:study_schedules/root_topic_id r)
                     :target-date (:study_schedules/target_date r)
                     ;; SIGNED, and there is no floored count beside it. The
                     ;; sidebar card rendered `today` for every non-positive
@@ -820,17 +907,15 @@
                     ;; schedule that needs attention.
                     :days-to-target (signed-days-to-target
                                       (:study_schedules/target_date r))
-                    :first-page (:study_schedules/first_page r)
-                    :last-page (:study_schedules/last_page r)
                     :capacity (:study_schedules/daily_capacity r)
                     :theta (:study_schedules/theta r)
-                    :archived? (some? (:study_schedules/archived_at r))})
-       rows)))
+                    :archived? (some? (:study_schedules/archived_at r))})))
+         rows))))
 
 (defn list-archived-schedules
   "Archived schedules as display rows, for the sidebar's archived section."
   [_refresh user-id]
-  #?(:clj (display-rows (db/list-archived-study-schedules user-id))
+  #?(:clj (display-rows user-id (db/list-archived-study-schedules user-id))
      :cljs []))
 
 (defn restore-schedule!
@@ -842,7 +927,7 @@
   #?(:clj
      (try
        (db/restore-study-schedule! user-id schedule-id)
-       (cmd/bump-channels! user-id #{:schedule-mutations})
+       (cmd/bump-channels! user-id #{:schedule-mutations :queue-mutations})
        {:ok true}
        (catch Throwable e
          (log/log-error (str "[schedule] restore failed: " (.getMessage e)))
@@ -854,7 +939,7 @@
    scope: it carries a `java.sql.Date` and an array column that mean nothing
    there."
   [_refresh user-id]
-  #?(:clj (display-rows (db/list-study-schedules user-id))
+  #?(:clj (display-rows user-id (db/list-study-schedules user-id))
      :cljs []))
 
 (defn root-schedule-pace
@@ -938,18 +1023,10 @@
                  days (:days-to-target pick)]
              {:days-to-target days
               :pages-today (:pages-today (today-of inputs progress {}))
-              ;; The range is named in the tooltip whenever this document has
-              ;; more than one schedule. With two badges impossible — the
-              ;; toolbar shows one — the reader otherwise has no way to tell
-              ;; WHICH schedule the face is about, and the wrong-schedule
-              ;; defect this selection fixes was invisible for that reason.
               :tooltip (str (fc/pace-phrase state (:delta p))
                          ", target " (:study_schedules/target_date row)
-                         (when (< 1 (count rows))
-                           (str ", covers pages "
-                             (or (:study_schedules/first_page row) 1) "–"
-                             (or (:study_schedules/last_page row) "end")
-                             ", " (count rows) " schedules on this document")))}))))
+                         (when-let [context (fc/pace-context (document-plan row) page (count rows))]
+                           (str ", " context)))}))))
      :cljs nil))
 
 (defn schedule-summaries
@@ -985,28 +1062,23 @@
          (let [inputs (schedule-inputs user-id row)
                progress (current-progress inputs)
                p (pace-of row inputs progress)]
-           {:id (:study_schedules/id row)
-            :title (or (:topics/doc_title row) "Untitled")
-            ;; The document this schedule is for, so the home view's card can
-            ;; open it. `display-rows` already projects it for the sidebar; the
-            ;; two views must offer the same destination.
-            :root-topic-id (:study_schedules/root_topic_id row)
-            :next-page-number (:page-number (first (remove :done? (:pages inputs))))
-            :target-date (:study_schedules/target_date row)
-            :days-to-target (signed-days-to-target (:study_schedules/target_date row))
-            :status (:status inputs)
-            :status-label (get forecast-status-labels (:status inputs))
-            :pace-state (fc/pace-state (:delta p))
-            :pace-phrase (fc/pace-phrase (fc/pace-state (:delta p)) (:delta p))
-            :covered (:covered progress)
-            :known (:known progress)
-            :total (:total progress)
-            ;; Through `today-of`, not through its own split: that fn is the
-            ;; definition of 'pages today', and the home view must not answer
-            ;; the question differently from the tab it links to. The load is
-            ;; empty because this view shows no review column and projecting
-            ;; one would cost the 339 ms this fn exists to avoid.
-            :pages-today (:pages-today (today-of inputs progress {}))}))
+           (merge (fc/document-link (document-plan row) (:pages inputs))
+             {:id (:study_schedules/id row)
+              :target-date (:study_schedules/target_date row)
+              :days-to-target (signed-days-to-target (:study_schedules/target_date row))
+              :status (:status inputs)
+              :status-label (get forecast-status-labels (:status inputs))
+              :pace-state (fc/pace-state (:delta p))
+              :pace-phrase (fc/pace-phrase (fc/pace-state (:delta p)) (:delta p))
+              :covered (:covered progress)
+              :known (:known progress)
+              :total (:total progress)
+              ;; Through `today-of`, not through its own split: that fn is the
+              ;; definition of 'pages today', and the home view must not answer
+              ;; the question differently from the tab it links to. The load is
+              ;; empty because this view shows no review column and projecting
+              ;; one would cost the 339 ms this fn exists to avoid.
+              :pages-today (:pages-today (today-of inputs progress {}))})))
        (db/list-study-schedules user-id))
      :cljs []))
 
@@ -1028,6 +1100,34 @@
   #?(:clj (db/get-schedule-range-anki-notes user-id schedule-id)
      :cljs {:note-ids [] :unpushed-card-count 0}))
 
+(defn chapter-inventory [user-id root]
+  #?(:clj (chapters/inventory user-id root) :cljs nil))
+
+(defn chapter-state [user-id schedule-id]
+  #?(:clj (chapters/state user-id schedule-id) :cljs nil))
+
+(defn create-chapters!
+  "Pass the session user separately. Submit only selected chapters, with
+   :source-version from chapter-inventory and a stable UUID string :confirmation-id.
+   Call in e/Offload. A :revised response needs renewed approval."
+  [user-id request]
+  #?(:clj
+     (let [result (try
+                    (chapters/create! user-id request range-progress)
+                    (catch Throwable e
+                      (log/log-error (str "[schedule] chapter confirmation failed: " (.getMessage e)))
+                      {:ok false :error "Could not confirm chapters. Retry with the same confirmation."}))]
+       ;; Maintenance cannot turn a committed receipt into a failed confirmation.
+       ;; Leave broad :refresh to the caller after it has consumed the result.
+       (when (:ok result)
+         (try
+           (cmd/bump-channels! user-id #{:schedule-mutations :queue-mutations :undo-mutations})
+           (db/prune-undo-log! db/ds user-id)
+           (catch Exception e
+             (log/log-error (str "[schedule] chapter post-commit failed: " (.getMessage e))))))
+       result)
+     :cljs nil))
+
 (defn create-schedule!
   "Create a schedule and freeze its starting known count (§6.2).
 
@@ -1040,8 +1140,8 @@
          it was made reads `on plan`. `start_known` is the known count at the
          same instant, kept for the record.
 
-   Both baselines come from ONE `current-progress` map, read by running the
-   forecast once at horizon 0 after the row exists. Two measurements would let
+   Both baselines come from ONE `current-progress` map for the inserted
+   range at horizon 0. Two measurements would let
    the pace line's two ends describe different moments, and taking the covered
    count from a second query is how that drift starts."
   [user-id attrs]
@@ -1049,7 +1149,7 @@
      (try
        (let [row (db/create-study-schedule! user-id (assoc attrs :start-known 0))
              id (:study_schedules/id row)
-             progress (:progress (forecast 0 user-id id))
+             progress (current-progress (schedule-inputs user-id row))
              known-now (or (:known progress) 0)
              covered-now (or (:covered progress) 0)]
          (db/set-schedule-baselines! user-id id known-now covered-now)
@@ -1062,14 +1162,29 @@
          {:ok false :error (.getMessage e)}))
      :cljs nil))
 
+(defn preview-chapter-edit [user-id schedule-id fields]
+  #?(:clj
+     (try
+       (chapters/preview-edit user-id schedule-id fields range-progress)
+       (catch Exception e
+         (log/log-error (str "[schedule] preview failed: " (.getMessage e)))
+         {:ok false :error "Could not measure chapter progress. Try again."}))
+     :cljs nil))
+
 (defn update-schedule!
   "Apply one lever (§6.6). Returns {:ok bool}."
   [user-id schedule-id fields]
   #?(:clj
      (try
-       (db/update-study-schedule! user-id schedule-id fields)
-       (cmd/bump-channels! user-id #{:schedule-mutations})
-       {:ok true}
+       (let [row (db/get-study-schedule user-id schedule-id)
+             chapter? (some? (:study_schedules/chapter_name row))
+             result (cond
+                      chapter? (chapters/edit! user-id schedule-id fields range-progress)
+                      (and row (db/update-study-schedule! user-id schedule-id fields)) {:ok true}
+                      :else {:ok false :error "This schedule is unavailable."})]
+         (when (:ok result)
+           (cmd/bump-channels! user-id (cond-> #{:schedule-mutations} chapter? (conj :queue-mutations))))
+         result)
        (catch Throwable e
          (log/log-error (str "[schedule] update failed: " (.getMessage e)))
          {:ok false :error (.getMessage e)}))
@@ -1085,7 +1200,7 @@
   #?(:clj
      (try
        (db/archive-study-schedule! user-id schedule-id)
-       (cmd/bump-channels! user-id #{:schedule-mutations})
+       (cmd/bump-channels! user-id #{:schedule-mutations :queue-mutations})
        {:ok true}
        (catch Throwable e
          (log/log-error (str "[schedule] archive failed: " (.getMessage e)))
@@ -1100,7 +1215,7 @@
    near what the user already does makes the first feasibility verdict mean
    something; a default of 0 or of 9999 would make it meaningless in opposite
    directions."
-  60)
+  fc/default-daily-capacity)
 
 ;; §6.7 — WHOSE rate the feasibility test compares against.
 ;;

@@ -294,3 +294,57 @@
     (is (= {:message_id :assistant_messages :media_id :media}
           (fk-columns :assistant_message_images)))
     (is (= #{:message_id :media_id} (required :assistant_message_images)))))
+
+(def archive-ids
+  {:user-id 42
+   :maps {:topics {7 101} :study_schedules {8 202}
+          :source-user-id 3
+          :schedule-sources {7 {:user_id 3 :kind "pdf"}}}})
+
+(def chapter
+  {:id 7 :user_id 3 :root_topic_id 7 :chapter_name "Tides"
+   :first_page 4 :last_page 9 :daily_capacity 15 :target_date "2027-01-15"
+   :start_known 2 :start_covered 3 :covered_baseline_at "2026-12-01T10:00:00Z"
+   :archived_at "2026-12-10T00:00:00Z" :chapter_priority 17
+   :chapter_interval_days 8 :chapter_a_factor 2.0
+   :chapter_next_review_at "2026-12-17T12:00:00"
+   :chapter_last_review_at "2026-12-09T12:00:00"
+   :chapter_history "[{\"event_type\":\"advance\",\"interval_days_before\":4}]"})
+
+(deftest chapter-history-follows-the-new-schedule-even-when-topic-and-schedule-ids-collide
+  (let [remap (requiring-resolve 'freememo.account-import/remap-schedule)]
+    (is (= {:row (-> chapter (dissoc :id) (assoc :user_id 42 :root_topic_id 101))}
+          (remap chapter archive-ids)))))
+
+(deftest schedules-cannot-claim-another-owners-document-or-a-missing-source
+  (let [remap (requiring-resolve 'freememo.account-import/remap-schedule)]
+    (doseq [[row ids] [[(assoc chapter :user_id 9) archive-ids]
+                       [chapter (assoc-in archive-ids [:maps :schedule-sources 7 :user_id] 9)]
+                       [chapter (assoc-in archive-ids [:maps :source-user-id] 9)]
+                       [chapter (assoc-in archive-ids [:maps :schedule-sources 7 :kind] "basic")]
+                       [chapter (assoc-in archive-ids [:maps :topics] {})]
+                       [(dissoc chapter :root_topic_id) archive-ids]]]
+      (is (string? (:drop (remap row ids)))))))
+
+(deftest legacy-ranges-stay-ordinary-and-have-no-orphan-history
+  (let [remap (requiring-resolve 'freememo.account-import/remap-schedule)
+        legacy {:id 7 :user_id 3 :root_topic_id 7 :first_page 4 :last_page nil
+                :target_date "2026-12-31"}
+        ids (update archive-ids :maps dissoc :source-user-id)]
+    (is (= {:row {:user_id 42 :root_topic_id 101 :first_page 4 :last_page nil
+                  :target_date "2026-12-31"}}
+          (remap legacy ids)))
+    (is (:drop (remap (dissoc chapter :chapter_name) ids)))))
+
+(deftest only-durable-chapter-data-travels
+  (is (= "entities/study_schedules.ndjson" (fmt/entity-path :study_schedules)))
+  (is (empty? (:drop-keys (fmt/entity-scopes :study_schedules))))
+  (doseq [local [:learn_session_queues :chapter_confirmations :undo_log]]
+    (is (seq (fmt/excluded-tables local)))
+    (is (thrown? clojure.lang.ExceptionInfo (fmt/entity-path local)))))
+
+(deftest chapter-events-cannot-bring-foreign-ids-or-duplicate-a-plan
+  (let [remap (requiring-resolve 'freememo.account-import/remap-schedule)]
+    (doseq [history ["[{\"event_type\":\"advance\",\"schedule_id\":8}]" "[{\"event_type\":\"postpone\",\"topic_id\":7}]" "invalid"]]
+      (is (:drop (remap (assoc chapter :chapter_history history) archive-ids))))
+    (is (:drop (remap chapter (assoc-in archive-ids [:maps :study_schedules 7] 203))))))

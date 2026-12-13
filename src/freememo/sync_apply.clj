@@ -278,6 +278,49 @@
     :server (format "(t.usn < %d OR EXCLUDED.mtime > t.mtime)" (long base-usn))
     :desktop "(t.usn <> -1 OR EXCLUDED.mtime > t.mtime)"))
 
+(defn schedule-refusal
+  "Check a schedule snapshot on either peer before it can replace Learn state.
+   The server also checks the source owner via the root_topic_id FK."
+  [user-id stored incoming]
+  (cond
+    (or (not= user-id (get incoming "user_id"))
+        (and stored (not= user-id (get stored "user_id")))) "not-yours"
+    (and stored (not= (get stored "root_topic_id") (get incoming "root_topic_id")))
+    "invalid:schedule-source"
+    (and (contains? incoming "chapter_name") stored
+         (not= (some? (get stored "chapter_name")) (some? (get incoming "chapter_name"))))
+    "invalid:schedule-kind"
+    (if (some? (get incoming "chapter_name"))
+      (not-every? #(contains? incoming %) schema/chapter-review-columns)
+      (some #(some? (get incoming %)) schema/chapter-review-columns))
+    "invalid:chapter-state"
+    (when-let [history (get incoming "chapter_history")]
+      (not (import/chapter-history? history)))
+    "invalid:chapter-history"))
+
+(defn merge-schedule
+  "Merge two wire records for the same locked schedule. Plan fields follow
+   normal row ordering. Learn follows the latest action independently."
+  [stored incoming incoming-wins?]
+  (let [plan (if incoming-wins? (merge stored incoming) stored)
+        events #(or (some-> (get % "chapter_history") json/parse-string-strict) [])
+        a (events stored)
+        b (events incoming)
+        ;; A longer shared history wins even when a device clock ran behind.
+        prefix? (fn [x y] (and (<= (count x) (count y)) (= x (subvec y 0 (count x)))))
+        state #(merge plan (select-keys % schema/chapter-review-columns))]
+    (cond
+      (= a b) plan
+      (prefix? a b) (state incoming)
+      (prefix? b a) (state stored)
+      ;; Both peers acted offline. Preserve both trails, counting their
+      ;; shared events once. A timestamp tie must resolve alike on both peers.
+      :else
+      (let [event-key (fn [e] [(get e "event_at") (pr-str (into (sorted-map) e))])
+            history (sort-by event-key (distinct (concat a b)))
+            latest (if (pos? (compare (event-key (peek b)) (event-key (peek a)))) incoming stored)]
+        (assoc (state latest) "chapter_history" (json/generate-string history))))))
+
 (defn- set-clause [meta peer base-usn col]
   (let [{:keys [schedule watermark]} meta
         clock (:clock schedule)]
@@ -289,6 +332,7 @@
                       "usn = CASE WHEN t.usn = -1 THEN -1 ELSE EXCLUDED.usn END"
                       "usn = t.usn")
       (= col "mtime") "mtime = GREATEST(t.mtime, EXCLUDED.mtime)"
+      (:merged-schedule? meta) (format "%s = EXCLUDED.%s" col col)
       (watermark col) (format "%s = GREATEST(t.%s, EXCLUDED.%s)" col col col)
       (and schedule ((:columns schedule) col))
       (format "%s = CASE WHEN EXCLUDED.%s IS NOT NULL AND (t.%s IS NULL OR EXCLUDED.%s > t.%s)
@@ -481,12 +525,24 @@
       (if (not= (count key-map) (count (:key meta)))
         (reject state row "invalid:key")
         (let [existing (existing-row tx ctx meta key-map r)
-              refusal (when (= peer :server) (server-refusal tx ctx meta key-map r existing))]
+              refusal (or (when (= peer :server) (server-refusal tx ctx meta key-map r existing))
+                          (when (= table :study_schedules)
+                            (schedule-refusal user-id (:r existing) r)))]
           (if refusal
             (reject state row refusal)
             (let [sp (.setSavepoint tx)]
               (try
-                (let [blobs (blob-values tx ctx meta row)]
+                (let [;; existing-row holds FOR UPDATE through the upsert. Keep
+                      ;; the incoming sync stamps for the normal usn/mtime rules.
+                      schedule? (and existing (= table :study_schedules))
+                      original r
+                      meta (cond-> meta schedule? (assoc :merged-schedule? true))
+                      r (if schedule?
+                          (merge (merge-schedule (:r existing) r
+                                   (or (not (:concurrent existing)) (:incoming_newer existing)))
+                            (select-keys r ["mtime" "usn"]))
+                          r)
+                      blobs (blob-values tx ctx meta row)]
                   (if (:missing blobs)
                     (do (.rollback tx sp) (reject state row (str "invalid:blob-missing:" (:missing blobs))))
                     (let [[blob-cols blob-vals new-oids] blobs
@@ -512,7 +568,7 @@
                         (cond-> (-> state (update :applied inc) (update :touched conj table))
                           (= table :flashcards) (update :restamp conj (get r "id"))
                           loser (update :corrections conj loser)
-                          (or (:concurrent existing) (::reminted row) (seq (:remaps state)))
+                          (or (not= original r) (:concurrent existing) (::reminted row) (seq (:remaps state)))
                           (update :corrections conj [table key-map]))))))
                 (catch PSQLException e
                   (.rollback tx sp)
@@ -622,7 +678,7 @@
                   (= t "settings") [:settings-refresh]
                   (= t "topic_pins") [:pin-mutations]
                   (= t "topic_repetitions") [:queue-mutations]
-                  (= t "study_schedules") [:schedule-mutations]
+                  (= t "study_schedules") [:schedule-mutations :queue-mutations]
                   (str/starts-with? t "assistant_") [:assistant-mutations]
                   (str/starts-with? t "curricul") [:curriculum-mutations]
                   (str/starts-with? t "question_") [:question-mutations]
