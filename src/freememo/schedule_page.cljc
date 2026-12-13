@@ -261,7 +261,7 @@
 
 (defn- progress-line [label {:keys [total covered known]}]
   (str label " • " total (if (= total 1) " page" " pages")
-    " · " covered " covered · " known " known"))
+    ", " covered " covered, " known " known"))
 
 (e/defn ChapterEditCommand [user-id schedule-id fields]
   (e/client

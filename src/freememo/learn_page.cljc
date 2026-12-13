@@ -90,7 +90,7 @@
         :title title
         :root? is-root
         :display-title (if-let [chapter (:chapter row)]
-                         (str chapter " · pages " (first (:bounds row)) "–" (second (:bounds row)))
+                         (str chapter ", pages " (first (:bounds row)) "–" (second (:bounds row)))
                          display-title)
         ;; Line 1 of the row (plans/learn-queue-source-lines.md). nil for a
         ;; Source Document, whose own title fills the row.

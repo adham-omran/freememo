@@ -513,8 +513,8 @@
              :detail "Choose a bookmark level. Fix missing or repeated starts, or choose Omit start to let the previous chapter continue. For a scan, enter Chapter starts such as 7, 25, 60 or Page ranges such as 7–24, 30–59 to leave gaps. Count from the first PDF page as 1 even when the printed labels differ. You can plan without OCR or Anki."
              :commands #{}}
             {:label "Check a divider"
-             :detail "Choose Inspect to compare the pages on either side. One page later moves a shared divider from 25 to 26 and extends the previous chapter through 25. Rename or merge rows as needed. Undo correction reverses the last change. Untick a chapter to skip its pages without moving the divider."
-             :commands #{}}
+             :detail "Choose Inspect to compare the pages on either side. You can also right-click a preview row and choose Inspect chapter. One page later moves a shared divider from 25 to 26 and extends the previous chapter through 25. Rename or merge rows as needed. Undo correction reverses the last change. Untick a chapter to skip its pages without moving the divider."
+             :commands #{:inspect-chapter}}
             {:label "Set the finish date"
              :detail "FreeMemo gives more time to chapters with more unfinished pages. Check each deadline and first Learn date. You can change deadlines in page order. Set each daily review capacity with your total study time in mind. Each forecast counts cards on eligible pages in that range."
              :commands #{}}

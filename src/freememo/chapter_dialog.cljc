@@ -45,7 +45,7 @@
 (defn level-options [levels]
   (into [["" "Enter page numbers"]]
     (map (fn [{:keys [depth usable entries]}]
-           [(str depth) (str "Level " depth " · " usable " usable starts · "
+           [(str depth) (str "Level " depth ", " usable " usable starts, "
                           (str/join ", " (map :title (take 3 entries))))]))
     levels))
 
@@ -171,7 +171,7 @@
             (dom/div (dom/props {:dir "auto" :aria-live "polite"})
               (dom/text (str (when n (str "PDF " n
                                         (when-let [label (page-label labels n)] (str " (" label ")"))
-                                        " · ")) caption)))
+                                        ", ")) caption)))
             (when n (PageImage doc n zoom #(reset! !page start)))))))))
 
 (defn schedule-days []
@@ -231,7 +231,7 @@
                       :aria-label (str "End of row " n)))]
         (e/for [[token edit] (e/diff-by first (e/as-vec edits))]
           (case (swap! !state chapter/correct book id edit) (token))))
-      (dom/span (dom/text (str "Row " n (when length (str " · " length (if (= 1 length) " page" " pages"))))))
+      (dom/span (dom/text (str "Row " n (when length (str ", " length (if (= 1 length) " page" " pages"))))))
       (when (seq parent)
         (dom/small (dom/props {:dir "auto"}) (dom/text parent)))
       (when (or first-label last-label)
@@ -269,7 +269,7 @@
     (dom/div
       (dom/props {:class "chapter-divider"})
       (dom/strong (dom/props {:dir "auto"})
-        (dom/text (str "Inspecting " title (when valid? (str " · PDF " (span-text [start end]))))))
+        (dom/text (str "Inspecting " title (when valid? (str ", PDF " (span-text [start end]))))))
       (dom/div
         (dom/props {:class "chapter-actions"})
         (Action "One page earlier" "One page earlier" (not (and valid? (chapter/can-step? previous row -1)))
@@ -322,7 +322,7 @@
           (e/for-by :id [plan intersections]
             (let [{:keys [id title start end deadline choice affected exact? repetitions?]} plan
                   label (str (or title "PDF pages") " " (span-text [start end])
-                          (when (:open-ended? plan) " (to the end)") " · Due " deadline)]
+                          (when (:open-ended? plan) " (to the end)") ", due " deadline)]
               (dom/div
                 (e/for [[t edit] (fields/RadioGroup! :choice (some-> choice name)
                                    [["keep" "Keep"] ["archive" "Archive"]]
@@ -340,17 +340,17 @@
         (dom/div
           (dom/props {:role "status"})
           (dom/p (dom/text (str "New schedules (" (count (:new result)) ")"
-                              (when (seq (:new result)) (str " · " (chapter-names (:new result)))))))
+                              (when (seq (:new result)) (str ", " (chapter-names (:new result)))))))
           (dom/p (dom/text (str "Skipped matches (" (count skipped) ")"
-                              (when (seq skipped) (str " · " (chapter-names skipped))))))
-          (dom/p (dom/text (str "Kept " (count kept) " · Archived " (count archived)
+                              (when (seq skipped) (str ", " (chapter-names skipped))))))
+          (dom/p (dom/text (str "Kept " (count kept) ", archived " (count archived)
                               (when (seq unresolved)
-                                (str " · Choose Keep or Archive for " (count unresolved) " remaining.")))))
+                                (str ". Choose Keep or Archive for " (count unresolved) " remaining.")))))
           (dom/div
             (e/for-by :id [plan (filter :choice intersections)]
               (dom/p (dom/text (str (if (= :keep (:choice plan)) "Keep " "Archive ")
                                  (or (:title plan) "PDF pages") " "
-                                 (span-text [(:start plan) (:end plan)]) " · Due " (:deadline plan))))))
+                                 (span-text [(:start plan) (:end plan)]) ", due " (:deadline plan))))))
           (when (empty? (:new result))
             (dom/p (dom/text "No new chapters remain."))))))))
 
@@ -393,7 +393,7 @@
                 (dom/text
                   (if (some? peak)
                     (str (if partial? "Partial estimate for reliable chapters only" "Combined estimate for new chapters")
-                      " · " (approximate (get daily-load 0 0)) " reviews today · peak "
+                      ", " (approximate (get daily-load 0 0)) " reviews today, peak "
                       (approximate peak) " reviews/day")
                     "Combined review estimate unavailable. You can still plan pages.")))
               (dom/ul
@@ -402,10 +402,10 @@
                         status (get statuses id)
                         estimate (get estimates id)]
                     (dom/li
-                      (dom/text (str title " · " daily-capacity " reviews/day · "
-                                  (when (= :overlap status) "overlap with an existing schedule · ")
+                      (dom/text (str title ", " daily-capacity " reviews/day, "
+                                  (when (= :overlap status) "overlap with an existing schedule, ")
                                   (review-label (:status estimate) (:daily-load estimate))
-                                  (when (not= :ok status) " · excluded from estimate"))))))))))))))
+                                  (when (not= :ok status) " (excluded from estimate)"))))))))))))))
 
 ;; Keep the approved request outside the route and Electric frame. Only a
 ;; pending write is mirrored to this tab's storage, never an open preview.
@@ -489,9 +489,9 @@
         (dom/ul
           (e/for-by :id [row (:chapters dates)]
             (dom/li
-              (dom/text (str (chapter-names [row]) " · Due " (:deadline row)
-                          " · First Learn date " (:first-learn row)
-                          " · " (:daily-capacity row) " reviews/day")))))))
+              (dom/text (str (chapter-names [row]) ", due " (:deadline row)
+                          ", first Learn date " (:first-learn row)
+                          ", " (:daily-capacity row) " reviews/day")))))))
     (dom/p (dom/text "The original PDF stays unchanged. The whole PDF can still appear in Learn, so you may study these pages twice."))
     (e/for [[t _] (forms/Button! ::create :label label :class "btn btn-primary" :disabled (nil? proposal))]
       ;; Pin even unedited ranges while a fresh inventory or outline loads on retry.
@@ -556,7 +556,7 @@
             (Inspection doc book rows row (:labels (:outline state)))))
         (dom/div
           (dom/props {:class "chapter-list" :style {:grid-column (when-not (and valid? current doc) "1 / -1")}})
-          (dom/p (dom/text "Include · Name · First PDF page · Last PDF page"))
+          (dom/p (dom/text "Include, name, first PDF page, last PDF page"))
           (dom/div
             (e/for [[index row] (e/diff-by (comp :id second) (map-indexed vector rows))]
               (ChapterRow !state book index row (:labels (:outline state)) repairing? (= current row) (get by-id (:id row)))))))
@@ -624,7 +624,7 @@
     (e/for-by identity [_attempt [(e/watch !attempt)]]
       (let [dispose (open-document! key (:pdf-digest source) !document)]
         (e/on-unmount dispose)))
-    (dom/h4 (dom/text (str (:title source) " · " total (if (= total 1) " page" " pages"))))
+    (dom/h4 (dom/text (str (:title source) ", " total (if (= total 1) " page" " pages"))))
     (when (and (nil? doc) (not failed?))
       (dom/p (dom/text "Waiting for the PDF. You can enter page numbers now.")))
     (when failed?

@@ -40,7 +40,7 @@
     (with-redefs [db/advance-chapter! (fn [_ _] {:changed current})]
       (let [answer (session/advance-chapter* 3 shown nil nil)]
         (is (false? (:success answer)))
-        (is (= "Shores · Book · pages 7–25" (session/chapter-label (:changed answer))))))))
+        (is (= "Shores in Book, pages 7–25" (session/chapter-label (:changed answer))))))))
 
 (deftest postpone-stays-on-the-chapter-when-the-consulted-page-cannot-save
   (let [writes (atom [])
@@ -63,4 +63,4 @@
                                           {:changed current}))]
       (let [answer (session/advance-review* 3 {:chapter shown :topic-id [:chapter 7] :days 5})]
         (is (false? (:success answer)))
-        (is (= "Shores · Book · pages 8–24" (session/chapter-label (:changed answer))))))))
+        (is (= "Shores in Book, pages 8–24" (session/chapter-label (:changed answer))))))))
