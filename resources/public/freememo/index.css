@@ -10894,12 +10894,52 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
 }
 
 .chapter-preview {
-    width: min(740px, 94vw);
+    width: min(1240px, 94vw);
     max-height: 90dvh;
     overflow: auto;
     overflow-wrap: anywhere;
 }
 .chapter-preview h3 { margin-top: 0; }
+.chapter-panes, .chapter-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-block: 12px;
+}
+.chapter-list:only-child { grid-column: 1 / -1; }
+.chapter-side { min-width: 0; }
+.chapter-pair .chapter-side + .chapter-side {
+    border-inline-start: 2px solid var(--color-primary);
+    padding-inline-start: 12px;
+}
+.chapter-cut {
+    display: block;
+    color: var(--color-primary);
+}
+.chapter-sheet {
+    overflow: auto;
+    max-height: 45dvh;
+    margin-block: 8px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-subtle);
+}
+.chapter-sheet canvas { vertical-align: top; max-width: none; }
+@media (min-width: 1121px) {
+    .chapter-list { max-height: 60dvh; overflow: auto; }
+    .chapter-pair .chapter-side:first-child { padding-top: 1.5em; }
+}
+@media (max-width: 1120px) {
+    .chapter-panes { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+    .chapter-pair { grid-template-columns: minmax(0, 1fr); }
+    .chapter-pair .chapter-side + .chapter-side {
+        border-inline-start: 0;
+        padding-inline-start: 0;
+        border-top: 2px solid var(--color-primary);
+        padding-top: 8px;
+    }
+}
 .chapter-entry, .chapter-row {
     display: grid;
     align-items: center;

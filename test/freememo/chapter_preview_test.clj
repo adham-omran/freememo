@@ -197,3 +197,15 @@
     (is (= state (chapter/step state book 1 -1)))
     (is (= state (chapter/step state book 2 1)))
     (is (= [1 97 2] (mapv :length (:rows (proposal earlier)))))))
+
+(deftest inspecting-the-cut-and-browsing-away
+  (let [rows (:rows (preview :starts "7,25,60"))
+        pages #(chapter/inspection rows (rows 2) %)]
+    (is (= [[24 "Chapter 1 ends"] [25 "Chapter 2 begins"]] (pages 25)))
+    (is (= [[59 "Chapter 2 ends"]] (pages 59)))
+    (is (= [[26 "Chapter 2"]] (pages 26)))
+    (is (= [[nil "Start of PDF"] [1 "Front matter begins"]]
+          (chapter/inspection rows (first rows) 1))))
+  (let [rows (:rows (preview :ranges "7-24,30-59"))]
+    (is (= [[29 "Unassigned"] [30 "Chapter 2 begins"]]
+          (chapter/inspection rows (second rows) 30)))))
