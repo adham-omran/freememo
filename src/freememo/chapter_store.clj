@@ -128,3 +128,41 @@
       (binding [db/*schedule-connection* tx]
         (confirm! tx user-id request progress)))
     {:ok false :error "Check the chapter confirmation."}))
+
+(defn- edit-decision [conn user-id id fields progress lock?]
+  (if-let [row (db/editable-chapter conn user-id id lock?)]
+    (let [{:study_schedules/keys [root_topic_id theta excluded_pages daily_capacity]} row
+          saved (select-keys (update-keys row (comp keyword name))
+                  [:chapter_name :first_page :last_page :target_date :daily_capacity])]
+      (when lock?
+        (jdbc/execute! conn ["SELECT id FROM topics WHERE parent_id=? AND kind='page'
+                              ORDER BY id FOR SHARE" root_topic_id]))
+      (confirmation/chapter-edit saved fields
+        (mapv :page-number (db/get-schedule-pages user-id root_topic_id nil nil))
+        (fn [[start end]]
+          (select-keys (progress user-id {:root-topic-id root_topic_id :first-page start
+                                          :last-page end :theta theta :excluded-pages excluded_pages
+                                          :daily-capacity daily_capacity})
+            [:total :covered :known]))))
+    {:ok false :error "This chapter or PDF is unavailable."}))
+
+(defn preview-edit [user-id id fields progress]
+  (edit-decision db/ds user-id id fields progress false))
+
+(defn edit! [user-id id fields progress]
+  (jdbc/with-transaction [tx db/ds]
+    (binding [db/*schedule-connection* tx]
+      (let [{:keys [ok plan baseline] :as decision} (edit-decision tx user-id id fields progress true)
+            {:keys [chapter_name first_page last_page target_date daily_capacity]} plan]
+        (if-not ok
+          decision
+          (do
+            (jdbc/execute-one! tx
+              (cond-> [(str "UPDATE study_schedules SET chapter_name=?, first_page=?, last_page=?,
+                             target_date=?::date, daily_capacity=?"
+                         (when baseline ", start_known=?, start_covered=?, covered_baseline_at=clock_timestamp()")
+                         " WHERE user_id=? AND id=?")
+                       chapter_name first_page last_page target_date daily_capacity]
+                baseline (conj (:known baseline) (:covered baseline))
+                true (conj user-id id)))
+            {:ok true}))))))

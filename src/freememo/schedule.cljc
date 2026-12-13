@@ -1162,14 +1162,29 @@
          {:ok false :error (.getMessage e)}))
      :cljs nil))
 
+(defn preview-chapter-edit [user-id schedule-id fields]
+  #?(:clj
+     (try
+       (chapters/preview-edit user-id schedule-id fields range-progress)
+       (catch Exception e
+         (log/log-error (str "[schedule] preview failed: " (.getMessage e)))
+         {:ok false :error "Could not measure chapter progress. Try again."}))
+     :cljs nil))
+
 (defn update-schedule!
   "Apply one lever (§6.6). Returns {:ok bool}."
   [user-id schedule-id fields]
   #?(:clj
      (try
-       (db/update-study-schedule! user-id schedule-id fields)
-       (cmd/bump-channels! user-id #{:schedule-mutations})
-       {:ok true}
+       (let [row (db/get-study-schedule user-id schedule-id)
+             chapter? (some? (:study_schedules/chapter_name row))
+             result (cond
+                      chapter? (chapters/edit! user-id schedule-id fields range-progress)
+                      (and row (db/update-study-schedule! user-id schedule-id fields)) {:ok true}
+                      :else {:ok false :error "This schedule is unavailable."})]
+         (when (:ok result)
+           (cmd/bump-channels! user-id (cond-> #{:schedule-mutations} chapter? (conj :queue-mutations))))
+         result)
        (catch Throwable e
          (log/log-error (str "[schedule] update failed: " (.getMessage e)))
          {:ok false :error (.getMessage e)}))
