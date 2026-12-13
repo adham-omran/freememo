@@ -27,3 +27,24 @@
                        (when-let [row (by-item item)]
                          (assoc row :item item :index i)))))
       (range index (count items)))))
+
+(defn order-due
+  "LRN-002 across both kinds. PostgreSQL supplies the daily hash using its
+   calendar. An exact numeric tie puts the topic before the chapter."
+  [rows]
+  (sort-by (fn [{:keys [priority sm_rank daily item]}]
+             [(or priority ##Inf) (or sm_rank ##Inf) daily (second item)
+              (= :chapter (first item))])
+    rows))
+
+(defn chapter-next
+  "Current is the owned, active, due chapter read under lock, or nil.
+   A changed range needs a second action against the new bounds."
+  [shown current cap]
+  (cond
+    (or (not= :chapter (first (:item shown)))
+        (not= (:item shown) (:item current))
+        (not= (:topics/id shown) (:topics/id current))) {:skipped? true}
+    (not= (:bounds shown) (:bounds current)) {:changed current}
+    :else {:interval-days (min cap (* (max 1.0 (or (:interval-days current) 1.0))
+                                      (or (:a-factor current) 2.0)))}))
