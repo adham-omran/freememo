@@ -58,8 +58,8 @@
    Branch. The database read behind `topmost-ids`."
   [topics]
   (let [ids (mapv :topics/id topics)
-        keep (set (topmost-ids ids (db/ancestor-ids-by-topic ids)))]
-    (into [] (comp (filter #(keep (:topics/id %)))
+        kept (set (topmost-ids ids (db/ancestor-ids-by-topic ids)))]
+    (into [] (comp (filter #(kept (:topics/id %)))
                    (distinct))
       topics)))
 
