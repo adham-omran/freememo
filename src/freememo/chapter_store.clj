@@ -18,7 +18,7 @@
 
 (defn- source [conn user-id root lock?]
   (jdbc/execute-one! conn
-    [(str "SELECT t.title, coalesce(t.priority,50) AS priority,
+    [(str "SELECT t.title, t.status, t.dismissed, coalesce(t.priority,50) AS priority,
                   encode(sha256(f.file_data),'hex') AS digest
              FROM topics t JOIN topic_files f ON f.topic_id=t.id AND f.role='main'
             WHERE t.id=? AND t.user_id=? AND t.kind='pdf' AND t.parent_id IS NULL
@@ -81,14 +81,34 @@
                 RETURNING id" id user-id root] opts)
     (throw (ex-info "Schedule is no longer active" {:id id}))))
 
+(defn- locked-plans [tx user-id root]
+  ;; Keep a stable representation through the undo log's JSONB round trip.
+  ;; No review state or history goes into the guard.
+  (jdbc/execute! tx
+    ["SELECT id, chapter_name AS title, first_page AS start, last_page AS \"end\",
+             target_date::text AS deadline, daily_capacity AS \"daily-capacity\",
+             theta::text AS theta, excluded_pages::text AS \"excluded-pages\",
+             extract(epoch FROM covered_baseline_at)::text AS \"baseline-at\",
+             extract(epoch FROM archived_at)::text AS \"archived-at\"
+        FROM study_schedules WHERE user_id=? AND root_topic_id=? ORDER BY id FOR UPDATE"
+     user-id root] opts))
+
+(defn- undo-snapshot [tx user-id {:keys [root source-version]} ids archived]
+  (let [plans (locked-plans tx user-id root)
+        by-id (into {} (map (juxt :id identity)) plans)
+        created? (set ids)]
+    {:source-topic-id root :source-version source-version
+     :created (mapv by-id ids) :archived (mapv by-id archived)
+     :other-ranges (when (seq archived)
+                     (mapv #(select-keys % [:id :start :end])
+                       (remove #(or (:archived-at %) (created? (:id %))) plans)))}))
+
 (defn- save! [tx user-id {:keys [root confirmation-id] :as request} pdf
               {:keys [chapters archived] :as decision} progress]
   (doseq [id archived] (archive! tx user-id root id))
   (let [ids (mapv #(insert! tx user-id root (:priority pdf) progress %) chapters)
-        archived? (set archived)
         undo-id (db/insert-undo-entry-raw! tx user-id "split-chapters" "document" (into ids archived)
-                  {:source-topic-id root :created (mapv #(assoc %1 :id %2) chapters ids)
-                   :archived (filterv #(archived? (:id %)) (:reviewed-plans request))})
+                  (undo-snapshot tx user-id request ids archived))
         result (assoc (dissoc decision :chapters) :created ids :undo-id undo-id)]
     (jdbc/execute-one! tx
       ["INSERT INTO chapter_confirmations(confirmation_id,user_id,request_edn,result_edn)
@@ -128,6 +148,52 @@
       (binding [db/*schedule-connection* tx]
         (confirm! tx user-id request progress)))
     {:ok false :error "Check the chapter confirmation."}))
+
+(defn- reverse-plans! [tx user-id root entry-id {:keys [archive restore]}]
+  (doseq [id archive] (archive! tx user-id root id))
+  (doseq [id restore]
+    (when-not (jdbc/execute-one! tx
+                ["UPDATE study_schedules SET archived_at=NULL
+                  WHERE id=? AND user_id=? AND root_topic_id=? AND archived_at IS NOT NULL
+                  RETURNING id" id user-id root] opts)
+      (throw (ex-info "Schedule is no longer archived" {:id id}))))
+  (when-not (jdbc/execute-one! tx
+              ["UPDATE undo_log SET undone_at=now()
+                WHERE id=? AND user_id=? AND undone_at IS NULL RETURNING id" entry-id user-id] opts)
+    (throw (ex-info "Split no longer available" {:id entry-id})))
+  {:ok true})
+
+(defn- undo-available-split! [tx user-id entry-id {:keys [source-topic-id source-version] :as snapshot}]
+  (let [root source-topic-id
+        pdf (source tx user-id root true)]
+    (cond
+      (or (nil? pdf) (= "hidden" (:status pdf)) (:dismissed pdf))
+      {:ok false :error "This PDF is unavailable. Restore it before undoing the split."}
+
+      (nil? source-version)
+      {:ok false :error "This older split lacks the plan details needed for safe undo. Check Schedule."}
+
+      :else
+      (do
+        (jdbc/execute! tx ["SELECT id FROM topics WHERE parent_id=? AND kind='page'
+                            ORDER BY id FOR SHARE" root])
+        (let [plans (locked-plans tx user-id root)
+              decision (confirmation/reversal snapshot plans)]
+          (cond
+            (not= source-version (:source-version (book user-id root pdf)))
+            {:ok false :error "The PDF or its pages changed. Check Schedule before changing plans."}
+            (:ok decision) (reverse-plans! tx user-id root entry-id decision)
+            :else decision))))))
+
+(defn undo-batch! [user-id entry-id]
+  (jdbc/with-transaction [tx db/ds]
+    (binding [db/*schedule-connection* tx]
+      (let [{:keys [snapshot undone_at live] :as entry} (db/lock-chapter-undo tx user-id entry-id)]
+        (cond
+          (nil? entry) {:ok false :error "Split not found."}
+          undone_at {:ok true :nothing? true}
+          (not live) {:ok false :error "The 12-hour recovery window has ended."}
+          :else (undo-available-split! tx user-id entry-id snapshot))))))
 
 (defn- edit-decision [conn user-id id fields progress lock?]
   (if-let [row (db/editable-chapter conn user-id id lock?)]

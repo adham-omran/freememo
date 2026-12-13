@@ -2,6 +2,7 @@
   "Shared PDF chapter preview and reconnectable confirmation."
   (:require [clojure.string :as str]
             #?(:cljs [cljs.reader :as reader])
+            #?(:clj [freememo.undo :as undo])
             #?(:clj [freememo.activity :as activity])
             #?(:clj [missionary.core :as m])
             [hyperfiddle.electric3 :as e]
@@ -417,23 +418,36 @@
          !dialog))
      :clj nil))
 
-(defn submit! [uid state proposal]
+(defn save-pending! [uid pending]
   #?(:cljs
-     (let [!dialog (dialog-atom uid)
-           pending (chapter/submit @!dialog state proposal)]
+     (do
        (try
          (.setItem js/sessionStorage (storage-key uid) (pr-str pending))
          (catch :default _ nil)) ; Private browsing can disable storage. The atom survives reconnects.
-       (reset! !dialog pending))
+       (reset! (dialog-atom uid) pending))
      :clj nil))
+
+(defn submit! [uid state proposal]
+  #?(:cljs (save-pending! uid (chapter/submit @(dialog-atom uid) state proposal))
+     :clj nil))
+
+(defn pending-request [{:keys [phase receipt request]}]
+  (case phase
+    :saving request
+    :undoing {:undo-id (:undo-id receipt)}
+    nil))
 
 (defn settle! [uid request result]
   #?(:cljs
      (let [!dialog (dialog-atom uid)]
-       (when (= request (:request @!dialog))
+       (when (= request (pending-request @!dialog))
          (try (.removeItem js/sessionStorage (storage-key uid))
               (catch :default _ nil))
-         (swap! !dialog #(chapter/settle (dissoc % :hidden?) result))))
+         (let [session (dissoc @!dialog :hidden?)]
+           (reset! !dialog
+             (if (:undo-id request)
+               (assoc session :phase (if (:ok? result) :undone :created) :error (:error result))
+               (chapter/settle session result))))))
      :clj nil))
 
 (defn confirm! [uid request]
@@ -609,7 +623,13 @@
         (fn [] (reset! !document nil) (swap! !attempt inc))))
     (ChapterPreview user-id (assoc source :total total) doc initial)))
 
-(e/defn Receipt [session]
+(defn run-request! [uid request]
+  #?(:clj (if-let [id (:undo-id request)]
+            (undo/undo-entry! uid id)
+            (confirm! uid request))
+     :cljs nil))
+
+(e/defn Receipt [user-id session]
   (let [receipt (:receipt session)
         skipped (set (map :start (:skipped receipt)))
         created (remove #(skipped (:start %)) (:chapters (:request session)))]
@@ -623,7 +643,14 @@
         (dom/li
           (dom/a
             (dom/props {:href (str "/schedule/" id) :target "_blank" :rel "noopener"})
-            (dom/text (str "Open " (chapter-names [chapter])))))))))
+            (dom/text (str "Open " (chapter-names [chapter])))))))
+    (when (:undo-id receipt)
+      (dom/p (dom/text "Undo archives these chapters and restores any schedules this split archived. Your reviews and page edits stay saved."))
+      (when-let [error (:error session)]
+        (dom/p (dom/props {:role "alert"}) (dom/text error)))
+      (e/for [[t _] (forms/Button! ::undo-split :label "Undo split" :class "btn btn-secondary")]
+        (e/on-unmount #(save-pending! user-id (assoc session :phase :undoing :error nil)))
+        (t)))))
 
 (e/defn ChapterDialog [user-id session close!]
   (let [{:keys [root version phase error request]} session]
@@ -634,7 +661,12 @@
         (dom/props {:class "modal-content chapter-preview"})
         (dom/h3 (dom/text "Split into chapters"))
         (case phase
-          :created (Receipt session)
+          :created (Receipt user-id session)
+          :undoing (dom/p (dom/props {:role "status"}) (dom/text "Undoing split…"))
+          :undone (dom/p
+                    (dom/props {:role "status" :tabindex -1})
+                    (modal/focus-on-mount! dom/node)
+                    (dom/text "Split undone. Chapter reviews and page edits are preserved."))
           :saving (dom/p
                     (dom/props {:role "status" :tabindex -1})
                     (modal/focus-on-mount! dom/node)
@@ -660,26 +692,26 @@
                       (DocumentPreview user-id source key (chapter/resume source session)))))))
             (dom/p (dom/props {:class "hint"})
               (dom/text "Cancel leaves Schedule and Learn unchanged."))))
-        (e/for [[t _] (forms/Button! ::close :label (case phase :created "Close" :saving "Hide" "Cancel")
+        (e/for [[t _] (forms/Button! ::close :label (case phase :created "Close" :undone "Close" :saving "Hide" :undoing "Hide" "Cancel")
                         :class "btn btn-secondary")]
           (e/on-unmount close!)
           (t))))))
 
 (defn close-dialog! [!dialog]
-  (swap! !dialog #(when (= :saving (:phase %)) (assoc % :hidden? true))))
+  (swap! !dialog #(when (pending-request %) (assoc % :hidden? true))))
 
 (e/defn ConfirmationOwner [user-id]
   (e/client
     (let [!dialog (dialog-atom user-id)
           session (e/watch !dialog)
-          request (when (= :saving (:phase session)) (:request session))]
+          request (pending-request session)]
       (when (and session (not (:hidden? session)))
         (ChapterDialog user-id session #(close-dialog! !dialog)))
       ;; Hiding the dialog and navigating leave this frame intact. A new
       ;; connection mounts it again with the very same approved request.
       (let [[t ?error] (e/Token request)]
         (when t
-          (let [result (e/server (e/Offload #(confirm! user-id request)))]
+          (let [result (e/server (e/Offload #(run-request! user-id request)))]
             (when result
               (e/on-unmount #(settle! user-id request result))
               (t))))))))
@@ -715,7 +747,7 @@
      :clj nil))
 
 (defn launch! [!dialog root version]
-  (swap! !dialog #(if (= :saving (:phase %))
+  (swap! !dialog #(if (pending-request %)
                     (dissoc % :hidden?)
                     {:root root :version version :phase :review})))
 

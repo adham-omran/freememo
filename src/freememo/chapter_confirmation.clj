@@ -99,3 +99,30 @@
             after (if (= old new) before (measure new))]
         (cond-> {:ok true :plan plan :before before :after after}
           (not= old new) (assoc :baseline (select-keys after [:known :covered])))))))
+
+(defn- intersects? [a b]
+  (and (<= (or (:start a) 1) (or (:end b) Integer/MAX_VALUE))
+       (<= (or (:start b) 1) (or (:end a) Integer/MAX_VALUE))))
+
+(defn reversal
+  "Compare plan fields only. Later study belongs to the same schedule."
+  [{:keys [created archived other-ranges]} current]
+  (let [by-id (into {} (map (juxt :id identity)) current)
+        plan (juxt :id :title :start :end :deadline :daily-capacity :theta
+               :excluded-pages :archived-at :baseline-at)
+        unchanged? #(= (plan %) (plan (by-id (:id %))))
+        removing (set (map :id created))
+        bounds (juxt :id :start :end)
+        existing (set (map bounds other-ranges))]
+    (cond
+      (or (empty? created) (not-every? unchanged? (concat created archived)))
+      {:ok false :error "A schedule changed after this split. No schedules were changed by Undo."}
+
+      (some (fn [row]
+              (and (not (:archived-at row)) (not (removing (:id row)))
+                   (not (existing (bounds row)))
+                   (some #(intersects? row %) archived)))
+        current)
+      {:ok false :error "Restoring a schedule would overlap a new or changed plan. Check Schedule."}
+
+      :else {:ok true :archive (mapv :id created) :restore (mapv :id archived)})))
