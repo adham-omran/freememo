@@ -234,3 +234,36 @@
     (is (= {7 s} @!sel))
     (tree/toggle-subject! !sel s)
     (is (= {} @!sel))))
+
+(deftest a-selected-row-acts-on-the-whole-row-selection
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D11, D14,
+  ;; stories 28-30, 33: the Cards view's rule (library-cards/selection-subjects).
+  (let [s (fn [id] (tree/tree-row-subject {:id id :title (str "T" id) :kind "basic" :is-root true}))
+        three {1 (s 1) 2 (s 2) 3 (s 3)}
+        one {1 (s 1)}]
+    (testing "a selected row with a selection of three gets all three"
+      (is (= #{1 2 3} (set (map :topic-id (tree/row-subjects (s 2) three (tree/selection-subjects three)))))))
+    (testing "a selected row with a selection of one gets its own"
+      (is (= [(s 1)] (tree/row-subjects (s 1) one (tree/selection-subjects one)))))
+    (testing "an unselected row gets its own whatever the selection"
+      (doseq [sel [{} one three]]
+        (is (= [(s 9)] (tree/row-subjects (s 9) sel (tree/selection-subjects sel))))))
+    (testing "the shared subjects are built once, and only for more than one row"
+      (is (nil? (tree/selection-subjects one)))
+      (is (nil? (tree/selection-subjects {})))
+      (is (= 3 (count (tree/selection-subjects three)))))))
+
+(deftest escape-in-the-table-ends-the-row-selection
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D14, story 14.
+  (let [base {:key "Escape" :default-prevented? false :menu-open? false
+              :modal-open? false :selected 2}]
+    (is (true? (tree/escape-ends-selection? base)))
+    (testing "a menu or a modal that is open takes Escape first"
+      (is (false? (tree/escape-ends-selection? (assoc base :menu-open? true))))
+      (is (false? (tree/escape-ends-selection? (assoc base :modal-open? true))))
+      (is (false? (tree/escape-ends-selection? (assoc base :default-prevented? true)))))
+    (testing "no Row Selection, nothing to end, so Escape stays the page's"
+      (is (false? (tree/escape-ends-selection? (assoc base :selected 0)))))
+    (testing "other keys, Ctrl+A among them, are left alone"
+      (is (false? (tree/escape-ends-selection? (assoc base :key "a"))))
+      (is (false? (tree/escape-ends-selection? (assoc base :key " ")))))))

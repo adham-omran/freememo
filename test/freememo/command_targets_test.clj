@@ -345,3 +345,18 @@
          (targets/delete-prompt 5 312)))
   (is (= "Delete 5 documents? You can undo for 12 hours."
          (targets/delete-prompt 5 0))))
+
+(deftest the-menu-for-three-documents-lists-the-many-subject-commands
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md ticket 07:
+  ;; a right-click on a selected row of three. Generate cards stays at arity
+  ;; one (D2); Review and Move to top level are for one topic.
+  (let [subjects (mapv #(assoc (topic-subject % "active") :topic-kind "basic"
+                          :has-children? false :title (str "T" %) :priority 50
+                          :neoreader-syncable? false)
+                   [1 2 3])
+        ids (set (map :id (targets/menu-items commands/registry
+                            {:kind :topic :subjects subjects :surface {:origin :library}})))]
+    (is (every? ids [:dismiss :mark-topic-done :set-topic-priority :delete-topic]))
+    (is (not-any? ids [:generate-cards-for-topic :review-topic :undismiss]))
+    (is (not-any? #(re-find #"(?i)move.*top" (name %)) ids))
+    (is (not-any? #(re-find #"(?i)generate|review" (name %)) ids))))
