@@ -16,13 +16,23 @@
    :daily-capacity daily_capacity :theta (some-> theta double) :excluded-pages excluded_pages
    :repetitions? (some? chapter_name)})
 
+(def ^:private available-source
+  " FROM topics t JOIN topic_files f ON f.topic_id=t.id AND f.role='main'
+    WHERE t.id=? AND t.user_id=? AND t.kind='pdf' AND t.parent_id IS NULL
+      AND t.status IS DISTINCT FROM 'hidden' AND NOT t.dismissed
+      AND t.staged_delete_id IS NULL AND octet_length(f.file_data)>0")
+
+(defn source-status [user-id root]
+  (cond
+    (not (jdbc/execute-one! db/ds [(str "SELECT 1" available-source) root user-id])) :unavailable
+    (zero? (db/count-pages root)) :empty
+    :else :available))
+
 (defn- source [conn user-id root lock?]
   (jdbc/execute-one! conn
-    [(str "SELECT t.title, t.status, t.dismissed, coalesce(t.priority,50) AS priority,
-                  encode(sha256(f.file_data),'hex') AS digest
-             FROM topics t JOIN topic_files f ON f.topic_id=t.id AND f.role='main'
-            WHERE t.id=? AND t.user_id=? AND t.kind='pdf' AND t.parent_id IS NULL
-              AND t.staged_delete_id IS NULL AND octet_length(f.file_data)>0"
+    [(str "SELECT t.title, coalesce(t.priority,50) AS priority,
+                  encode(sha256(f.file_data),'hex') AS digest"
+       available-source
        (when lock? " FOR UPDATE OF t,f"))
      root user-id] opts))
 
@@ -35,7 +45,7 @@
         hash (.digest (java.security.MessageDigest/getInstance "SHA-256")
                (.getBytes (pr-str ids) "UTF-8"))]
     (if (and (every? pos-int? pages) (= (count pages) (count inventory)))
-      {:root root :title title :version (count inventory)
+      {:root root :title title :version (count inventory) :pdf-digest digest
        :source-version (str digest "-" (format "%064x" (BigInteger. 1 hash)))
        :pages pages :total (reduce max 0 pages)
        :covered (into #{} (comp (filter :done?) (map :page-number)) inventory)
@@ -167,7 +177,7 @@
   (let [root source-topic-id
         pdf (source tx user-id root true)]
     (cond
-      (or (nil? pdf) (= "hidden" (:status pdf)) (:dismissed pdf))
+      (nil? pdf)
       {:ok false :error "This PDF is unavailable. Restore it before undoing the split."}
 
       (nil? source-version)

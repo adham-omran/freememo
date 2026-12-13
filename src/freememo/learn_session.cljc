@@ -13,6 +13,8 @@
    [freememo.card-page-save :as card-save]
    [freememo.session-card :as session-card]
    [freememo.learn-resume :as resume]
+   [freememo.schedule-forecast :as forecast]
+   [hyperfiddle.electric-forms5 :as forms]
    [freememo.save-first :as save-first
     :refer [mark-edit-saved! release-editor!
             editor-body-kind? next-gate-closed? tap-next! advanced!]]
@@ -90,14 +92,24 @@
       (advance-chapter* user-id chapter pending card)
       (advance-topic* user-id topic-id pending))))
 
+(defn postpone-days [chapter text]
+  ;; Ordinary topics historically accept positive parseInt values. The
+  ;; chapter action requires a whole number in its server-side range.
+  (if chapter
+    (let [n #?(:cljs (js/Number text) :clj (parse-long text))]
+      (when (and (integer? n) (<= 1 n 365)) n))
+    (let [n #?(:cljs (js/parseInt text) :clj (some-> (re-find #"^[0-9]+" text) parse-long))]
+      (when (and n (pos? n)) n))))
+
 ;; Both buttons close the same gate synchronously. Capture the item, edits
 ;; and delay once so navigating the PDF cannot retarget the Offload.
-(e/defn ReviewAction [user-id topic-id body-kind? chapter !gate !queue-idx !changed !show-postpone !days]
+(e/defn ReviewAction [review !gate !queue-idx !changed !show-postpone !days]
   (e/client
-    (let [event (dom/On "click"
+    (let [{:keys [user-id topic-id body-kind? chapter]} review
+          event (dom/On "click"
                   (fn [e]
-                    (let [days (when !days (js/Number @!days))]
-                      (when (or (nil? !days) (and (js/Number.isInteger days) (<= 1 days 365)))
+                    (let [days (when !days (postpone-days chapter @!days))]
+                      (when (or (nil? !days) days)
                         (when-let [tap (tap-review! !gate topic-id body-kind? user-id (.-timeStamp e) chapter)]
                           (cond-> tap !days (assoc :days days))))))
                   nil)
@@ -123,9 +135,10 @@
     (let [!show-postpone (atom false)
           show-postpone (e/watch !show-postpone)
           !postpone-days (atom "7")
-          days (js/Number (e/watch !postpone-days))
+          days (postpone-days chapter (e/watch !postpone-days))
           !gate (atom nil)
           body-kind? (editor-body-kind? kind)
+          review {:user-id user-id :topic-id topic-id :body-kind? body-kind? :chapter chapter}
           busy (next-gate-closed? (e/watch !gate) (or (:item chapter) topic-id)
                  (:topic-id (e/watch editor/!editor-state)) body-kind?)]
       (dom/div
@@ -137,21 +150,19 @@
         (if show-postpone
           (dom/div
             (dom/props {:style {:display "flex" :align-items "center" :gap "8px"}})
-            (dom/input
-              (dom/props {:type "number" :aria-label "Postpone days" :disabled busy :min "1" :max "365"
-                          :value (e/watch !postpone-days)
-                          :class "input"
-                          :style {:width "60px" :padding "4px 8px" :border-radius "var(--radius-sm)"}})
-              (dom/On "input" (fn [e] (reset! !postpone-days (-> e .-target .-value))) nil))
+            (e/for [[t edit] (forms/Input! :days (e/watch !postpone-days)
+                               :type "number" :aria-label "Postpone days" :disabled busy
+                               :min "1" :max "365" :class "input" :style {:width "60px"})]
+              (case (reset! !postpone-days (:days edit)) (t)))
             (dom/span
               (dom/props {:style {:font-size "13px" :color "var(--color-text-secondary)"}})
               (dom/text "days"))
             (dom/button
               (dom/props {:class "btn btn-primary"
-                          :disabled (or busy (not (and (js/Number.isInteger days) (<= 1 days 365))))
+                          :disabled (or busy (nil? days))
                           :style {:padding "6px 16px"}})
               (dom/text "Go")
-              (ReviewAction user-id topic-id body-kind? chapter !gate !queue-idx !changed !show-postpone !postpone-days))
+              (ReviewAction review !gate !queue-idx !changed !show-postpone !postpone-days))
             (dom/button
               (dom/props {:disabled busy :class "btn btn-sm btn-secondary" :style {:padding "6px 12px"}})
               (dom/text "Cancel")
@@ -177,7 +188,7 @@
           (let [node dom/node]
             (bus/publish-invoker! :advance-topic (fn [] (.click node)))
             (e/on-unmount (fn [] (bus/retract-invoker! :advance-topic))))
-          (ReviewAction user-id topic-id body-kind? chapter !gate !queue-idx !changed !show-postpone nil))))))
+          (ReviewAction review !gate !queue-idx !changed !show-postpone nil))))))
 
 (defn learn-queue-ctx
   "The queue context TopicPage gets for a Learn topic. A plain fn so that a
@@ -215,7 +226,8 @@
        (catch Exception _ {:error "Could not open this review. Resume to try again."}))))
 
 (defn chapter-label [{:keys [chapter bounds] :topics/keys [title]}]
-  (str chapter " · " title " · pages " (first bounds) "–" (second bounds)))
+  (forecast/plan-title {:chapter-name chapter :title title
+                        :first-page (first bounds) :last-page (second bounds)}))
 
 (e/defn LearnSession [user-id enc-key navigate! llm-enabled?]
   (e/client
@@ -230,9 +242,11 @@
           !queue-idx (atom 0)
           idx (e/watch !queue-idx)
           total (e/server (:total session))
-          step (e/server (e/Offload #(resolve-step* user-id queue-vec idx)))
-          error (e/server (or (:error session) (:error step)))
-          branch-done? (e/server (nil? step))]
+          ;; Keep the entire queue on the server. An empty flow means
+          ;; loading, while a resolved nil means the queue is exhausted.
+          steps (e/as-vec (e/server (e/Offload #(resolve-step* user-id queue-vec idx))))
+          step (peek steps)
+          error (or (e/server (:error session)) (:error step))]
       ;; A card opened in this session shows no more once it ends (D8).
       (e/on-unmount session-card/reset-session!)
       (dom/div
@@ -251,7 +265,10 @@
               (dom/text "Back to Overview")
               (dom/On "click" (fn [_] (navigate! :learn)) nil)))
 
-          branch-done?
+          (empty? steps)
+          (dom/p (dom/props {:role "status"}) (dom/text "Opening review…"))
+
+          (nil? step)
           ;; All done
           (dom/div
             (resume/finished! user-id session-id)
@@ -277,15 +294,15 @@
             (PageTitle user-id [:label :learn]))
 
           :else
-          (let [item (e/server step)
-                slot (e/server (:slot item))
+          (let [item step
+                slot (:slot item)
                 !changed (atom nil)
                 changed (e/watch !changed)
-                kind (e/server (:topics/kind item))
-                topic-id (e/server (:topics/id item))
-                item-key (e/server (:item item))
+                kind (:topics/kind item)
+                topic-id (:topics/id item)
+                item-key (:item item)
                 updated? (= item-key (:item changed))
-                chapter (if updated? changed (e/server (when (:chapter item) item)))
+                chapter (if updated? changed (when (:chapter item) item))
                 page (or (when-not updated? (resume/initial-page request item-key)) (:page chapter))
                 queue-ctx (assoc (learn-queue-ctx (= kind "pdf") !queue-idx item-key)
                             :bounds (:bounds chapter))]
@@ -293,7 +310,7 @@
             (when (some? slot)
               (when (> slot idx) (reset! !queue-idx slot))
               (resume/checkpoint! user-id request session-id
-                (e/server (:index item)) total item-key topic-id)
+                (:index item) total item-key topic-id)
               (dom/div
                 (dom/props {:style {:flex "1" :min-height "0" :display "flex" :flex-direction "column" :overflow "hidden"}})
                 (dom/div

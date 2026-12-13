@@ -120,6 +120,16 @@
     (is (= "7,25" (get-in pending [:input :text])))
     (is (= "1" (get-in pending [:pending :depth])))))
 
+(deftest switching-mode-needs-approval-before-reinterpreting-manual-pages
+  (let [manual (chapter/change-input chapter/initial-state {:mode "ranges" :text "7-24,30-50"})
+        pending (chapter/change-input manual {:mode "starts"})
+        replaced (chapter/replace-rows (chapter/change-input pending {:text "7,30"}))]
+    (is (= "starts" (get-in pending [:pending :mode])))
+    (is (= manual (chapter/keep-edits pending)))
+    (is (= ["24" "50"] (mapv :to (chapter/draft book pending))))
+    (is (= ["6" "29" "100"] (mapv :to (chapter/draft book replaced))))
+    (is (= (:input manual) (:input (chapter/undo replaced))))))
+
 (defn proposal [state]
   (chapter/preview book (chapter/draft book state)))
 

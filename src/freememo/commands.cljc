@@ -775,6 +775,8 @@
                                :target :caret :target-if #{:document-editor :no-text-selection}
                                :menu [2 3] :views #{}}
 
+     :inspect-chapter {:label "Inspect chapter" :class :nav :exec :client :palette-hidden true
+                       :target :chapter-preview :menu [0 1] :views #{}}
      :copy-pdf-selection {:label "Copy selected PDF text" :menu-label "Copy" :class :query
                           :target :pdf-page :target-if #{:has-selection} :menu [0 1]}
      :scan-pdf-page     {:label "Scan this PDF page" :menu-label "Scan page" :class :mutation

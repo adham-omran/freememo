@@ -270,7 +270,7 @@
                    :last_page (chapter-number (:last-page fields))
                    :daily_capacity (chapter-number (:capacity fields))
                    :target_date (:target-date fields)}
-          preview (e/server (e/Offload #(sched/preview-chapter-edit user-id schedule-id changes)))]
+          preview (peek (e/as-vec (e/server (e/Offload #(sched/preview-chapter-edit user-id schedule-id changes)))))]
       ;; Offload keeps its previous value while the new measurement runs.
       ;; Only enable Save for the exact draft whose counts are on screen.
       (if (and (:ok preview) (= changes (:plan preview)))
@@ -500,7 +500,7 @@
     ;; and giving it the same weight as the active set would bury the schedules
     ;; the user is actually working.
     (let [refresh (e/server (e/watch (us/get-atom user-id :schedule-mutations)))
-          archived (e/server (e/Offload #(sched/list-archived-schedules refresh user-id)))
+          archived (peek (e/as-vec (e/server (e/Offload #(sched/list-archived-schedules refresh user-id)))))
           !open? (atom false)
           open? (e/watch !open?)]
       (when (seq archived)
@@ -522,7 +522,7 @@
 (e/defn ScheduleSidebar [user-id navigate! selected-id !new-open?]
   (e/client
     (let [refresh (e/server (e/watch (us/get-atom user-id :schedule-mutations)))
-          schedules (e/server (e/Offload #(sched/list-schedules refresh user-id)))]
+          schedules (peek (e/as-vec (e/server (e/Offload #(sched/list-schedules refresh user-id)))))]
       (dom/div
         (dom/props {:class "sched-sidebar"})
         (dom/button
@@ -530,9 +530,10 @@
           (icons/Icon :plus :size 15)
           (dom/text "New schedule")
           (dom/On "click" (fn [_] (reset! !new-open? true)) nil))
-        (e/for [s (e/diff-by :id schedules)]
-          (ScheduleCard s navigate! (= (:id s) selected-id)))
-        (when (empty? schedules)
+        (dom/div
+          (e/for [s (e/diff-by :id schedules)]
+            (ScheduleCard s navigate! (= (:id s) selected-id))))
+        (when (and (some? schedules) (empty? schedules))
           (dom/div
             (dom/props {:style {:font-size "13px" :color "var(--color-text-secondary)"
                                 :padding "12px 0"}})
