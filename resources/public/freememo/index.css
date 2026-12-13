@@ -10975,6 +10975,7 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
 }
 .chapter-actions label { display: flex; align-items: center; gap: 6px; }
 .chapter-actions .input { width: 5em; }
+.chapter-dates .input { width: auto; max-width: 100%; }
 .chapter-row textarea.input { field-sizing: content; height: auto; resize: vertical; }
 .chapter-row.chapter-current { box-shadow: inset 3px 0 var(--color-primary); }
 .chapter-divider {

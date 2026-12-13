@@ -265,3 +265,68 @@
     (is (= [1] (:archived replacement)))
     (is (= 100 (:selected replacement)))
     (is (= [1] (:unresolved (chapter/preview whole rows {1 :other}))))))
+
+(def june-rows (:new (preview :starts "1,11,41")))
+
+(deftest deadlines-and-first-learn-dates-follow-remaining-pages
+  (let [result (chapter/plan-dates "2030-06-01" "2030-06-10" #{} june-rows)]
+    (is (= [["2030-06-01" "2030-06-01"]
+            ["2030-06-04" "2030-06-02"]
+            ["2030-06-10" "2030-06-05"]]
+          (mapv (juxt :deadline :first-learn) (:chapters result))))))
+
+(deftest short-windows-share-deadlines-and-cap-learn-starts
+  (let [plan #(->> june-rows (chapter/plan-dates "2030-06-01" % #{}) :chapters)]
+    (is (= [["2030-06-01" "2030-06-01" true]
+            ["2030-06-01" "2030-06-01" true]
+            ["2030-06-02" "2030-06-02" false]]
+          (mapv (juxt :deadline :first-learn :shared?) (plan "2030-06-02"))))
+    (is (= (repeat 3 ["2030-06-01" "2030-06-01"])
+          (map (juxt :deadline :first-learn) (plan "2030-06-01"))))))
+
+(deftest only-uncovered-pages-of-new-chapters-contribute
+  (let [rows (assoc-in (chapter/rows :ranges "7-24,30-59,60-79,81-100" 100)
+               [2 :included?] false)
+        selected (:new (chapter/preview scheduled-book rows {2 :keep}))
+        dates #(mapv :deadline (:chapters (chapter/plan-dates "2030-06-01" "2030-06-10" % selected)))]
+    (is (= ["2030-06-01" "2030-06-10"] (dates (set (range 30 60)))))
+    (is (= ["2030-06-05" "2030-06-10"] (dates (:pages book))))
+    (is (= ["2030-06-04" "2030-06-10"] (dates (set (range 30 50)))))))
+
+(deftest overrides-survive-corrections-without-redistributing-other-deadlines
+  (let [state (-> chapter/initial-state
+                (chapter/change-input {:text "1,11,41"})
+                (chapter/correct book 1 {:override "2030-06-06"})
+                (chapter/correct book 2 {:override "2030-06-08"})
+                (chapter/correct book 0 {:included? false})
+                (chapter/correct book 2 {:from "51"}))
+        plan (fn [state finish]
+               (chapter/plan-dates "2030-06-01" finish #{}
+                 (:new (chapter/preview book (chapter/draft book state)))))
+        result (plan state "2030-06-10")]
+    (is (= [["2030-06-05" "2030-06-06" "2030-06-01"]
+            ["2030-06-10" "2030-06-08" "2030-06-07"]]
+          (mapv (juxt :suggested :deadline :first-learn) (:chapters result))))
+    (is (= 2 (:unused-days result)))
+    (is (= ["2030-06-06" "2030-06-12"]
+          (mapv :deadline (:chapters (plan (chapter/correct state book 2 {:override nil}) "2030-06-12")))))))
+
+(deftest rechecking-after-midnight-uses-the-new-schedule-day
+  (let [plan #(chapter/plan-dates %1 %2 #{} [(first june-rows)])]
+    (is (= ["2030-06-03" "2030-06-02"]
+          ((juxt :deadline :first-learn) (first (:chapters (plan "2030-06-02" "2030-06-03"))))))
+    (doseq [finish ["2030-06-01" "2030-02-30" ""]]
+      (is (:finish-error (plan "2030-06-02" finish))))))
+
+(deftest invalid-overrides-identify-the-row-to-correct
+  (doseq [date ["2030-05-31" "2030-06-11" "2030-06-02" "bad"]]
+    (let [rows (-> june-rows (assoc-in [0 :override] "2030-06-03")
+                 (assoc-in [1 :override] date))
+          result (chapter/plan-dates "2030-06-01" "2030-06-10" #{} rows)]
+      (is (get-in result [:chapters 1 :date-error]))
+      (is (false? (:valid? result))))))
+
+(deftest a-past-override-cannot-propose-a-past-learn-start
+  (let [rows (assoc-in june-rows [0 :override] "2030-05-28")
+        result (chapter/plan-dates "2030-06-01" "2030-06-10" #{} rows)]
+    (is (nil? (get-in result [:chapters 1 :first-learn])))))
