@@ -723,7 +723,7 @@
              :detail "In Library → Documents, a document's ⋯ menu → Review studies just that topic's children."
              :commands #{:open-subset-review :review-topic}}
             {:label "Preview PDF chapters"
-             :detail "Open Split into chapters… in the PDF Viewer or command palette. Enter chapter starts such as 7, 25, 60 or page ranges such as 7–24, 30–59. Count from the first PDF page. Edit the rows and check which pages you left out. Cancel discards the preview."
+             :detail "Open Split into chapters… in the PDF Viewer or command palette. Choose a bookmark level to preview its chapters. Correct a broken start or choose Omit start to let the previous chapter continue. You can also enter chapter starts such as 7, 25, 60 or page ranges such as 7–24, 30–59. Count from the first PDF page. Edit the rows and check which pages you left out. Cancel discards the preview."
              :commands #{:split-chapters}}
             {:label "Split an article into topics"
              :detail "In the Viewer, open Split article from the command palette. Choose how to find the sections: headings, horizontal lines, a custom splitmark, or groups of four blocks. Choose Preview sections, tick the ones you want, and create them as child topics. Undo removes the batch."
