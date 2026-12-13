@@ -32,13 +32,16 @@ WORKDIR /app
 ENV JAVA_TOOL_OPTIONS="-Xmx4g"
 
 COPY deps.edn deps.edn
-ARG VERSION
-ENV VERSION=$VERSION
-ARG GIT_COMMIT
-ARG RELEASE_VERSION
-ENV GIT_COMMIT=$GIT_COMMIT
-ENV RELEASE_VERSION=$RELEASE_VERSION
-RUN clojure -A:prod -M -e ::ok       # preload – rebuilds if deps or commit version changes
+# The preloads build again only when deps.edn changes. The version build args
+# come later, just above the uberjar step: an ARG or ENV builds every layer
+# after it again, and these values change on every commit. Before 2026-12-08
+# they stood here, and each deploy spent about 20 s on the preloads and the
+# vendor fetch (plans/deploy-speed.md §9).
+#
+# A cached preload layer does not freeze the Electric SNAPSHOT jars. The
+# uberjar step resolves its own classpath and checks Clojars for each
+# SNAPSHOT again.
+RUN clojure -A:prod -M -e ::ok       # preload
 RUN clojure -A:build:prod -M -e ::ok # preload
 
 # Third-party client assets (PDF.js, Quill, Konva, KaTeX, …) are NOT in git.
@@ -62,6 +65,15 @@ COPY CHANGELOG.md CHANGELOG.md
 # If that assumption ever breaks, the vendor tree would vanish and we would ship
 # a jar whose every asset 404s — silently. This fails the build instead.
 RUN clojure -X:build vendor/verify! && clojure -X:build vendor/check-refs!
+
+# These change on every commit, so they come after every layer that does not
+# need them. Only the uberjar step below reads them.
+ARG VERSION
+ENV VERSION=$VERSION
+ARG GIT_COMMIT
+ARG RELEASE_VERSION
+ENV GIT_COMMIT=$GIT_COMMIT
+ENV RELEASE_VERSION=$RELEASE_VERSION
 
 # The shadow-cljs cache survives between builds in a BuildKit cache mount.
 # Without it every deploy compiled all ~470 namespaces cold. A warm cache took
