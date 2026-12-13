@@ -28,6 +28,8 @@
 ;; Backlog scheduling
 ;; ---------------------------------------------------------------------------
 
+(def ^:const default-daily-capacity 60)
+
 (defn assign-first-review-days
   "The day each card gets its FIRST projected review.
 
@@ -853,3 +855,31 @@
                   (Math/abs d)
                   (long (or (:id r) 0))])))
     first))
+
+(defn plan-title [{:keys [chapter-name title first-page last-page]}]
+  (if chapter-name
+    (str chapter-name " in " title ", pages " first-page "–" last-page)
+    title))
+
+(defn pace-context
+  "Name the selected plan even in a gap. Keep a lone ordinary plan terse
+   unless the reader is outside its range."
+  [{:keys [chapter-name first-page last-page] :as plan} page n]
+  (when (or chapter-name (> n 1) (and page (not (covers-page? plan page))))
+    (str (if chapter-name
+           (plan-title plan)
+           (str "covers pages " (or first-page 1) "–" (or last-page "end")))
+      (when (> n 1) (str ", " n " schedules on this document")))))
+
+(defn document-link
+  "Pages are in physical order and may cover the whole book. Only Schedule
+   uses the completed chapter's fallback. Home needs actual remaining work."
+  [{:keys [root-topic-id chapter-name first-page] :as plan} pages]
+  (let [unfinished (some #(when (and (not (:done? %))
+                                  (covers-page? plan (:page-number %)))
+                            (:page-number %))
+                     pages)]
+    {:root-topic-id root-topic-id
+     :title (plan-title plan)
+     :document-page (when chapter-name (or unfinished first-page))
+     :next-page-number unfinished}))

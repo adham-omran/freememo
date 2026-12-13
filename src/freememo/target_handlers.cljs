@@ -364,6 +364,11 @@
 ;; PDF page
 ;; ---------------------------------------------------------------------------
 
+(bus/register-handler! :inspect-chapter
+  (fn [_ctx target]
+    (when-let [inspect! (-> target :surface :inspect!)]
+      (inspect!))))
+
 ;; The selection was read when the menu opened: the menu takes focus, and the
 ;; text the user right-clicked must be what is copied.
 (bus/register-handler! :copy-pdf-selection

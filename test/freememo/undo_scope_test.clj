@@ -20,7 +20,7 @@
           :entity_refs [] :snapshot nil}
     m))
 
-(deftest entry-subjects-cover-all-fourteen-action-types
+(deftest entry-subjects-cover-undo-actions
   (testing "cards are shown by their topic's viewer and by Library cards"
     (doseq [t ["delete-card" "bulk-delete-cards"]]
       (is (= #{[:topic 3] [:topic 4] :library-cards}
@@ -45,6 +45,9 @@
   (is (= #{[:topic 12]}
         (scope/entry-subjects
           (entry "split-article" :snapshot {:source-topic-id 12}) parent-of)))
+  (is (= #{[:topic 12]}
+        (scope/entry-subjects
+          (entry "split-chapters" :entity_refs [55 56] :snapshot {:source-topic-id 12}) parent-of)))
   (is (= #{:curriculum} (scope/entry-subjects (entry "delete-curriculum") parent-of)))
   (is (= #{:assistant}
         (scope/entry-subjects (entry "delete-assistant-chat") parent-of)))

@@ -450,6 +450,51 @@
                                        m))
                              r (get html-columns table []))))})))
 
+(defn chapter-history? [history]
+  ;; The enclosing schedule is the only identity. Never carry embedded IDs
+  ;; that could refer to a different item after the target issues new IDs.
+  (try
+    (let [events (json/parse-string-strict history)
+          fields #{"event_type" "event_at" "interval_days_before" "a_factor_before"
+                   "next_review_at_before" "last_review_at_before" "priority_before"}]
+      (and (vector? events)
+           (every? #(and (map? %) (every? fields (keys %))
+                         (or (nil? (get % "event_at")) (string? (get % "event_at")))
+                         (#{"advance" "postpone"} (get % "event_type")))
+             events)))
+    (catch Exception _ false)))
+
+(defn remap-schedule
+  "Prepare a schedule for a fresh target ID. Chapter state and history live
+   on this row. Events contain before-values, no external IDs to translate."
+  [{:keys [user_id root_topic_id chapter_name] :as row} {:keys [maps] :as context}]
+  (let [{:keys [source-user-id schedule-sources]} maps
+        source (get schedule-sources root_topic_id)]
+    (cond
+      (or (nil? (:id row)) (contains? (:study_schedules maps) (:id row)))
+      {:drop "Missing or duplicate schedule ID"}
+
+      (or (nil? root_topic_id) (nil? source) (:staged_delete_id source))
+      {:drop "Missing schedule source"}
+
+      (or (nil? user_id) (not= user_id (:user_id source))
+          (and source-user-id (not= source-user-id user_id)))
+      {:drop "Schedule and document must belong to the exporting account"}
+
+      (and (some? chapter_name) (not= "pdf" (:kind source)))
+      {:drop "Chapter source must be a PDF"}
+
+      (and (nil? chapter_name)
+           (some #(some? (get row %))
+             [:chapter_history :chapter_priority :chapter_interval_days :chapter_a_factor
+              :chapter_last_review_at :chapter_next_review_at]))
+      {:drop "Chapter repetition state has no chapter"}
+
+      (and (some? (:chapter_history row)) (not (chapter-history? (:chapter_history row))))
+      {:drop "Invalid chapter history"}
+
+      :else (remap-row :study_schedules (dissoc row :id) context))))
+
 (defn- remap-card-versions-scope
   "Translate `card_versions.scope_id`, which carries no foreign key (§5.4.4).
 
@@ -914,11 +959,13 @@
         result
         (reduce
       (fn [acc row]
-        (let [base (apply dissoc row (get dropped-columns table #{:id}))
-              r1 (remap-row table base {:maps (assoc maps table (:map acc))
-                                        :user-id user-id
-                                        :media-map media-map
-                                        :default-parent-id parent-topic-id})]
+        (let [context {:maps (assoc maps table (:map acc))
+                       :user-id user-id
+                       :media-map media-map
+                       :default-parent-id parent-topic-id}
+              r1 (if (= table :study_schedules)
+                   (remap-schedule row context)
+                   (remap-row table (apply dissoc row (get dropped-columns table #{:id})) context))]
           (if (:drop r1)
             (update acc :dropped conj {:table table :id (:id row) :reason (:drop r1)})
             (let [r2 (table-specific-remap tx table (:row r1)
@@ -1081,6 +1128,13 @@
   (jdbc/execute-one! ds
     ["UPDATE account_imports SET report = ? WHERE id = ?" (->jsonb report) import-id]))
 
+(defn- schedule-sources
+  "Keep only the ownership evidence needed after topic user IDs are replaced."
+  [dir topics]
+  (let [roots (into #{} (keep :root_topic_id) (entity-rows dir :study_schedules))]
+    (into {} (for [{:keys [id] :as topic} topics :when (roots id)]
+               [id (select-keys topic [:user_id :kind :staged_delete_id])]))))
+
 (defn- import-archive!*
   "Import an extracted account archive for `user-id`.
 
@@ -1133,7 +1187,8 @@
                             columns (into {} (map (fn [t] [t (table-columns tx t)]))
                                       fmt/entity-tables)]
                         (loop [tables phase-1-tables
-                               maps {:media (:media-map media)}
+                               maps {:media (:media-map media)
+                                     :source-user-id (:source-user-id manifest)}
                                dropped []
                                inserted {}]
                           (if-let [table (first tables)]
@@ -1142,7 +1197,8 @@
                                   r (import-table! tx table rows (get columns table)
                                       maps (:media-map media) user-id parent-topic-id)]
                               (recur (rest tables)
-                                (assoc maps table (:map r))
+                                (cond-> (assoc maps table (:map r))
+                                  (= table :topics) (assoc :schedule-sources (schedule-sources dir rows)))
                                 (into dropped (:dropped r))
                                 (assoc inserted table
                                   (cond-> {:inserted (:inserted r)}

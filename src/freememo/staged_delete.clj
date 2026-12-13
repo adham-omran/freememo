@@ -25,7 +25,7 @@
       ;; Runtime-conditional channel set (see refresh? note above) — uses
       ;; bump-channels! like freememo.undo; :delete-document declares :views #{}.
       (commands/bump-channels! user-id
-        (cond-> #{:tree-mutations} refresh? (conj :refresh)))
+        (cond-> #{:tree-mutations :queue-mutations :schedule-mutations} refresh? (conj :refresh)))
       (tel/log! :info (str "Staged document delete topic-id=" topic-id
                         " cards=" (:card-count r)))
       (select-keys r [:note-ids :parent-id :entry-id]))

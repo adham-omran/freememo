@@ -48,6 +48,7 @@
          "delete-curriculum"  "Deleted a curriculum"
          "delete-assistant-chat" "Deleted chat"
          "move-topic"         "Moved a topic"
+         "split-chapters"     "Split PDF into chapters"
          "split-article"      "Split article into topics"
          "reject-question"    "Rejected a question"
          "bulk-reject-questions" (str "Deleted " (plural "question"))
@@ -71,7 +72,9 @@
      [e]
      (case (:entity_type e)
        "flashcard" (vec (distinct (keep :root_topic_id (db/snapshot-cards (:snapshot e)))))
-       "document"  (vec (:entity_refs e))
+       "document"  (if (= "split-chapters" (:action_type e))
+                     [(get-in e [:snapshot :source-topic-id])]
+                     (vec (:entity_refs e)))
        nil)))
 
 #?(:clj
@@ -124,9 +127,11 @@
         (reduce
           (fn [{:keys [seen rows]} e]
             (let [et   (:entity_type e)
+                  ;; Chapter refs are schedule IDs, not document IDs.
+                  scope (if (= "split-chapters" (:action_type e)) :schedules et)
                   refs (set (:entity_refs e))
-                  sup? (boolean (some (get seen et #{}) refs))]
-              {:seen (update seen et (fnil into #{}) refs)
+                  sup? (boolean (some (get seen scope #{}) refs))]
+              {:seen (update seen scope (fnil into #{}) refs)
                :rows (conj rows {:id (:id e)
                                  :label (action-label (:action_type e) (:entity_refs e))
                                  :time-str (format-ts (:occurred_at e))

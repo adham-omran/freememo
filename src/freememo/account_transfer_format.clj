@@ -168,6 +168,7 @@
    :user_events "analytics of the source deployment"
    :credit_orders "billing of the source deployment"
    :credit_transactions "billing of the source deployment"
+   :chapter_confirmations "local retry receipts reference installation-specific schedules and undo IDs"
    :undo_log "a 12-hour operational window, capped at 100 rows per user"
    :upload_sessions "in-flight transport state"
    :kg_staged_triples "in-flight extraction state — pass-1 triples a distill run
@@ -269,7 +270,7 @@
    :comprehension_cycles 7 :comprehension_submissions 7 :comprehension_gaps 7
    :comprehension_followups 7 :comprehension_scans 7
    :users 7 :app_migrations 7 :user_events 7 :credit_orders 7 :learn_session_queues 7
-   :credit_transactions 7 :undo_log 7 :upload_sessions 7 :kg_staged_triples 7
+   :credit_transactions 7 :undo_log 7 :chapter_confirmations 7 :upload_sessions 7 :kg_staged_triples 7
    :anki_card_states 7 :anki_deck_configs 7 :kg_sessions 7 :kg_answers 7
    :account_imports 7 :account_import_ids 7 :anki_note_tombstones 7
    :activities 7 :sync_graves 7 :sync_conflicts 7 :sync_state 7 :id_blocks 7

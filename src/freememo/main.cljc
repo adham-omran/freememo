@@ -14,6 +14,7 @@
             #?(:clj [freememo.electric-process-failure :as process-failure])
             [freememo.import-page :refer [ImportPage]]
             [freememo.learn-page :refer [LearnPage]]
+            [freememo.chapter-dialog :refer [ConfirmationOwner]]
             [freememo.schedule-page :refer [SchedulePage]]
             [freememo.curriculum-page :refer [CurriculumPage]]
             [freememo.learn-session :refer [LearnSession]]
@@ -587,6 +588,7 @@
                 ;; navigation and took the in-flight run with it.
                 (QuickSyncButton user-id)
                 (manual-deletion/Owner user-id)
+                (ConfirmationOwner user-id)
 
                 ;; Activity mirrors for the pushed tier (headless). At the root
                 ;; because the transfers they watch outlive the modals that

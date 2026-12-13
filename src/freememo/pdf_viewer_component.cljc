@@ -26,6 +26,17 @@
               :surface {:anchor-el page}})
      :clj nil))
 
+(defn enter-review!
+  "PDF.js stays mounted between chapters. Jump once per review, never on
+   ordinary page changes. A different document uses its on-ready restore."
+  [!entry !page root item page]
+  (let [[previous-root previous-item] @!entry]
+    (reset! !entry [root item])
+    (when (and item (not= previous-item item))
+      (reset! !page page)
+      (when (= previous-root root)
+        (viewer/go-to-page! page)))))
+
 (e/defn PdfViewerComponent
   "Renders a PDF viewer for the given document ID and exposes current page number.
    Props: {:document-id <int>, :initial-page <int>, :on-navigate! <fn>,
@@ -56,6 +67,8 @@
           has-file? dctx/has-file? reload-nonce dctx/reload-nonce
           seed-page (e/snapshot (or initial-page 1))
           !page (atom seed-page)
+          !entry (atom nil)
+          !navigate (atom nil)
           !total (atom 0)
           !container (atom nil)
           !viewer-div (atom nil)
@@ -67,6 +80,12 @@
           show-empty? (and is-live? (not has-file?))
           page (e/watch !page)
           total (e/watch !total)]
+
+      ;; The listener installed on load must always use the current checkpoint.
+      (reset! !navigate on-navigate!)
+      (enter-review! !entry !page document-id
+        (when (:item dctx/queue-ctx) (select-keys dctx/queue-ctx [:item :bounds]))
+        (or initial-page 1))
 
       ;; External page-jump request (e.g. hierarchy click). The viewer's own
       ;; on-page-change callback (registered at init time) is the single
@@ -171,7 +190,7 @@
                                (viewer/on-page-change! (fn [page-num]
                                                          (when-not (viewer/restoring?)
                                                            (reset! !page page-num)
-                                                           (when on-navigate! (on-navigate! page-num)))))
+                                                           (when-let [navigate! @!navigate] (navigate! page-num)))))
                                ;; A PDF-page extract's "Go to page" button primes
                                ;; nav/!pending-page-jump then navigates here; consume
                                ;; it post-load (go-to-page is reliable only after

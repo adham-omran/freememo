@@ -333,6 +333,15 @@
   (into #{} (keep #(when (= "parent-deleted" (get % "reason")) [(get % "t") (get % "k")]))
     (:rejected result)))
 
+(defn settlement-channels
+  "Schedule changes settled during upload will be excluded from download.
+   A rejected row kept pending leaves the visible schedule unchanged."
+  [corrections rejected]
+  (let [removed (remove #(kept-local (get % "reason")) rejected)]
+    (if (some #(= "study_schedules" (get % "t")) (concat corrections removed))
+      (apply/channels-for #{:study_schedules})
+      #{})))
+
 (defn- settle-upload!
   "Take back what the server decided about one uploaded batch.
    Pre:  the server committed the batch as `xid`.
@@ -376,6 +385,9 @@
             (apply/rewrite-local-references! tx (apply/synced-table t) (parse-long from) to))
           (apply/apply-rows! tx {:peer :desktop :user-id user-id :blob-file (blob-lookup files)}
             corrections)))
+      (let [channels (settlement-channels corrections rejected)]
+        (when (seq channels)
+          (commands/bump-channels! user-id channels)))
       waiting
       (finally (delete-files! files)))))
 

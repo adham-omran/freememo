@@ -1,5 +1,5 @@
 (ns freememo.schedule-document-link-test
-  "Guards the Schedule tab's link to the document a schedule is for.
+  "Guards Schedule document links and forecasts over the linked pages.
 
    Three DB-backed properties of `db/get-study-schedule`, the single reader
    behind `schedule/forecast`, and one source-text property of the href.
@@ -25,6 +25,9 @@
             [clojure.string :as str]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
+            [freememo.fsrs :as fsrs]
+            [freememo.schedule :as schedule]
+            [freememo.schedule-fsrs :as sf]
             [freememo.db :as db]))
 
 (defn- db-up? []
@@ -134,3 +137,66 @@
         (is (str/includes? main
               (str "(list '" (first segments) " '" (second segments) " (:topic-id nav-map))"))
           "main/nav->route no longer builds this path — the href is now wrong")))))
+
+(defn- cache-reviews! [uid card-notes]
+  (let [config {:fsrsParams6 fsrs/default-parameters}
+        review-ms (- (System/currentTimeMillis) (* 3 86400000))
+        result (schedule/ingest-acquisition! uid
+                 {:status :ok :deck "Book" :deck-config config
+                  :fingerprint (sf/config-fingerprint config)
+                  :infos (mapv (fn [[card note]]
+                                 {:cardId card :note note :deckName "Book"
+                                  :interval 1 :type 2}) card-notes)
+                  :revlog (into {} (for [card (keys card-notes)]
+                                     [card [{:id (+ review-ms card) :ease 3}]]))})]
+    (is (= (count card-notes) (:stored result)) (pr-str result))))
+
+(deftest disjoint-page-plans-use-only-their-own-cached-reviews
+  (if-not (db-up?)
+    (println "SKIP disjoint-page-plans-use-only-their-own-cached-reviews — no database")
+    (let [uid (new-user!)]
+      (try
+        (let [root (new-root! uid "Unscanned book")
+              attrs {:root-topic-id root :daily-capacity 1
+                     :target-date (str (.plusDays (java.time.LocalDate/now) 5))}
+              left (assoc attrs :last-page 3 :excluded-pages [2])
+              right (assoc attrs :first-page 4)
+              create! (fn [plan] (schedule/create-schedule! uid plan))
+              forecast (fn [plan] (schedule/forecast 0 uid (:id plan)))]
+          (doseq [n [1 2 3 4]]
+            (let [page (:id (jdbc/execute-one! db/ds
+                              ["INSERT INTO topics (user_id, parent_id, kind, title, page_number, status)
+                                VALUES (?, ?, 'page', ?, ?, ?) RETURNING id"
+                               uid root (str n) n (if (< n 3) "done" "active")]
+                              {:builder-fn rs/as-unqualified-maps}))]
+              (when (#{2 4} n)
+                (jdbc/execute-one! db/ds
+                  ["INSERT INTO flashcards (topic_id, root_topic_id, kind, question, answer, anki_note_id)
+                    VALUES (?, ?, 'basic', 'Q', 'A', ?)" page root (+ 100 n)]))))
+          (let [second-plan (create! right)
+                offline (forecast second-plan)]
+            (is (= :no-config (:status offline)))
+            (is (= 1 (:cumulative (last (:plan offline)))))
+            (cache-reviews! uid {2 102 4 104})
+            (let [first-plan (create! left)
+                  cardless (forecast first-plan)]
+              (is (= :no-cards (:status cardless)))
+              (is (= 2 (:start-covered first-plan) (:start-known first-plan)))
+              (is (= 1 (:cumulative (last (:plan cardless)))))
+              (jdbc/execute-one! db/ds
+                ["INSERT INTO flashcards (topic_id, root_topic_id, kind, question, answer, anki_note_id)
+                  SELECT id, parent_id, 'basic', 'Q', 'A', 101 FROM topics
+                  WHERE parent_id = ? AND page_number = 1" root])
+              (cache-reviews! uid {1 101})
+              (let [before (forecast first-plan)
+                    sibling (forecast second-plan)]
+                (is (= :ok (:status before) (:status sibling)))
+                (is (= {:total 3 :covered 2 :known 1}
+                      (select-keys (:progress before) [:total :covered :known])))
+                (is (= (:progress before) (schedule/range-progress uid left)))
+                (cache-reviews! uid {5 104 6 104})
+                (is (not= (:daily-load sibling) (:daily-load (forecast second-plan))))
+                ;; The cache timestamp is shared by the account.
+                (is (= (dissoc before :cached-at) (dissoc (forecast first-plan) :cached-at)))
+                (is (= 2.0 (:reviews-today (schedule/combined-today-load 0 uid))))))))
+        (finally (drop-user! uid))))))

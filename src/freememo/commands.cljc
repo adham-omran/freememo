@@ -72,7 +72,7 @@
   {"flashcard" #{:card-mutations}
    "pin"       #{:pin-mutations}
    "setting"   #{:settings-refresh}
-   "document"  #{:card-mutations :tree-mutations :refresh}
+   "document"  #{:card-mutations :tree-mutations :refresh :schedule-mutations}
    "curriculum" #{:curriculum-mutations :schedule-mutations}
    "assistant-chat" #{:assistant-mutations}
    "question"  #{:kg-mutations}
@@ -351,6 +351,8 @@
     {:extract        {:label "Extract selection" :class :mutation :exec :ui-button
                       :bind "meta+e" :when #{:viewer}
                       :data {:selection :dom} :table #{:topics} :views #{:tree-mutations}}
+     :split-chapters {:label "Split into chapters…" :class :query :exec :ui-button
+                      :when #{:viewer} :views #{}}
      :split-article  {:label "Split article…" :class :query :exec :ui-button
                       :when #{:viewer} :views #{}}
      :generate       {:label "Generate cards" :class :mutation :exec :ui-button
@@ -777,6 +779,8 @@
                                :target :caret :target-if #{:document-editor :no-text-selection}
                                :menu [2 3] :views #{}}
 
+     :inspect-chapter {:label "Inspect chapter" :class :nav :exec :client :palette-hidden true
+                       :target :chapter-preview :menu [0 1] :views #{}}
      :copy-pdf-selection {:label "Copy selected PDF text" :menu-label "Copy" :class :query
                           :target :pdf-page :target-if #{:has-selection} :menu [0 1]}
      :scan-pdf-page     {:label "Scan this PDF page" :menu-label "Scan page" :class :mutation
