@@ -1,6 +1,7 @@
 (ns freememo.chapter-preview
   "PDF chapter proposals. Keep field text separate from physical page numbers."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [freememo.schedule-forecast :as fc]))
 
 (defn- number-of [s]
   (when (re-matches #"[0-9]+" s) (parse-long s)))
@@ -266,7 +267,7 @@
     (cond-> (if (some :boundary-error rows)
               (update-in saved [:edits id] merge edit)
               (assoc saved :custom (edit-row rows i edit)))
-      (some edit [:from :to :title]) (assoc :field field)
+      (some edit [:from :to :title :capacity]) (assoc :field field)
       (contains? edit :included?) (retain-choices book)
       (some edit [:from :to :omit?]) (dissoc :choices))))
 
@@ -368,19 +369,26 @@
         end (day-number finish)]
     (if-not (and end (<= start end))
       {:valid? false :finish-error (str "Choose a finish date on or after " today ".")}
-      (let [automatic (suggestions start (inc (- end start)) covered rows)
+      (let [share (max 1 (quot fc/default-daily-capacity (max 1 (count rows))))
+            automatic (suggestions start (inc (- end start)) covered rows)
             deadlines (mapv (fn [row day]
                               (if-some [date (:override row)] (day-number date) day))
                         rows automatic)
             counts (frequencies deadlines)
             chapters
             (mapv (fn [row suggested deadline previous]
-                    (let [error (cond
+                    (let [text (or (:capacity row) (str share))
+                          capacity (number-of text)
+                          error (cond
                                   (not (and deadline (<= start deadline end)))
                                   (str "Choose a deadline from " today " through " finish ".")
                                   (and previous (< deadline previous))
                                   (str "Choose " (iso-date previous) " or later."))]
                       (assoc row :suggested (iso-date suggested)
+                        :capacity text
+                        :daily-capacity capacity
+                        :capacity-error (when-not (and (pos-int? capacity) (<= capacity 2147483647))
+                                          "Enter a positive whole number of reviews per day.")
                         :deadline (some-> deadline iso-date)
                         :shared? (and (some? deadline) (> (counts deadline) 1))
                         :date-error error
@@ -388,6 +396,25 @@
                                        (iso-date (min deadline (inc previous)))))))
               rows automatic deadlines
               (cons (dec start) (map #(when (and % (<= start % end)) %) deadlines)))
-            valid? (and (pos? (count chapters)) (not-any? :date-error chapters))]
+            valid? (and (pos? (count chapters)) (not-any? (some-fn :date-error :capacity-error) chapters))]
         {:chapters chapters :valid? valid?
          :unused-days (when valid? (- end (peek deadlines)))}))))
+
+(defn review-work
+  "Compare only new plans. A kept or undecided intersection makes its
+   chapter unsafe to add. Day zero is today for every chapter."
+  [{:keys [new intersections]} estimates]
+  (let [overlap (into #{} (comp (remove #(= :archive (:choice %)))
+                            (mapcat :affected) (map :id)) intersections)
+        statuses (into {}
+                   (for [{:keys [id]} new
+                         :let [{:keys [status daily-load]} (get estimates id)]]
+                     [id (cond
+                           (contains? overlap id) :overlap
+                           (and (= status :ok) (nil? daily-load)) :unavailable
+                           :else (or status :unavailable))]))
+        loads (for [[id status] statuses :when (= :ok status)]
+                (:daily-load (get estimates id)))
+        combined (when (seq loads) (fc/combined-daily-load loads))]
+    {:statuses statuses :partial? (< (count loads) (count new))
+     :daily-load combined :peak (when combined (fc/peak-daily-load combined))}))

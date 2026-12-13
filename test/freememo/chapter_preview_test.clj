@@ -345,3 +345,34 @@
     (is (= 1 (:current merged)))
     (is (= (proposal original) (proposal restored)))
     (is (= 0 (:current restored)))))
+
+(deftest capacities-share-one-default-and-reject-invalid-edits
+  (let [plan #(chapter/plan-dates "2030-06-01" "2030-06-10" #{}
+                (assoc-in (:new (preview :starts "1,11,41")) [1 :capacity] %))]
+    (is (= [20 7 20] (mapv :daily-capacity (:chapters (plan "7")))))
+    (doseq [bad ["" "0" "-1" "1.5" "2x" "2147483648"]]
+      (is (false? (:valid? (plan bad))))
+      (is (seq (get-in (plan bad) [:chapters 1 :capacity-error]))))))
+
+(deftest combine-only-reliable-new-work-on-the-same-calendar-days
+  (let [rows (mapv #(assoc %1 :id %2) (chapter/rows :starts "7,25,60" 100) (range))
+        compare-plans (fn [choice last-estimate]
+                        (chapter/review-work
+                          (chapter/preview scheduled-book rows {1 :archive 2 :keep 3 choice 4 :archive})
+                          {1 {:status :ok :daily-load {0 50}}
+                           2 {:status :ok :daily-load {0 2 1 5}}
+                           3 last-estimate}))
+        good {:status :ok :daily-load {0 4 1 1 2 3}}
+        both (compare-plans :archive good)
+        overlap (compare-plans :keep good)]
+    (is (= {0 6 1 6 2 3} (:daily-load both)))
+    (is (== 6 (:peak both)))
+    (is (= :overlap (get-in overlap [:statuses 2])))
+    (is (= (:daily-load good) (:daily-load overlap)))
+    (is (:partial? overlap))
+    (doseq [status [:no-config :no-cards :stale]]
+      (let [work (compare-plans :keep {:status status :daily-load {0 70}})]
+        (is (= status (get-in work [:statuses 3])))
+        (is (nil? (:peak work)))
+        (is (nil? (:daily-load work)))))
+    (is (= :unavailable (get-in (compare-plans :archive nil) [:statuses 3])))))

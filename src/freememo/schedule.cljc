@@ -386,9 +386,8 @@
       A flashcard can map to SEVERAL Anki cards — a cloze note yields one per
       deletion — and §5.1 averages over all of them. The join is therefore
       note-id to state rows, not card to state."
-     [states cards origin-ms capacity]
-     (let [by-note (group-by :anki_card_states/anki_note_id (vals states))
-           rows (for [c cards
+     [by-note cards origin-ms capacity]
+     (let [rows (for [c cards
                       s (get by-note (:anki-note-id c) [])]
                   (let [last-day (day-index origin-ms (:anki_card_states/last_review_at s))
                         ivl (double (or (:anki_card_states/interval_days s) 0.0))]
@@ -407,6 +406,59 @@
                      :due-day (when (and last-day (pos? ivl))
                                 (+ last-day (long (Math/round ivl))))}))]
        (fc/assign-first-review-days (vec rows) capacity))))
+
+#?(:clj
+   (defn- chapter-load [scheduler by-note origin cards {:keys [daily-capacity deadline]}]
+     (let [horizon (days-until deadline)
+           states (mapcat #(by-note (:anki-note-id %)) cards)]
+       (cond
+         (empty? cards) {:status :no-cards}
+         (some #(nil? (by-note (:anki-note-id %))) cards) {:status :incomplete}
+         ;; A refresh of another document cannot make these cards fresh.
+         (some #(let [stamp (:anki_card_states/updated_at %)]
+                  (or (nil? stamp) (< (inst-ms stamp) origin))) states) {:status :stale}
+         (> horizon max-horizon-days) {:status :limited}
+         :else
+         (let [projected (fc/project-cards scheduler
+                           (projection-cards by-note cards origin daily-capacity)
+                           {:horizon-days horizon})]
+           (if (some #(get-in % [:projected :capped?]) projected)
+             {:status :limited}
+             {:status :ok :daily-load (fc/daily-review-load projected)}))))))
+
+#?(:clj
+   (defn- chapter-cards [pages by-page {:keys [start end]}]
+     ;; A missing page invalidates this estimate even if its neighbors
+     ;; have fresh card data. An empty vector means a complete, cardless range.
+     (when (and (pos-int? start) (pos-int? end) (<= start end)
+             (< (- end start) (count pages)))
+       (let [numbers (range start (inc end))]
+         (when (every? pages numbers)
+           (into [] (mapcat (comp by-page pages)) numbers))))))
+
+(defn chapter-reviews
+  "Read one PDF and its selected cached notes once. Each proposed range
+   assigns its own backlog from today, independently of first Learn dates."
+  [user-id root plans]
+  #?(:clj
+     (let [cfg (db/get-anki-deck-config user-id)]
+       (if-let [deck (:anki_deck_configs/config cfg)]
+         (let [origin (start-of-today-ms)
+               scheduler (sf/scheduler-from-deck-config deck (or (:desiredRetention deck) 0.9))
+               pages (into {} (map (juxt :page-number :page-id))
+                       (db/get-schedule-pages user-id root nil nil))
+               by-page (group-by :page-id (db/get-schedule-cards user-id root))
+               ranges (into {} (map (juxt :id #(chapter-cards pages by-page %))) plans)
+               notes (distinct (map :anki-note-id (mapcat val ranges)))
+               states (db/get-anki-card-states user-id notes (:anki_deck_configs/fingerprint cfg))
+               by-note (group-by :anki_card_states/anki_note_id (vals states))]
+           (into {}
+             (for [{:keys [id] :as plan} plans]
+               [id (if-let [cards (ranges id)]
+                     (chapter-load scheduler by-note origin cards plan)
+                     {:status :unavailable})])))
+         (into {} (map (fn [plan] [(:id plan) {:status :no-config}]) plans))))
+     :cljs nil))
 
 #?(:clj
    (defn- known-at
@@ -481,7 +533,8 @@
                (assoc base :status :ok :theta theta
                  :scheduler scheduler
                  :lead (maturation-lead-for scheduler theta)
-                 :pcards (projection-cards states cards origin-ms capacity)))))))))
+                 :pcards (projection-cards (group-by :anki_card_states/anki_note_id (vals states))
+                           cards origin-ms capacity)))))))))
 
 #?(:clj
    (defn- current-progress
@@ -1115,7 +1168,7 @@
    near what the user already does makes the first feasibility verdict mean
    something; a default of 0 or of 9999 would make it meaningless in opposite
    directions."
-  60)
+  fc/default-daily-capacity)
 
 ;; §6.7 — WHOSE rate the feasibility test compares against.
 ;;

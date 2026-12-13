@@ -28,6 +28,8 @@
 ;; Backlog scheduling
 ;; ---------------------------------------------------------------------------
 
+(def ^:const default-daily-capacity 60)
+
 (defn assign-first-review-days
   "The day each card gets its FIRST projected review.
 
