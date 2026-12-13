@@ -1,6 +1,8 @@
 (ns freememo.chapter-dialog
-  "Read-only PDF chapter preview. All edits live in the dialog's client frame."
+  "Shared PDF chapter preview and reconnectable confirmation."
   (:require [clojure.string :as str]
+            #?(:cljs [cljs.reader :as reader])
+            #?(:clj [freememo.activity :as activity])
             #?(:clj [missionary.core :as m])
             [hyperfiddle.electric3 :as e]
             [hyperfiddle.electric-dom3 :as dom]
@@ -31,7 +33,7 @@
      (try
        (schedule/chapter-inventory user-id root)
        (catch Exception _
-         {:error "The page list or schedules are unavailable. Close the preview and try again."}))
+         {:error "The page list or schedules are unavailable. Refresh the preview to try again."}))
      :cljs nil))
 
 (defn detect! [doc book !state]
@@ -338,6 +340,10 @@
           (dom/p (dom/text (str "Kept " (count kept) " · Archived " (count archived)
                               (when (seq unresolved)
                                 (str " · Choose Keep or Archive for " (count unresolved) " remaining.")))))
+          (e/for-by :id [plan (filter :choice intersections)]
+            (dom/p (dom/text (str (if (= :keep (:choice plan)) "Keep " "Archive ")
+                               (or (:title plan) "PDF pages") " "
+                               (span-text [(:start plan) (:end plan)]) " · Due " (:deadline plan)))))
           (when (empty? (:new result))
             (dom/p (dom/text "No new chapters remain."))))))))
 
@@ -394,11 +400,88 @@
                                   (review-label (:status estimate) (:daily-load estimate))
                                   (when (not= :ok status) " · excluded from estimate"))))))))))))))
 
-(e/defn Corrections [user-id !state state book result doc]
-  (let [{:keys [rows selected unassigned gaps holes]} result
-        today (e/server (e/input (schedule-days)))
+;; Keep the approved request outside the route and Electric frame. Only a
+;; pending write is mirrored to this tab's storage, never an open preview.
+(defonce ^:private !dialogs (atom {}))
+
+(defn storage-key [uid] (str "freememo.chapter-confirmation." uid))
+
+(defn dialog-atom [uid]
+  #?(:cljs
+     (or (get @!dialogs uid)
+       (let [pending (try
+                       (some-> (.getItem js/sessionStorage (storage-key uid)) reader/read-string)
+                       (catch :default _ nil))
+             !dialog (atom pending)]
+         (swap! !dialogs assoc uid !dialog)
+         !dialog))
+     :clj nil))
+
+(defn submit! [uid state proposal]
+  #?(:cljs
+     (let [!dialog (dialog-atom uid)
+           pending (chapter/submit @!dialog state proposal)]
+       (try
+         (.setItem js/sessionStorage (storage-key uid) (pr-str pending))
+         (catch :default _ nil)) ; Private browsing can disable storage. The atom survives reconnects.
+       (reset! !dialog pending))
+     :clj nil))
+
+(defn settle! [uid request result]
+  #?(:cljs
+     (let [!dialog (dialog-atom uid)]
+       (when (= request (:request @!dialog))
+         (try (.removeItem js/sessionStorage (storage-key uid))
+              (catch :default _ nil))
+         (swap! !dialog #(chapter/settle (dissoc % :hidden?) result))))
+     :clj nil))
+
+(defn confirm! [uid request]
+  #?(:clj
+     (let [run (try
+                 (activity/start! uid "split-chapters" (:confirmation-id request)
+                   {:phase "Creating chapter schedules"})
+                 (catch Exception _ nil))
+           result (schedule/create-chapters! uid request)]
+       (when run
+         (try
+           (activity/terminate! uid run (if (:ok result) "success" "failure")
+             {:error (:error result)})
+           (catch Exception _ nil)))
+       result)
+     :cljs nil))
+
+(e/defn Confirmation [user-id state book review]
+  (let [{:keys [result dates draft proposal]} review
+        {:keys [selected gaps unassigned new]} result
+        n (count new)
+        label (str "Create " n (if (= n 1) " schedule" " schedules"))]
+    (when (some? selected)
+      (dom/p
+        (dom/props {:role "status" :tabindex 0})
+        (dom/text (str selected " of " (:total book) " pages selected. "
+                    unassigned " unassigned"
+                    (when (seq gaps) (str " (" (str/join ", " (map span-text gaps)) ")"))
+                    ". Pages outside this split may already be scheduled elsewhere. "
+                    n (if (= n 1) " schedule" " schedules") " and " n
+                    (if (= n 1) " independent Learn item." " independent Learn items."))))
+      (when (:valid? dates)
+        (dom/ul
+          (e/for-by :id [row (:chapters dates)]
+            (dom/li
+              (dom/text (str (chapter-names [row]) " · Due " (:deadline row)
+                          " · First Learn date " (:first-learn row)
+                          " · " (:daily-capacity row) " reviews/day")))))))
+    (dom/p (dom/text "The original PDF stays unchanged. The whole PDF can still appear in Learn, so you may study these pages twice."))
+    (e/for [[t _] (forms/Button! ::create :label label :class "btn btn-primary" :disabled (nil? proposal))]
+      ;; Pin even unedited ranges while a fresh inventory or outline loads on retry.
+      (e/on-unmount #(submit! user-id (assoc state :custom draft :touched? true) proposal))
+      (t))))
+
+(e/defn Corrections [user-id !state state book review today doc]
+  (let [{:keys [result dates]} review
+        {:keys [rows selected holes]} result
         finish (or (:finish state) "")
-        dates (chapter/plan-dates today finish (:covered book) (:new result))
         by-id (into {} (map (juxt :id identity) (:chapters dates)))
         unused (:unused-days dates)
         total (:total book)
@@ -453,29 +536,22 @@
           (e/for [[index row] (e/diff-by (comp :id second) (map-indexed vector rows))]
             (ChapterRow !state book index row (:labels (:outline state)) repairing? (= current row) (get by-id (:id row))))))
       (when valid?
-        (let [n (count (:new result))]
-          (Overlaps !state book result)
-          (when (:valid? dates)
-            (ReviewWork user-id (:root book) result dates today))
-          (dom/p
-            (dom/props {:role "status" :tabindex 0})
-            (dom/text (str selected " of " total " pages selected. "
-                        unassigned " unassigned"
-                        (when (seq gaps)
-                          (str " (" (str/join ", " (map span-text gaps)) ")"))
-                        ". Pages outside this split may already be scheduled elsewhere. "
-                        n (if (= n 1) " schedule" " schedules") " and " n
-                        (if (= n 1) " independent Learn item." " independent Learn items.")))))))))
+        (Overlaps !state book result)
+        (when (:valid? dates)
+          (ReviewWork user-id (:root book) result dates today)))
+      (Confirmation user-id state book review))))
 
-(e/defn ChapterPreview [user-id book doc]
-  (let [!state (atom chapter/initial-state)
+(e/defn ChapterPreview [user-id book doc initial]
+  (let [!state (atom initial)
         !attempt (atom 0)
         state (e/watch !state)
         {:keys [input pending]} state
         {:keys [mode text]} (or pending input)
         starts? (= mode "starts")
-        draft (chapter/draft book state)
-        result (chapter/preview book draft (:choices state))]
+        today (e/server (e/input (schedule-days)))
+        opened-on (e/snapshot today)
+        review (chapter/review book state today)
+        {:keys [draft result]} review]
     (e/for-by identity [_request [[doc (e/watch !attempt)]]]
       (let [cleanup (detect! doc book !state)]
         (e/on-unmount cleanup)))
@@ -509,10 +585,13 @@
         (e/for [[t _] (forms/Button! ::replace :class "btn btn-secondary" :label "Replace edited rows")]
           (e/on-unmount #(swap! !state chapter/replace-rows))
           (t))))
+    (when (and (:finish state) (not= opened-on today))
+      (dom/p (dom/props {:role "alert"})
+        (dom/text "A new day has started. Check the updated deadlines and first Learn dates before confirming.")))
     (when (and (or (some? draft) (:undo state)) (not (:error result)))
-      (Corrections user-id !state state book result doc))))
+      (Corrections user-id !state state book review today doc))))
 
-(e/defn DocumentPreview [user-id source key]
+(e/defn DocumentPreview [user-id source key initial]
   (let [!document (atom nil)
         !attempt (atom 0)
         {:keys [doc failed?]} (e/watch !document)
@@ -528,27 +607,82 @@
         (dom/text "Could not load the PDF. You can still edit page numbers."))
       (Action "Retry" "Retry loading PDF" false
         (fn [] (reset! !document nil) (swap! !attempt inc))))
-    (ChapterPreview user-id (assoc source :total total) doc)))
+    (ChapterPreview user-id (assoc source :total total) doc initial)))
 
-(e/defn ChapterDialog [user-id root version close!]
-  (e/client
+(e/defn Receipt [session]
+  (let [receipt (:receipt session)
+        skipped (set (map :start (:skipped receipt)))
+        created (remove #(skipped (:start %)) (:chapters (:request session)))]
+    (dom/p
+      (dom/props {:role "status" :tabindex -1})
+      (modal/focus-on-mount! dom/node)
+      (dom/text (str "Created " (count created) (if (= 1 (count created)) " schedule." " schedules.")
+                  " Each chapter repeats independently in Learn.")))
+    (dom/ul
+      (e/for-by first [[id chapter] (mapv vector (:created receipt) created)]
+        (dom/li
+          (dom/a
+            (dom/props {:href (str "/schedule/" id) :target "_blank" :rel "noopener"})
+            (dom/text (str "Open " (chapter-names [chapter])))))))))
+
+(e/defn ChapterDialog [user-id session close!]
+  (let [{:keys [root version phase error request]} session]
     (dom/div
       (dom/props {:class "modal-backdrop"})
       (modal/ModalEscape close! "Split into chapters")
       (dom/div
         (dom/props {:class "modal-content chapter-preview"})
         (dom/h3 (dom/text "Split into chapters"))
-        (let [source (e/server (e/Offload #(inventory user-id root)))]
-          (cond
-            (nil? source) (dom/p (dom/text "Checking pages…"))
-            (:error source) (dom/p (dom/props {:role "alert"}) (dom/text (:error source)))
-            :else (e/for-by identity [key [(str root "?v=" (or version (:version source) 0))]]
-                    (DocumentPreview user-id source key))))
-        (dom/p (dom/props {:class "hint"})
-          (dom/text "Preview only. Your PDF, Schedule and Learn stay unchanged."))
-        (e/for [[t _] (forms/Button! ::cancel :label "Cancel" :class "btn btn-secondary")]
+        (case phase
+          :created (Receipt session)
+          :saving (dom/p
+                    (dom/props {:role "status" :tabindex -1})
+                    (modal/focus-on-mount! dom/node)
+                    (dom/text "Creating chapter schedules… You can follow progress in Activity."))
+          (do
+            (when error
+              (dom/p
+                (dom/props {:role "alert" :tabindex -1})
+                (modal/focus-on-mount! dom/node)
+                (dom/text (str error " Review the refreshed preview before confirming again."))))
+            (let [!attempt (atom 0)]
+              (e/for-by identity [_attempt [(e/watch !attempt)]]
+                (let [source (e/server (e/Offload #(inventory user-id root)))]
+                  (cond
+                    (nil? source) (dom/p (dom/text "Checking pages…"))
+                    (:error source)
+                    (do
+                      (dom/p (dom/props {:role "alert"}) (dom/text (:error source)))
+                      (Action "Refresh preview" "Refresh preview" false #(swap! !attempt inc)))
+                    :else
+                    (let [changed? (and request (not= (:source-version request) (:source-version source)))
+                          key (str root "?v=" (if changed? (:source-version source) (or version (:version source) 0)))]
+                      (DocumentPreview user-id source key (chapter/resume source session)))))))
+            (dom/p (dom/props {:class "hint"})
+              (dom/text "Cancel leaves Schedule and Learn unchanged."))))
+        (e/for [[t _] (forms/Button! ::close :label (case phase :created "Close" :saving "Hide" "Cancel")
+                        :class "btn btn-secondary")]
           (e/on-unmount close!)
           (t))))))
+
+(defn close-dialog! [!dialog]
+  (swap! !dialog #(when (= :saving (:phase %)) (assoc % :hidden? true))))
+
+(e/defn ConfirmationOwner [user-id]
+  (e/client
+    (let [!dialog (dialog-atom user-id)
+          session (e/watch !dialog)
+          request (when (= :saving (:phase session)) (:request session))]
+      (when (and session (not (:hidden? session)))
+        (ChapterDialog user-id session #(close-dialog! !dialog)))
+      ;; Hiding the dialog and navigating leave this frame intact. A new
+      ;; connection mounts it again with the very same approved request.
+      (let [[t ?error] (e/Token request)]
+        (when t
+          (let [result (e/server (e/Offload #(confirm! user-id request)))]
+            (when result
+              (e/on-unmount #(settle! user-id request result))
+              (t))))))))
 
 ;; Quill remembers its range across blur. PDF.js uses the live DOM selection,
 ;; which clicking a button or typing in the palette can collapse.
@@ -580,14 +714,19 @@
            (.addRange selection r))))
      :clj nil))
 
+(defn launch! [!dialog root version]
+  (swap! !dialog #(if (= :saving (:phase %))
+                    (dissoc % :hidden?)
+                    {:root root :version version :phase :review})))
+
 (defn open-preview! [!open root version]
   ;; Let the palette restore its opener before ModalEscape captures focus.
-  #?(:cljs (js/requestAnimationFrame #(reset! !open [root version]))
+  #?(:cljs (js/requestAnimationFrame #(launch! !open root version))
      :clj nil))
 
 (e/defn ChapterOwner [user-id root version]
   (e/client
-    (let [!open (atom nil)
+    (let [!open (dialog-atom user-id)
           !range (atom nil)
           cleanup (watch-opener! !range)]
       (e/on-unmount cleanup)
@@ -595,9 +734,8 @@
         (remember-selection! !range))
       (bus/publish-invoker! :split-chapters #(open-preview! !open root version))
       (e/on-unmount #(bus/retract-invoker! :split-chapters))
-      (when (= [root version] (e/watch !open))
-        (e/on-unmount #(restore-selection! !range))
-        (ChapterDialog user-id root version #(reset! !open nil))))))
+      (when (= root (:root (e/watch !open)))
+        (e/on-unmount #(restore-selection! !range))))))
 
 (e/defn ChapterLauncher [launch!]
   (e/client
@@ -620,16 +758,12 @@
 
 (e/defn ScheduleChapterButton [user-id selected]
   (e/client
-    ;; Own the dialog and its loads in the selection frame. A new PDF gets
-    ;; fresh state even if the previous inventory request is still pending.
+    ;; Eligibility belongs to this selection. The confirmed request outlives it.
     (e/for-by identity [root (when selected [selected])]
-      (let [!open? (atom false)
+      (let [!dialog (dialog-atom user-id)
             status (e/server (e/Offload #(schedule-source user-id root)))]
         (case status
           :empty (dom/p (dom/text "This PDF has no schedulable pages."))
           :unavailable (dom/p (dom/text "This PDF is unavailable for splitting."))
-          :available (do
-                       (ChapterLauncher #(reset! !open? true))
-                       (when (e/watch !open?)
-                         (ChapterDialog user-id root nil #(reset! !open? false))))
+          :available (ChapterLauncher #(launch! !dialog root nil))
           nil)))))
