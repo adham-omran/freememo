@@ -396,6 +396,57 @@
                          %)))
   nil)
 
+(defn selection-subjects
+  "The subjects a selected row's menu targets: every subject of the Row
+   Selection `selection` (topic id → subject), built once per view, or nil
+   when it holds one row or none. The Cards view's rule
+   (library-cards/selection-subjects)."
+  [selection]
+  (when (> (count selection) 1)
+    (vec (vals selection))))
+
+(defn row-subjects
+  "The subjects of a row's menu target, for a right-click, the ⋯ button and
+   the focus target (palette, Shift+F10). A row in the Row Selection, while
+   it holds more than one row, gets `shared` (`selection-subjects`); any
+   other row gets its own `subject`, and the Row Selection stays
+   (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D11, D14)."
+  [subject selection shared]
+  (if (and shared (contains? selection (:topic-id subject)))
+    shared
+    [subject]))
+
+(defn escape-ends-selection?
+  "True when a keydown inside the Documents View's table ends the Row
+   Selection: Escape, while rows are selected, unless something took it
+   first. The context menu stops its own Escape and a modal handles its own,
+   but focus can sit in the table while a non-blocking modal or the menu is
+   open, so both are checked too (D14, story 14). Every other key is left
+   alone, so Ctrl+A and Cmd+A keep selecting text (story 34).
+   Pre: `selected` is the number of selected rows."
+  [{:keys [key default-prevented? menu-open? modal-open? selected]}]
+  (and (= "Escape" key)
+       (not default-prevented?)
+       (not menu-open?)
+       (not modal-open?)
+       (pos? selected)))
+
+(defn on-table-keydown!
+  "The Documents View table's keydown handler: Escape empties the Row
+   Selection in `!selection` when `escape-ends-selection?` says so, and then
+   claims the key. Returns nil."
+  [!selection e]
+  #?(:cljs (when (escape-ends-selection?
+                   {:key (.-key e)
+                    :default-prevented? (.-defaultPrevented e)
+                    :menu-open? (menu-surface/menu-open?)
+                    :modal-open? (some? (.querySelector js/document "[aria-modal=\"true\"]"))
+                    :selected (count @!selection)})
+             (.preventDefault e)
+             (reset! !selection {}))
+     :clj [!selection e])
+  nil)
+
 (def batch-command-ids
   "The registry commands the Documents View's Batch Bar offers, in order.
    No Generate cards: one click would start paid AI work on every selected
@@ -550,7 +601,7 @@
 
 (e/defn DocumentRow [user-id navigate! row-dto i row-height
                      toggle-row! !drag-src drag-src forbidden-range !drop-cmd
-                     selection !selection]
+                     selection shared !selection]
   (e/client
     ;; The caller projects one bounded DTO on the server. Reading it here makes
     ;; one row payload cross instead of one reactive transfer per field.
@@ -566,7 +617,10 @@
           open-topic! (fn [_] (navigate! :viewer (nav/nav-topic id :library)))
           subject (tree-row-subject row-dto)
           ;; The row's context-menu target: the same rows the ⋯ button opens.
-          target (menu-surface/topic-row-target subject :library)
+          ;; A selected row, while more than one row is selected, targets the
+          ;; whole Row Selection; any other row its own subject (D11, D14).
+          target (assoc (menu-surface/topic-row-target subject :library)
+                   :subjects (row-subjects subject selection shared))
           toggle-children! (fn [e]
                              (.stopPropagation e)
                              ;; No scroll anchoring needed — Scroll-window keys its reset
@@ -705,7 +759,10 @@
     ;; Outside the region, so a refresh that remounts it keeps them.
     (let [!seen (e/server (atom {}))
           ;; Filter and sort, as requested. A change to them scrolls to the top.
-          view-key (subvec (vec request-key) 2 7)]
+          view-key (subvec (vec request-key) 2 7)
+          ;; Every selected subject, built once per view for the rows a
+          ;; selected row's menu targets (row-subjects, D11).
+          shared (selection-subjects selection)]
       (loading/WithLatestServerRegion request-key
         ;; Electric let bindings run concurrently. The tree shape and maintained
         ;; progress summary therefore start as separate database reads.
@@ -816,7 +873,7 @@
                       (e/for [row-dto window]
                         (DocumentRow user-id navigate! row-dto (:pos row-dto) row-height
                           toggle-row! !drag-src drag-src forbidden-range !drop-cmd
-                          selection !selection)))))
+                          selection shared !selection)))))
                 (when (zero? row-count)
                   (dom/div
                     (dom/props {:class "library-document-empty" :role "status"})
@@ -921,6 +978,8 @@
               (dom/props {:class "table-frame"
                           :role "table" :aria-label "Library documents"
                           :style {:display "flex" :flex-direction "column" :min-height "0" :flex "0 1 auto"}})
+              ;; Escape inside the table ends the Row Selection (D14).
+              (dom/On "keydown" (fn [e] (on-table-keydown! !selection e)) nil)
 
               ;; Fixed header — sort headers are keyboard-operable (KeyActivate)
               ;; and expose aria-sort for the active column.
