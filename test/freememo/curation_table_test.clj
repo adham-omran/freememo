@@ -33,6 +33,24 @@
     (is (= {:shown 1 :hidden 0}
           (tape/selection-counts [{:entity_id 7}] :entity_id #{7})))))
 
+(deftest set-selection-helpers-toggle-add-and-remove
+  (testing "a toggle adds an id, and a second toggle removes it"
+    (let [!s (atom #{1})]
+      (tape/toggle-id! !s 2)
+      (is (= #{1 2} @!s))
+      (tape/toggle-id! !s 2)
+      (is (= #{1} @!s))))
+  (testing "add-all then remove-all leaves the ids that were selected before"
+    (let [!s (atom #{9})]
+      (tape/add-ids! !s [1 2 3])
+      (is (= #{1 2 3 9} @!s))
+      (tape/remove-ids! !s [1 2 3])
+      (is (= #{9} @!s))))
+  (testing "clear empties the selection"
+    (let [!s (atom #{1 2})]
+      (tape/clear-ids! !s)
+      (is (= #{} @!s)))))
+
 (deftest sort-param-round-trips-and-rejects-bad-input
   (let [cols #{:facts :page}
         default [:page :asc]]

@@ -123,7 +123,7 @@
     (let [{:keys [id label aliases fact_count]} entity]
       (dom/tr
         (dom/props {:class (when (even? i) "row-alt") :style {:--order i}})
-        (tape/SelectCell id label !selected selected)
+        (tape/SelectCell label (contains? selected id) #(tape/toggle-id! !selected id))
         (EntityLabelCell user-id id label !renaming renaming)
         (dom/td (dom/props {:class "tape-cell-meta"})
           (dom/span (dom/props {:class "tape-cell-text" :dir "auto"})
@@ -246,7 +246,7 @@
                   (tape/ClearFilters (fn [] (clear-search!) (reset! !source-id nil)))))
               (tape/HeadedTapeTable
                 (e/fn []
-                  (tape/SelectAllHeader entities :id item-count (:shown counts) !selected)
+                  (tape/SelectAllHeader entities :id item-count (:shown counts) #(tape/add-ids! !selected %) #(tape/remove-ids! !selected %))
                   (tape/SortHeader "Entity" :entity :asc order !order)
                   (tape/PlainHeader "Aliases")
                   (tape/SortHeader "Facts" :facts :desc order !order)
@@ -254,7 +254,7 @@
                 ;; Over the header row, not above the table: a bar that pushed the table
                 ;; down by a row on every first tick was visually jarring.
                 (e/fn []
-                  (tape/BatchBar n-selected (:hidden counts) !selected
+                  (tape/BatchBar n-selected (:hidden counts) #(tape/clear-ids! !selected)
                     (e/fn []
                       (tape/BatchAction "Merge into one…" false (< n-selected 2)
                         (fn [] (reset! !merge-pick {:ids (vec @!selected)}))))))

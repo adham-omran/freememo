@@ -16,7 +16,12 @@
    `SortHeader` and `PlainHeader`, put `SelectCell` first in each row, and open
    a `BatchBar` above the table while rows are selected
    (plans/knowledge-tables-selection-and-bulk.md §1). The view owns the selection
-   atom and the sort atoms; these components only read and write them."
+   atom and the sort atoms. The select widgets never assume the selection's
+   shape: the caller states membership (`selected?`, `selected-shown`) and
+   passes plain functions that do the writes (toggle, add, remove, clear). A
+   view that keeps a set of ids passes `toggle-id!`, `add-ids!`, `remove-ids!`
+   and `clear-ids!`; the Documents View keeps a map from topic id to subject
+   (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md)."
   (:require
    [clojure.string :as str]
    [hyperfiddle.electric3 :as e]
@@ -47,6 +52,35 @@
                 (count (filter #(contains? selected (get % id-key)) rows))
                 0)]
     {:shown shown :hidden (- (count selected) shown)}))
+
+(defn toggle-id!
+  "Add `id` to the set in `!selected`, or remove it if it is there. The
+   set-based toggle a `SelectCell` caller passes.
+   Post: `!selected` holds `id` iff it did not before; returns nil."
+  [!selected id]
+  (swap! !selected #(if (contains? % id) (disj % id) (conj % id)))
+  nil)
+
+(defn add-ids!
+  "Add every id of `ids` to the set in `!selected`. The set-based select-all
+   a `SelectAllHeader` caller passes. Returns nil."
+  [!selected ids]
+  (swap! !selected into ids)
+  nil)
+
+(defn remove-ids!
+  "Remove every id of `ids` from the set in `!selected`; other ids stay. The
+   set-based clear a `SelectAllHeader` caller passes. Returns nil."
+  [!selected ids]
+  (swap! !selected #(reduce disj % ids))
+  nil)
+
+(defn clear-ids!
+  "Empty the set in `!selected`. The set-based Cancel a `BatchBar` caller
+   passes. Returns nil."
+  [!selected]
+  (reset! !selected #{})
+  nil)
 
 (def row-height
   "Row height in px, matching library_cards: 12px padding + 28px line + 1px border."
@@ -248,8 +282,10 @@
    test, and a live read would re-run the other branch and undo the click.
    Pre:  `rows` is the server-sited result, `id-key` the key of its ids,
          `selected-shown` the server count of selected ids among `rows`.
-   Post: after a click, `!selected` holds every id of `rows`, or none of them."
-  [rows id-key item-count selected-shown !selected]
+         `add-all!` and `remove-all!` are plain client fns of an id vector.
+   Post: after a click, it has called `add-all!` or `remove-all!` with every
+         id of `rows`."
+  [rows id-key item-count selected-shown add-all! remove-all!]
   (e/client
     (dom/th
       (dom/props {:class "tape-th-check"})
@@ -263,25 +299,27 @@
               (let [select-all? (not (e/snapshot all?))
                     ids (e/server (mapv id-key rows))]
                 (case (if select-all?
-                        (swap! !selected into ids)
-                        (swap! !selected #(reduce disj % ids)))
+                        (add-all! ids)
+                        (remove-all! ids))
                   (t))))))))))
 
 (e/defn SelectCell
   "The first cell of a selectable row. stopPropagation, so a tick never also
    activates the row. `checked` is set imperatively: rows are recycled as the
-   window moves, so the cell must follow `selected`, never its own last click."
-  [id label !selected selected]
+   window moves, so the cell must follow `selected?`, never its own last click.
+   Pre:  `selected?` is the caller's membership test for this row; `toggle!`
+         is a plain client fn of no arguments that flips it."
+  [label selected? toggle!]
   (e/client
     (dom/td
       (dom/props {:class "tape-cell-check"})
       (dom/input
         (dom/props {:type "checkbox" :aria-label (str "Select " label)})
-        (set-check-state! dom/node (contains? selected id) false)
+        (set-check-state! dom/node selected? false)
         (dom/On "click"
           (fn [e]
             (.stopPropagation e)
-            (swap! !selected #(if (contains? % id) (disj % id) (conj % id))))
+            (toggle!))
           nil)))))
 
 (e/defn BatchBar
@@ -293,8 +331,9 @@
    change keeps the selection, so the bar must say what the actions reach
    (plans/knowledge-tables-selection-and-bulk.md O1).
    Pre:  `Actions` is an e/fn of no arguments mounting the bulk buttons.
-   Post: Cancel empties `!selected`, which unmounts the bar."
-  [n hidden !selected Actions]
+   `clear!` is a plain client fn of no arguments that empties the selection.
+   Post: Cancel calls `clear!`, and the caller's `n` going to 0 unmounts the bar."
+  [n hidden clear! Actions]
   (e/client
     (when (pos? n)
       (dom/div
@@ -307,7 +346,7 @@
         (dom/button
           (dom/props {:type "button" :class "btn btn-sm tape-batch-cancel"})
           (dom/text "Cancel")
-          (dom/On "click" (fn [_] (reset! !selected #{})) nil))))))
+          (dom/On "click" (fn [_] (clear!)) nil))))))
 
 (e/defn FilterLabel
   "One active filter, shown as a label that removes the filter on click

@@ -279,7 +279,7 @@
         (menu-surface/RowMenu
           (menu-surface/topic-row-target {:topic-id id :title (or title "") :topic-kind kind}
             :knowledge))
-        (tape/SelectCell id title !selected selected)
+        (tape/SelectCell title (contains? selected id) #(tape/toggle-id! !selected id))
         (dom/td
           (dom/span (dom/props {:class "tape-cell-text" :dir "auto"}) (dom/text title))
           (dom/span (dom/props {:class "tape-cell-tag"}) (dom/text kind)))
@@ -345,7 +345,7 @@
                   (tape/ClearFilters clear-search!)))
               (tape/HeadedTapeTable
                 (e/fn []
-                  (tape/SelectAllHeader docs :id item-count (:shown counts) !selected)
+                  (tape/SelectAllHeader docs :id item-count (:shown counts) #(tape/add-ids! !selected %) #(tape/remove-ids! !selected %))
                   (tape/SortHeader "Document" :document :asc order !order)
                   (tape/SortHeader "Facts" :facts :desc order !order)
                   (tape/SortHeader "Pages" :pages :desc order !order)
@@ -353,7 +353,7 @@
                 ;; Over the header row, not above the table: a bar that pushed the table
                 ;; down by a row on every first tick was visually jarring.
                 (e/fn []
-                  (tape/BatchBar n-selected (:hidden counts) !selected
+                  (tape/BatchBar n-selected (:hidden counts) #(tape/clear-ids! !selected)
                     (e/fn []
                       (tape/BatchAction "Distill" false false
                         (fn [] (reset! !confirm-bulk {:kind :distill :ids (vec @!selected)})))
