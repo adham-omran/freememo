@@ -9841,7 +9841,7 @@
                           AND p.page_number BETWEEN c.first_page AND c.last_page) AS page"
            chapter-due " AND c.id=ANY(?)"
            (when lock? " FOR UPDATE OF t,c,f"))
-         user-id (int-array ids)] {:builder-fn rs/as-unqualified-maps}))))
+         user-id (long-array ids)] {:builder-fn rs/as-unqualified-maps}))))
 
 (defn- due-topic [conn user-id id lock?]
   (jdbc/execute-one! conn
@@ -9974,7 +9974,7 @@
                      [(str "SELECT " learning-queue-display-columns "
                             FROM topics t " learning-queue-display-joins "
                             " topic-filter topic-due " AND t.id=ANY(?)")
-                      user-id (int-array topic-ids)]))
+                      user-id (long-array topic-ids)]))
           rows (concat topics (chapters ds user-id (map second (:chapter groups)) false))
           by-item (into {} (map (juxt learn-queue/item-key identity)) rows)]
       {:rows (into [] (keep by-item) items) :error nil})
