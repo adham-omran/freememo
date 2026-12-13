@@ -7,6 +7,8 @@
             [freememo.forms-ext :as fields]
             [freememo.chapter-preview :as chapter]
             #?(:cljs [freememo.chapter-outline :as outline])
+            #?(:cljs [freememo.chapter-pages :as pages])
+            #?(:cljs [freememo.vendor-libs :as vendor])
             [freememo.command-bus :as bus]
             [freememo.command-palette :as palette]
             [freememo.util :as util]
@@ -55,8 +57,9 @@
         (e/on-unmount #(swap! !attempt inc))
         (t)))
     (cond
-      (or (nil? doc) (:loading? state))
-      (dom/p (dom/text (if doc "Reading bookmarks…" "Waiting for the PDF. You can enter page numbers now.")))
+      (nil? doc) nil
+      (:loading? state)
+      (dom/p (dom/text "Reading bookmarks…"))
       failed?
       (dom/p (dom/props {:role "alert"})
         (dom/text "Could not read the bookmarks. Enter page numbers or try again."))
@@ -90,6 +93,74 @@
                   :label label :aria-label accessible :disabled disabled?)]
     (e/on-unmount run!)
     (t)))
+
+(defn open-document! [key !document]
+  #?(:cljs
+     (pages/open! key @viewer/!loaded-doc-id @viewer/!pdf-doc
+       #(-> (vendor/ensure! :pdf-js) (.then (fn [_] (.-pdfjsLib js/window))))
+       #(reset! !document {:doc %})
+       (fn [_] (reset! !document {:failed? true})))
+     :clj (fn [] nil)))
+
+(defn paint! [node doc page zoom !status]
+  #?(:cljs (pages/render! doc node page zoom
+             #(reset! !status :ready) (fn [_] (reset! !status :failed)))
+     :clj (fn [] nil)))
+
+(e/defn PageImage [doc page zoom]
+  (let [!attempt (atom 0)]
+    ;; A new request gets a fresh canvas. Unmount cancels the old PDF.js task
+    ;; before any late result can become visible in the new frame.
+    (e/for-by identity [request [[doc page zoom (e/watch !attempt)]]]
+      (let [[pdf n scale] request
+            !status (atom :loading)
+            status (e/watch !status)]
+        (dom/div
+          (dom/props {:class "chapter-sheet" :tabindex 0
+                      :role "region" :aria-label (str "Preview of PDF page " n)})
+          (dom/element "canvas"
+            (dom/props {:role "img" :aria-label (str "PDF page " n)
+                        :hidden (not= status :ready)
+                        :style {:width (str scale "%")}})
+            (let [dispose (paint! dom/node pdf n scale !status)]
+              (e/on-unmount dispose)))
+          (when (= status :loading)
+            (dom/p (dom/text "Rendering page…")))
+          (when (= status :failed)
+            (dom/p (dom/props {:role "alert"})
+              (dom/text "Could not show this page. Continue by page number or retry."))
+            (Action "Retry" (str "Retry PDF page " n) false #(swap! !attempt inc))))))))
+
+(e/defn Inspection [doc book rows current labels]
+  (let [{:keys [start end]} current
+        !page (atom start)
+        page (e/watch !page)
+        !zoom (atom 100)
+        zoom (e/watch !zoom)
+        at-cut? (= page start)]
+    (dom/div
+      (dom/props {:class "chapter-inspection"})
+      (dom/div
+        (dom/props {:class "chapter-actions"})
+        (Action "Previous page" "Previous page" (= 1 page) #(swap! !page dec))
+        (Action "Next page" "Next page" (= (:total book) page) #(swap! !page inc))
+        (Action "Chapter end" "Chapter end" (= end page) #(reset! !page end))
+        (Action "Back to divider" "Back to divider" at-cut? #(reset! !page start))
+        (Action "−" "Zoom out of preview" (= zoom 50) #(swap! !zoom - 25))
+        (dom/span (dom/text (str zoom "%")))
+        (Action "+" "Zoom in on preview" (= zoom 300) #(swap! !zoom + 25)))
+      (dom/div
+        (dom/props {:class (if at-cut? "chapter-pair" "chapter-single")})
+        (e/for-by first [[n caption] (chapter/inspection rows current page)]
+          (dom/div
+            (dom/props {:class "chapter-side"})
+            (when (and at-cut? (= n start))
+              (dom/strong (dom/props {:class "chapter-cut"}) (dom/text "Divider")))
+            (dom/div (dom/props {:dir "auto" :aria-live "polite"})
+              (dom/text (str (when n (str "PDF " n
+                                        (when-let [label (page-label labels n)] (str " (" label ")"))
+                                        " · ")) caption)))
+            (when n (PageImage doc n zoom))))))))
 
 (e/defn ChapterRow [!state book i row labels repairing? current?]
   (let [{:keys [id title included? from to start end length error parent]} row
@@ -178,7 +249,7 @@
                     :style {:left (str (* 100 (/ (dec (:start row)) total)) "%")
                             :width (str (* 100 (/ (:length row) total)) "%")}})))))
 
-(e/defn Corrections [!state state book result]
+(e/defn Corrections [!state state book result doc]
   (let [{:keys [rows selected unassigned gaps holes]} result
         total (:total book)
         valid? (some? selected)
@@ -203,10 +274,15 @@
       (e/for-by :id [row (when current [current])]
         (Divider !state book row (get rows (dec i)) (get rows (inc i)) valid?))
       (dom/div
-        (dom/props {:class "chapter-list"})
-        (dom/p (dom/text "Include · Name · First PDF page · Last PDF page"))
-        (e/for [[index row] (e/diff-by (comp :id second) (map-indexed vector rows))]
-          (ChapterRow !state book index row (:labels (:outline state)) repairing? (= current row))))
+        (dom/props {:class "chapter-panes"})
+        (when (and valid? current doc)
+          (e/for-by (juxt :id :start :end) [row [current]]
+            (Inspection doc book rows row (:labels (:outline state)))))
+        (dom/div
+          (dom/props {:class "chapter-list"})
+          (dom/p (dom/text "Include · Name · First PDF page · Last PDF page"))
+          (e/for [[index row] (e/diff-by (comp :id second) (map-indexed vector rows))]
+            (ChapterRow !state book index row (:labels (:outline state)) repairing? (= current row)))))
       (when valid?
         (let [n (count (filter :included? rows))]
           (dom/p
@@ -261,7 +337,25 @@
           (e/on-unmount #(swap! !state chapter/replace-rows))
           (t))))
     (when (and (some? draft) (not (:error result)))
-      (Corrections !state state book result))))
+      (Corrections !state state book result doc))))
+
+(e/defn DocumentPreview [source key]
+  (let [!document (atom nil)
+        !attempt (atom 0)
+        {:keys [doc failed?]} (e/watch !document)
+        total (physical-count doc (:total source))]
+    (e/for-by identity [_attempt [(e/watch !attempt)]]
+      (let [dispose (open-document! key !document)]
+        (e/on-unmount dispose)))
+    (dom/h4 (dom/text (str (:title source) " · " total (if (= total 1) " page" " pages"))))
+    (when (and (nil? doc) (not failed?))
+      (dom/p (dom/text "Waiting for the PDF. You can enter page numbers now.")))
+    (when failed?
+      (dom/p (dom/props {:role "alert"})
+        (dom/text "Could not load the PDF. You can still edit page numbers."))
+      (Action "Retry" "Retry loading PDF" false
+        (fn [] (reset! !document nil) (swap! !attempt inc))))
+    (ChapterPreview (assoc source :total total) doc)))
 
 (e/defn ChapterDialog [user-id root version close!]
   (e/client
@@ -271,17 +365,12 @@
       (dom/div
         (dom/props {:class "modal-content chapter-preview"})
         (dom/h3 (dom/text "Split into chapters"))
-        (let [source (e/server (e/Offload #(inventory user-id root)))
-              doc (when (= (str root "?v=" version) (e/watch viewer/!loaded-doc-id))
-                    (e/watch viewer/!pdf-doc))]
-          (if source
-            (let [total (physical-count doc (:total source))]
-              (when (:title source)
-                (dom/h4 (dom/text (str (:title source) " · " total " pages"))))
-              (if (:error source)
-                (dom/p (dom/props {:role "alert"}) (dom/text (:error source)))
-                (ChapterPreview (assoc source :total total) doc)))
-            (dom/p (dom/text "Checking pages…"))))
+        (let [source (e/server (e/Offload #(inventory user-id root)))]
+          (cond
+            (nil? source) (dom/p (dom/text "Checking pages…"))
+            (:error source) (dom/p (dom/props {:role "alert"}) (dom/text (:error source)))
+            :else (e/for-by identity [key [(str root "?v=" (or version 0))]]
+                    (DocumentPreview source key))))
         (dom/p (dom/props {:class "hint"})
           (dom/text "Preview only. Your PDF, Schedule and Learn stay unchanged."))
         (e/for [[t _] (forms/Button! ::cancel :label "Cancel" :class "btn btn-secondary")]

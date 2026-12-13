@@ -261,3 +261,15 @@
         (correct book id {:from (str (+ delta (number-of (:from row))))})
         (dissoc :field))
       state)))
+
+(defn inspection
+  "At the divider show both sides. Browsing elsewhere shows one physical page."
+  [rows current page]
+  (letfn [(caption [p]
+            (if-let [{:keys [title start end]} (some #(when (<= (:start %) p (:end %)) %) rows)]
+              (str title (cond (= p end) " ends" (= p start) " begins"))
+              "Unassigned"))]
+    (if (= page (:start current))
+      [(if (= 1 page) [nil "Start of PDF"] [(dec page) (caption (dec page))])
+       [page (str (:title current) " begins")]]
+      [[page (caption page)]])))
