@@ -191,7 +191,7 @@
     (dom/tr
       (dom/props {:class (str (when (even? i) "row-alt") (when due? " known-ideas__row--due"))
                   :style {:--order i}})
-      (tape/SelectCell entity_id label !selected selected)
+      (tape/SelectCell label (contains? selected entity_id) #(tape/toggle-id! !selected entity_id))
       (dom/td
         (dom/button
           (dom/props {:type "button" :class "known-ideas__idea tape-cell-text" :dir "auto"})
@@ -310,7 +310,7 @@
             (tape/ClearFilters (fn [] (clear-search!) (reset! !source "") (reset! !due-only? false)))))
         (tape/HeadedTapeTable
           (e/fn []
-            (tape/SelectAllHeader shown :entity_id item-count (:shown counts) !selected)
+            (tape/SelectAllHeader shown :entity_id item-count (:shown counts) #(tape/add-ids! !selected %) #(tape/remove-ids! !selected %))
             (tape/SortHeader "Idea" :idea :asc order !order)
             (tape/PlainHeader "How you know it")
             (tape/PlainHeader "From")
@@ -320,7 +320,7 @@
           ;; Over the header row, not above the table: a bar that pushed the table
           ;; down by a row on every first tick was visually jarring.
           (e/fn []
-            (tape/BatchBar n-selected (:hidden counts) !selected
+            (tape/BatchBar n-selected (:hidden counts) #(tape/clear-ids! !selected)
               (e/fn []
                 (CheckButton user-id navigate! (vec selected) selected-cards "Check me"))))
           list-grid item-count [query source due-only? sort-col sort-dir]

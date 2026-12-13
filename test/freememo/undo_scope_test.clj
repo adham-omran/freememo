@@ -34,7 +34,10 @@
   (is (= #{:settings} (scope/entry-subjects (entry "reset-prompt") parent-of)))
   (testing "a deleted document is shown in Library and by its parent's viewer"
     (is (= #{:library-documents [:topic 70]}
-          (scope/entry-subjects (entry "delete-document" :entity_refs [7]) parent-of))))
+          (scope/entry-subjects (entry "delete-document" :entity_refs [7]) parent-of)))
+    (testing "an entry of a bulk Delete covers every deleted document's parent"
+      (is (= #{:library-documents [:topic 70] [:topic 80]}
+            (scope/entry-subjects (entry "delete-document" :entity_refs [7 8 9]) parent-of)))))
   (testing "a moved topic is shown by both parents"
     (is (= #{:library-documents [:topic 70] [:topic 11]}
           (scope/entry-subjects

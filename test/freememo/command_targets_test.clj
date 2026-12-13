@@ -227,3 +227,142 @@
   (is (= "Undismiss topic and its extracts" (:label (commands/command :undismiss))))
   (is (= "Dismiss" (:menu-label (commands/command :dismiss))))
   (is (= "Undismiss" (:menu-label (commands/command :undismiss)))))
+
+(defn- topic-subject [id status]
+  {:topic-id id :root? true :dismissed? false :status status :deletable? true})
+
+(deftest batch-actions-act-on-the-subjects-that-qualify
+  (let [registry commands/registry
+        row (fn [subjects] (first (targets/batch-actions registry [:mark-topic-done] subjects)))]
+    (testing "D4: a mixed selection shows Mark done for the not-done subjects, with N of M"
+      (let [subjects [(topic-subject 1 "done") (topic-subject 2 "active")
+                      (topic-subject 3 "active") (topic-subject 4 "done")
+                      (topic-subject 5 "active")]
+            r (row subjects)]
+        (is (= :mark-topic-done (:id r)))
+        (is (true? (:show? r)))
+        (is (= [2 3 5] (mapv :topic-id (:subjects r))))
+        (is (= "Mark done 3 of 5" (:label r)))))
+    (testing "no subject qualifies: the command hides"
+      (let [r (row [(topic-subject 1 "done") (topic-subject 2 "done")])]
+        (is (false? (:show? r)))
+        (is (empty? (:subjects r)))))
+    (testing "every subject qualifies: the label has no \"of\""
+      (let [r (row [(topic-subject 1 "active") (topic-subject 2 "active")])]
+        (is (true? (:show? r)))
+        (is (= "Mark done" (:label r)))))
+    (testing "an empty selection shows nothing"
+      (is (false? (:show? (row [])))))
+    (testing "the rows keep the order of the command ids"
+      (is (= [:mark-topic-done :dismiss]
+             (mapv :id (targets/batch-actions registry [:mark-topic-done :dismiss]
+                         [(topic-subject 1 "active")])))))))
+
+(deftest the-context-menu-still-refuses-a-mixed-selection
+  (let [entry (commands/command :mark-topic-done)]
+    (is (not (targets/applicable? entry (topic-target (topic-subject 1 "done")
+                                          (topic-subject 2 "active")))))
+    (is (targets/applicable? entry (topic-target (topic-subject 1 "active")
+                                     (topic-subject 2 "active"))))))
+
+(deftest mark-topic-done-accepts-many-subjects
+  (is (= :many (:arity (commands/command :mark-topic-done)))))
+
+(deftest batch-actions-split-a-mixed-dismissed-selection
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D4, stories 15-17.
+  (let [subjects [(topic-subject 1 "active") (assoc (topic-subject 2 "active") :dismissed? true)
+                  (topic-subject 3 "active") (assoc (topic-subject 4 "active") :dismissed? true)
+                  (assoc (topic-subject 5 "active") :root? false)]
+        [dismiss undismiss] (targets/batch-actions commands/registry [:dismiss :undismiss] subjects)]
+    (testing "Dismiss shows for the not-dismissed subjects, with N of M"
+      (is (true? (:show? dismiss)))
+      (is (= [1 3 5] (mapv :topic-id (:subjects dismiss))))
+      (is (= "Dismiss 3 of 5" (:label dismiss))))
+    (testing "Undismiss shows for the dismissed subjects, with N of M"
+      (is (true? (:show? undismiss)))
+      (is (= [2 4] (mapv :topic-id (:subjects undismiss))))
+      (is (= "Undismiss 2 of 5" (:label undismiss))))
+    (testing "the context menu still hides both for the mixed selection"
+      (doseq [id [:dismiss :undismiss]]
+        (is (not (targets/applicable? (commands/command id) (apply topic-target subjects))))))
+    (testing "the menu offers Dismiss when every subject qualifies"
+      (is (targets/applicable? (commands/command :dismiss)
+            (topic-target (topic-subject 1 "active") (topic-subject 3 "active")))))))
+
+(deftest dismiss-and-undismiss-accept-many-subjects
+  (is (= :many (:arity (commands/command :dismiss))))
+  (is (= :many (:arity (commands/command :undismiss)))))
+
+
+(deftest set-topic-priority-reaches-every-selected-topic
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D1, story 19.
+  (is (= :many (:arity (commands/command :set-topic-priority))))
+  (let [subjects [(topic-subject 1 "done") (assoc (topic-subject 2 "active") :dismissed? true)
+                  (assoc (topic-subject 3 "active") :root? false :deletable? false)]
+        [r] (targets/batch-actions commands/registry [:set-topic-priority] subjects)]
+    (testing "the Batch Bar shows it for every selection of topic rows, with no \"of\""
+      (is (true? (:show? r)))
+      (is (= [1 2 3] (mapv :topic-id (:subjects r))))
+      (is (= "Set priority…" (:label r))))
+    (testing "one topic shows it too"
+      (is (true? (:show? (first (targets/batch-actions commands/registry [:set-topic-priority]
+                                  [(topic-subject 7 "active")]))))))
+    (testing "the context menu offers it for several subjects"
+      (is (targets/applicable? (commands/command :set-topic-priority) (apply topic-target subjects))))))
+
+(deftest a-shared-input-value-prefills-only-when-every-subject-agrees
+  ;; Set priority… on many topics asks once: the field shows their common
+  ;; priority, or nothing when they differ.
+  (is (= 40 (targets/shared-input-value {:subjects [{:priority 40}]} :priority)))
+  (is (= 40 (targets/shared-input-value {:subjects [{:priority 40} {:priority 40}]} :priority)))
+  (is (nil? (targets/shared-input-value {:subjects [{:priority 40} {:priority 60}]} :priority)))
+  (is (nil? (targets/shared-input-value {:subjects []} :priority))))
+
+(deftest delete-reaches-only-the-source-documents
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D4, story 22.
+  (let [doc {:topic-id 1 :root? true :dismissed? false :status "active" :deletable? true}
+        extract (fn [id] {:topic-id id :root? false :dismissed? false :status "active"
+                          :deletable? false})
+        row (fn [subjects] (first (targets/batch-actions commands/registry [:delete-topic] subjects)))]
+    (testing "one document and two extracts: Delete 1 of 3, on the document only"
+      (let [r (row [doc (extract 2) (extract 3)])]
+        (is (true? (:show? r)))
+        (is (= "Delete 1 of 3…" (:label r)))
+        (is (= [1] (mapv :topic-id (:subjects r))))))
+    (testing "only extracts: Delete hides"
+      (is (false? (:show? (row [(extract 2) (extract 3)])))))
+    (testing "every row a document: the menu label"
+      (is (= "Delete…" (:label (row [doc (assoc doc :topic-id 4)]))))))
+  (testing "a label without an ellipsis keeps its plain form"
+    (is (= "Mark done 3 of 5"
+           (:label (first (targets/batch-actions commands/registry [:mark-topic-done]
+                            (concat (map #(topic-subject % "active") [1 2 3])
+                                    (map #(topic-subject % "done") [4 5])))))))))
+
+(deftest the-delete-prompt-states-the-counts-and-the-undo-window
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D12, story 21.
+  (is (= "Delete 1 document? You can undo for 12 hours."
+         (targets/delete-prompt 1 0)))
+  (is (= "Delete 1 document and its 12 cards? You can undo for 12 hours."
+         (targets/delete-prompt 1 12)))
+  (is (= "Delete 1 document and its 1 card? You can undo for 12 hours."
+         (targets/delete-prompt 1 1)))
+  (is (= "Delete 5 documents and their 312 cards? You can undo for 12 hours."
+         (targets/delete-prompt 5 312)))
+  (is (= "Delete 5 documents? You can undo for 12 hours."
+         (targets/delete-prompt 5 0))))
+
+(deftest the-menu-for-three-documents-lists-the-many-subject-commands
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md ticket 07:
+  ;; a right-click on a selected row of three. Generate cards stays at arity
+  ;; one (D2); Review and Move to top level are for one topic.
+  (let [subjects (mapv #(assoc (topic-subject % "active") :topic-kind "basic"
+                          :has-children? false :title (str "T" %) :priority 50
+                          :neoreader-syncable? false)
+                   [1 2 3])
+        ids (set (map :id (targets/menu-items commands/registry
+                            {:kind :topic :subjects subjects :surface {:origin :library}})))]
+    (is (every? ids [:dismiss :mark-topic-done :set-topic-priority :delete-topic]))
+    (is (not-any? ids [:generate-cards-for-topic :review-topic :undismiss]))
+    (is (not-any? #(re-find #"(?i)move.*top" (name %)) ids))
+    (is (not-any? #(re-find #"(?i)generate|review" (name %)) ids))))
