@@ -99,7 +99,7 @@
       (dom/tr
         (dom/props {:class (str (when (even? i) "row-alt") (when suspended " row-withheld"))
                     :style {:--order i}})
-        (tape/SelectCell id question !selected selected)
+        (tape/SelectCell question (contains? selected id) #(tape/toggle-id! !selected id))
         (dom/td (dom/props {:class "tape-cell-click"})
           (a11y/KeyActivate {:label "Edit question"} open!)
           (dom/On "click" open! nil)
@@ -210,7 +210,7 @@
                       (reset! !source-id nil)))))
               (tape/HeadedTapeTable
                 (e/fn []
-                  (tape/SelectAllHeader questions :id item-count (:shown counts) !selected)
+                  (tape/SelectAllHeader questions :id item-count (:shown counts) #(tape/add-ids! !selected %) #(tape/remove-ids! !selected %))
                   (tape/SortHeader "Question" :question :asc order !order)
                   (tape/PlainHeader "Answer")
                   (tape/PlainHeader "Kind")
@@ -220,7 +220,7 @@
                 ;; Over the header row, not above the table: a bar that pushed the table
                 ;; down by a row on every first tick was visually jarring.
                 (e/fn []
-                  (tape/BatchBar (count selected) (:hidden counts) !selected
+                  (tape/BatchBar (count selected) (:hidden counts) #(tape/clear-ids! !selected)
                     (e/fn []
                       (tape/BatchAction "Flag" false false
                         (fn [] (reset! !action (scope/action :flag @!selected true))))

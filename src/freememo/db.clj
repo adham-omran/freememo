@@ -6744,6 +6744,30 @@
          topic-id]
         {:builder-fn rs/as-unqualified-maps}))))
 
+(defn ancestor-ids-by-topic
+  "The proper ancestors of each id in `topic-ids`, for the topmost reduction
+   of a multi-subject Dismiss, Undismiss or Delete
+   (freememo.target-commands/topmost-ids).
+   Post: {topic-id #{ancestor-id …}}: an id with a parent maps to the ids of
+         its parent up to its root, never itself. A root or an unknown id is
+         absent. One statement with one parameter, whatever the count."
+  [topic-ids]
+  (let [ids (into [] (comp (remove nil?) (distinct) (map long)) topic-ids)]
+    (if (empty? ids)
+      {}
+      (reduce (fn [m {:keys [seed id]}]
+                (update m seed (fnil conj #{}) id))
+        {}
+        (jdbc/execute! ds
+          ["WITH RECURSIVE anc(seed, id, parent_id) AS (
+              SELECT t.id, t.id, t.parent_id FROM topics t WHERE t.id = ANY(?)
+              UNION ALL
+              SELECT a.seed, t.id, t.parent_id
+                FROM topics t JOIN anc a ON t.id = a.parent_id)
+            SELECT seed, id FROM anc WHERE id <> seed"
+           (long-array ids)]
+          {:builder-fn rs/as-unqualified-maps})))))
+
 (defn resolve-pdf-page-numbers
   "PDF page number for each id in `topic-ids`: the page_number of the nearest
    kind='page' ancestor-or-self whose OWN parent is kind='pdf'.
@@ -11396,59 +11420,99 @@
           {:builder-fn rs/as-unqualified-maps})]
     (boolean (and quota_bytes usage_bytes (> usage_bytes quota_bytes)))))
 
+(defn subtrees-card-count
+  "How many flashcards the subtrees of `topic-ids` hold, counting only the
+   topics `user-id` owns: the card count a bulk Delete's confirmation states
+   (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D12).
+   Post: a non-negative integer; 0 for no ids."
+  [user-id topic-ids]
+  (let [owned (filterv #(and (integer? %) (owns-topic? user-id %)) topic-ids)]
+    (if (empty? owned)
+      0
+      (or (:n (jdbc/execute-one! ds
+                ["WITH RECURSIVE subtree(id) AS (
+                    SELECT id FROM topics WHERE id = ANY(?)
+                    UNION
+                    SELECT c.id FROM topics c JOIN subtree s ON c.parent_id = s.id)
+                  SELECT count(*) AS n FROM flashcards f JOIN subtree s ON f.topic_id = s.id"
+                 (long-array owned)]
+                {:builder-fn rs/as-unqualified-maps}))
+          0))))
+
+(defn stage-topics-for-deletion!
+  "Hide each topic of `topic-ids` + its whole subtree (set staged_delete_id)
+   and hard-delete the subtrees' flashcards, all in one transaction, under ONE
+   'delete-document' undo entry whose entity_refs list `topic-ids` and whose
+   snapshot holds every deleted card
+   (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D3). Frees
+   usage_bytes immediately.
+   Pre : `topic-ids` are distinct and none lies in another's subtree (the
+         caller reduces a selection to its topmost topics); nonempty.
+   Post: {:entry-id :card-count :note-ids :parent-ids :freed-bytes}, or nil
+         with nothing written when user-id does not own every topic."
+  [user-id topic-ids]
+  (let [topic-ids (vec topic-ids)]
+    (jdbc/with-transaction [tx ds]
+      (when (and (seq topic-ids)
+                 (every? #(= user-id (subtree-owner tx %)) topic-ids))
+        (let [ids (vec (mapcat #(subtree-topic-ids tx %) topic-ids))
+              parents (into {} (map (juxt :id :parent_id))
+                        (jdbc/execute! tx
+                          (sql/format {:select [:id :parent_id] :from [:topics]
+                                       :where [:= :id [:any [:lift (long-array topic-ids)]]]})
+                          {:builder-fn rs/as-unqualified-maps}))
+              deleted (jdbc/execute! tx
+                        (sql/format {:delete-from :flashcards
+                                     :where [:= :topic_id [:any [:lift (long-array ids)]]]
+                                     :returning [:*]}))
+              note-ids (into [] (keep :flashcards/anki_note_id) deleted)
+              entry-id (insert-undo-entry-raw! tx user-id "delete-document" "document"
+                         topic-ids {:cards (mapv unqualify-row deleted)})
+              freed (reduce + 0 (map #(subtree-file-bytes tx %) topic-ids))]
+          ;; Staging DOES destroy the Anki notes — the caller hands `:note-ids`
+          ;; straight to `try-delete-anki-notes!` (the :delete-topic outcome
+          ;; handler in freememo.target-handlers), and
+          ;; `restore-flashcards-tx!` brings a card back UNSYNCED because of it.
+          ;; So the tombstone belongs here and not at purge time: the note is
+          ;; already being destroyed and the client attempt is fire-and-forget.
+          ;; An undo does not resurrect the note, so the tombstone stays correct.
+          (record-anki-tombstones! tx user-id deleted)
+          (jdbc/execute! tx
+            (sql/format {:update :topics
+                         :set {:staged_delete_id entry-id}
+                         :where [:= :id [:any [:lift (long-array ids)]]]}))
+          (when (pos? freed) (bump-user-usage! tx user-id (- freed)))
+          (prune-undo-log! tx user-id)
+          {:entry-id entry-id :card-count (count deleted)
+           :note-ids note-ids :parent-ids (mapv parents topic-ids) :freed-bytes freed})))))
+
 (defn stage-topic-for-deletion!
-  "Hide topic-id + its whole subtree (set staged_delete_id) and hard-delete the
-   subtree's flashcards (snapshotted into one 'delete-document' undo entry).
-   Frees usage_bytes immediately. Pre: caller passes a topic the user owns.
+  "Stage one topic: `stage-topics-for-deletion!` with one ref, so its entry
+   has the shape a bulk Delete writes.
    Returns {:entry-id :card-count :note-ids :parent-id :freed-bytes}, or nil
    when the topic is not owned by user-id (caller bug / stale client)."
   [user-id topic-id]
-  (jdbc/with-transaction [tx ds]
-    (when (= user-id (subtree-owner tx topic-id))
-      (let [ids (subtree-topic-ids tx topic-id)
-            parent-id (:parent_id
-                       (jdbc/execute-one! tx
-                         ["SELECT parent_id FROM topics WHERE id = ?" topic-id]
-                         {:builder-fn rs/as-unqualified-maps}))
-            deleted (jdbc/execute! tx
-                      (sql/format {:delete-from :flashcards
-                                   :where [:= :topic_id [:any [:lift (long-array ids)]]]
-                                   :returning [:*]}))
-            note-ids (into [] (keep :flashcards/anki_note_id) deleted)
-            entry-id (insert-undo-entry-raw! tx user-id "delete-document" "document"
-                       [topic-id] {:cards (mapv unqualify-row deleted)})
-            freed (subtree-file-bytes tx topic-id)]
-        ;; Staging DOES destroy the Anki notes — the caller hands `:note-ids`
-        ;; straight to `try-delete-anki-notes!` (knowledge_tree.cljc:447), and
-        ;; `restore-flashcards-tx!` brings a card back UNSYNCED because of it.
-        ;; So the tombstone belongs here and not at purge time: the note is
-        ;; already being destroyed and the client attempt is fire-and-forget.
-        ;; An undo does not resurrect the note, so the tombstone stays correct.
-        (record-anki-tombstones! tx user-id deleted)
-        (jdbc/execute! tx
-          (sql/format {:update :topics
-                       :set {:staged_delete_id entry-id}
-                       :where [:= :id [:any [:lift (long-array ids)]]]}))
-        (when (pos? freed) (bump-user-usage! tx user-id (- freed)))
-        (prune-undo-log! tx user-id)
-        {:entry-id entry-id :card-count (count deleted)
-         :note-ids note-ids :parent-id parent-id :freed-bytes freed}))))
+  (when-let [r (stage-topics-for-deletion! user-id [topic-id])]
+    (-> r
+      (assoc :parent-id (first (:parent-ids r)))
+      (dissoc :parent-ids))))
 
 (defn restore-staged-document!
-  "Reverse a staged deletion: re-insert the cards, clear staged_delete_id on the
-   subtree, re-add the freed usage_bytes. `entry` is a parsed undo_log row
-   (:id, :entity_refs [topic-id], :snapshot {:cards [...]}).
+  "Reverse a staged deletion: re-insert the cards, clear staged_delete_id on
+   every subtree, re-add the freed usage_bytes of every document. `entry` is a
+   parsed undo_log row (:id, :entity_refs [topic-id …], :snapshot {:cards
+   [...]}); a bulk Delete lists several refs.
    Returns {:over-quota? bool :card-count n}."
   [user-id entry]
   (jdbc/with-transaction [tx ds]
     (let [cards (:cards (:snapshot entry))
-          topic-id (first (:entity_refs entry))]
+          topic-ids (:entity_refs entry)]
       (restore-flashcards-tx! tx cards)
       (jdbc/execute! tx
         (sql/format {:update :topics
                      :set {:staged_delete_id nil}
                      :where [:= :staged_delete_id (:id entry)]}))
-      (let [bytes (subtree-file-bytes tx topic-id)]
+      (let [bytes (reduce + 0 (map #(subtree-file-bytes tx %) topic-ids))]
         (when (pos? bytes) (bump-user-usage! tx user-id bytes))
         {:over-quota? (over-quota? tx user-id) :card-count (count cards)}))))
 

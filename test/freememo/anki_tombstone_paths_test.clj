@@ -91,12 +91,19 @@
     (is (str/includes? db-source "(defn subtree-synced-cards"))))
 
 (deftest t5-staging-tombstones-because-it-destroys-the-notes
-  (testing "stage-topic-for-deletion! hard-deletes cards AND its caller deletes
-            the Anki notes, so it owes a tombstone like any other path"
-    (let [f (first (filter #(= "stage-topic-for-deletion!" (:name %))
-                     (top-level-defns db-source)))]
-      (is (some? f) "stage-topic-for-deletion! not found")
-      (is (str/includes? (:body f) "record-anki-tombstones!")))))
+  (testing "stage-topics-for-deletion! hard-deletes cards AND its caller deletes
+            the Anki notes, so it owes a tombstone like any other path. The
+            one-topic stage-topic-for-deletion! stages through it
+            (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D3)"
+    (let [by-name (into {} (map (juxt :name :body)) (top-level-defns db-source))
+          bulk (get by-name "stage-topics-for-deletion!")
+          one (get by-name "stage-topic-for-deletion!")]
+      (is (some? bulk) "stage-topics-for-deletion! not found")
+      (is (some? one) "stage-topic-for-deletion! not found")
+      (is (str/includes? (str bulk) "record-anki-tombstones!"))
+      (is (or (str/includes? (str one) "record-anki-tombstones!")
+              (str/includes? (str one) "(stage-topics-for-deletion! "))
+        "stage-topic-for-deletion! neither tombstones nor stages through the bulk path"))))
 
 (deftest t6-the-cascade-path-reads-the-subtree-before-deleting
   (testing "delete-topic-for-user! removes topics, and the cards cascade — the
