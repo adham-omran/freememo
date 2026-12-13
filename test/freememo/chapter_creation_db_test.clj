@@ -338,3 +338,34 @@
           (is (empty? (:rows (resume))))
           (is (nil? (schedule/chapter-state user a)))
           (is (:skipped? (db/advance-chapter! user shown))))))))
+
+(deftest editing-a-reviewed-chapter
+  (with-book
+    (fn [user other {:keys [root finish] :as request}]
+      (let [[a b] (:created (schedule/create-chapters! user request))
+            edit! #(schedule/update-schedule! user a %)
+            plan #(get-in (schedule/forecast nil user a) [:schedule])
+            original (:study_schedules/covered_baseline_at (plan))
+            sibling (schedule/forecast nil user b)]
+        (is (:interval-days (db/advance-chapter! user (db/current-learn-item user [:chapter a]))))
+        (let [state (schedule/chapter-state user a)
+              history (db/chapter-history user a)]
+          (is (false? (:ok (schedule/update-schedule! other a {:chapter_name "Wrong"}))))
+          (is (false? (:ok (edit! {:last_page nil}))))
+          (is (false? (:ok (edit! {:last_page 5}))))
+          (is (:ok (edit! {:chapter_name "Revised" :target_date finish :daily_capacity 42})))
+          (is (= original (:study_schedules/covered_baseline_at (plan))))
+          (is (:ok (edit! {:first_page 2})))
+          (let [row (plan)]
+            (is (= ["Revised" 2 2 finish 42 0 0]
+                  (mapv row [:study_schedules/chapter_name :study_schedules/first_page
+                             :study_schedules/last_page :study_schedules/target_date
+                             :study_schedules/daily_capacity :study_schedules/start_known
+                             :study_schedules/start_covered])))
+            (is (.after (:study_schedules/covered_baseline_at row) original)))
+          (is (= state (schedule/chapter-state user a)))
+          (is (= history (db/chapter-history user a)))
+          (is (= (:schedule sibling) (:schedule (schedule/forecast nil user b))))
+          (is (= "Book" (:title (schedule/chapter-inventory user root))))
+          (schedule/archive-schedule! user a)
+          (is (false? (:ok (edit! {:first_page 1})))))))))

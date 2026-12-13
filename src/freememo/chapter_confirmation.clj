@@ -67,3 +67,35 @@
   (if (and (= user-id (:user-id receipt)) (= request (:request receipt)))
     (:result receipt)
     {:ok false :error "This confirmation was already used. Refresh the preview."}))
+
+(defn chapter-edit
+  "Measure the old and proposed inclusive ranges. Only a changed range
+   supplies a new baseline, even if the counts happen to match."
+  [saved fields pages measure]
+  (let [plan (merge saved fields)
+        bounds (juxt :first_page :last_page)
+        old (bounds saved)
+        new (bounds plan)
+        [start end] new
+        {:keys [chapter_name daily_capacity target_date]} plan]
+    (cond
+      (not (and (map? fields)
+                (every? #{:chapter_name :first_page :last_page :target_date :daily_capacity} (keys fields))
+                daily_capacity
+                (chapter? {:title chapter_name :start start :end end :daily-capacity daily_capacity})))
+      {:ok false :error "Enter a chapter name, whole page numbers and a positive daily capacity."}
+
+      (not (and (string? target_date) (re-matches #"[0-9]{4}-[0-9]{2}-[0-9]{2}" target_date)
+                (try (pos? (.getYear (java.time.LocalDate/parse target_date)))
+                     (catch java.time.DateTimeException _ false))))
+      {:ok false :error "Choose a valid target date."}
+
+      (not (and (<= start end) (<= end Integer/MAX_VALUE)
+                (= (range start (inc end)) (filter #(<= start % end) pages))))
+      {:ok false :error "Choose a range of consecutive pages in this PDF."}
+
+      :else
+      (let [before (measure old)
+            after (if (= old new) before (measure new))]
+        (cond-> {:ok true :plan plan :before before :after after}
+          (not= old new) (assoc :baseline (select-keys after [:known :covered])))))))

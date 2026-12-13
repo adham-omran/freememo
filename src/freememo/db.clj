@@ -16400,6 +16400,14 @@
                                  [:is :t/staged_delete_id nil]]}))
     schedule-row->map))
 
+(defn editable-chapter
+  "An active chapter on an available PDF, including chapters due in the future."
+  [conn user-id id lock?]
+  (some-> (jdbc/execute-one! conn
+            [(str "SELECT c.* " chapter-eligible " AND c.id=?"
+               (when lock? " FOR UPDATE OF t,c,f")) user-id id])
+    schedule-row->map))
+
 (defn create-study-schedule!
   "Insert a schedule and return its row.
 
@@ -16441,7 +16449,7 @@
          (I2), theta (I4), excluded_pages (I5) — plus the page range. Any other
          key is ignored rather than written, so a caller cannot reach
          `user_id`, `root_topic_id` or `start_known` through this path.
-   Post: the updated row, or nil when the id is not the user's."
+   Post: only ordinary schedules. Chapter writes must measure the edited range."
   [user-id schedule-id fields]
   (let [allowed (select-keys fields [:target_date :first_page :last_page
                                      :daily_capacity :theta :excluded_pages])
@@ -16454,7 +16462,8 @@
       (some-> (jdbc/execute-one! ds
                 (sql/format {:update :study_schedules
                              :set set-map
-                             :where [:and [:= :id schedule-id] [:= :user_id user-id]]
+                             :where [:and [:= :id schedule-id] [:= :user_id user-id]
+                                     [:is :chapter_name nil]]
                              :returning [:*]})
                 {:return-keys true})
         schedule-row->map))))
