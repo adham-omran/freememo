@@ -503,6 +503,27 @@
                        (str/join " " (map #(str (:usage %) ": " (:description %) ".")
                                        slash/commands)))
              :commands #{}}]}
+   {:slug "split-into-chapters"
+    :title "Split into chapters"
+    :intro "Give PDF chapters separate deadlines in Schedule and independent repetitions in Learn. You keep one PDF with its original pages, notes, links and cards."
+    :steps [{:label "Open the preview"
+             :detail "Choose Split into chapters… in the PDF Viewer or its command palette. From Schedule, choose New schedule, pick a PDF and select the same action. Cancel discards the preview."
+             :commands #{:split-chapters}}
+            {:label "Find chapter starts"
+             :detail "Choose a bookmark level. Fix missing or repeated starts, or choose Omit start to let the previous chapter continue. For a scan, enter Chapter starts such as 7, 25, 60 or Page ranges such as 7–24, 30–59 to leave gaps. Count from the first PDF page as 1 even when the printed labels differ. You can plan without OCR or Anki."
+             :commands #{}}
+            {:label "Check a divider"
+             :detail "Choose Inspect to compare the pages on either side. One page later moves a shared divider from 25 to 26 and extends the previous chapter through 25. Rename or merge rows as needed. Undo correction reverses the last change. Untick a chapter to skip its pages without moving the divider."
+             :commands #{}}
+            {:label "Set the finish date"
+             :detail "FreeMemo gives more time to chapters with more unfinished pages. Check each deadline and first Learn date. You can change deadlines in page order. Set each daily review capacity with your total study time in mind. Each forecast counts cards on eligible pages in that range."
+             :commands #{}}
+            {:label "Resolve overlaps and confirm"
+             :detail "Choose Keep or Archive for each overlapping plan. Keep skips an exact match. A partial overlap can count work twice. Archive pauses any chapter repetitions and a replacement starts fresh. Check the omitted pages and choose Create 2 schedules if you selected two chapters. Undo split reverses the batch unless later changes prevent it."
+             :commands #{}}
+            {:label "Study one chapter at a time"
+             :detail "Open a chapter from Schedule at its first unfinished page, or its first page if complete. Start a new Learn session to see due chapters. The whole PDF can still appear. Next advances only that chapter. Postpone moves its review date. Both leave reading deadlines alone. Edit a range in Schedule to keep its review history. Restore an archived chapter to resume reviews."
+             :commands #{}}]}
    {:slug "reading-schedule"
     :title "Planning a reading schedule"
     :intro "Plan a document page range to a target date, with reading and Anki review work in one forecast."
@@ -722,9 +743,6 @@
             {:label "Review a subset"
              :detail "In Library → Documents, a document's ⋯ menu → Review studies just that topic's children."
              :commands #{:open-subset-review :review-topic}}
-            {:label "Preview PDF chapters"
-             :detail "Open Split into chapters… in the PDF Viewer or command palette. Choose a bookmark level to preview its chapters. Correct a broken start or choose Omit start to let the previous chapter continue. You can also enter chapter starts such as 7, 25, 60 or page ranges such as 7–24, 30–59. Count from the first PDF page. Edit the rows and check which pages you left out. Cancel discards the preview."
-             :commands #{:split-chapters}}
             {:label "Split an article into topics"
              :detail "In the Viewer, open Split article from the command palette. Choose how to find the sections: headings, horizontal lines, a custom splitmark, or groups of four blocks. Choose Preview sections, tick the ones you want, and create them as child topics. Undo removes the batch."
              :commands #{:split-article}}]}
