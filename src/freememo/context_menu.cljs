@@ -267,7 +267,8 @@
         (.appendChild lbl field)
         (.appendChild form lbl))
       (let [p (el "p" "context-menu__prompt")]
-        (set! (.-textContent p) prompt)
+        ;; A surface may state the counts (the Batch Bar's bulk Delete).
+        (set! (.-textContent p) (or (-> target :surface :prompt) prompt))
         (.appendChild form p)))
     (set! (.-type ok) "submit")
     (set! (.-textContent ok) (or confirm-label "Save"))
