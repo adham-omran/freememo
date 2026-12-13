@@ -34,10 +34,18 @@
          ;; The failure is CPU-count/timing dependent (hits multi-core CI/Docker
          ;; builds, usually misses local builds) and the reported file/line is
          ;; misattributed to whatever ns was compiling concurrently. Serial
-         ;; compile removes the race. Closure :advanced optimization still runs
-         ;; multi-threaded (:closure-threads), so the release-build cost is small.
+         ;; compile removes the race. With a warm cache a deploy compiles
+         ;; about 20 namespaces, so the serial compile costs about 10 s.
+         ;;
+         ;; :closure-threads sets Closure's thread count, and shadow's default
+         ;; is 1. Closure uses those threads only to parse its inputs
+         ;; (PrebuildAst). The :advanced optimization passes run on one thread
+         ;; whatever this value is. The bundle is about 120 MB, so the parse is
+         ;; large: on a warm local build, 4 threads took Closure from 174 s to
+         ;; 121 s, for about 150 MB more RSS. plans/deploy-speed.md §9.
          :compiler-options {:infer-externs :auto
-                            :parallel-build false}}
+                            :parallel-build false
+                            :closure-threads 4}}
   :prod-jetty9 {:target :browser
                 :output-dir "resources/public/freememo/js"
                 :asset-path "/freememo/js"
