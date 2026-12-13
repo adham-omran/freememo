@@ -110,3 +110,106 @@
         (is (empty? (db/get-undo-entries user)))
         (is (:ok (schedule/create-chapters! user request)))
         (is (= 2 (count (schedule/list-schedules nil user))))))))
+
+(defn- replacement [user {:keys [root finish] :as request}]
+  (let [[a b] (:created (schedule/create-chapters! user request))
+        whole (:id (schedule/create-schedule! user {:root-topic-id root :target-date finish}))]
+    ;; Both existing chapters have already been studied.
+    (one "UPDATE study_schedules SET chapter_interval_days=12, chapter_a_factor=3,
+          chapter_last_review_at=now()-interval '1 day' WHERE id IN (?,?)" a b)
+    [a b whole
+     (-> request
+       (assoc :confirmation-id (str (random-uuid))
+         :choices {a :keep b :archive whole :archive}
+         :reviewed-plans (:plans (schedule/chapter-inventory user root)))
+       (assoc-in [:chapters 0 :title] "Different name")
+       (assoc-in [:chapters 1 :first-learn] (str (java.time.LocalDate/now))))]))
+
+(defn- active [user] (set (map :id (schedule/list-schedules nil user))))
+(defn- archived [user] (set (map :id (schedule/list-archived-schedules nil user))))
+
+(deftest replacement-pauses-only-archived-chapters-and-replays-one-receipt
+  (with-book
+    (fn [user other request]
+      (let [[a b whole submit] (replacement user request)
+            kept (schedule/chapter-state user a)
+            prior (schedule/chapter-state user b)
+            start (promise)
+            confirm #(future @start (schedule/create-chapters! user submit))
+            first-tab (confirm) second-tab (confirm)]
+        (deliver start true)
+        (let [{:keys [created undo-id] :as receipt} @first-tab
+              fresh (first created)
+              undo (db/get-undo-entry undo-id)]
+          (is (:ok receipt))
+          (is (= receipt @second-tab (schedule/create-chapters! user submit)))
+          (is (false? (:ok (schedule/create-chapters! other submit))))
+          (is (false? (:ok (schedule/create-chapters! user (assoc-in submit [:choices whole] :keep)))))
+          (is (= [a] (:kept receipt)))
+          (is (= [1] (mapv :start (:skipped receipt))))
+          (is (= [b] (:replaced receipt)))
+          (is (= [b whole] (:archived receipt)))
+          (is (= 1 (count created)))
+          (is (= #{a fresh} (active user)))
+          (is (= #{b whole} (archived user)))
+          (is (= kept (schedule/chapter-state user a)))
+          (is (= (assoc prior :paused? true) (schedule/chapter-state user b)))
+          (is (nil? (schedule/chapter-state user whole)))
+          (is (some? (:last-review kept)))
+          (is (some? (:last-review prior)))
+          (is (= {:item [:chapter fresh] :priority 17.0 :interval-days 1.0 :a-factor 2.0
+                  :last-review nil :due (str (java.time.LocalDate/now))}
+                (schedule/chapter-state user fresh)))
+          (is (= #{fresh b whole} (set (:entity_refs undo))))
+          (is (= [b whole] (mapv :id (:archived (:snapshot undo)))))
+          (is (= 2 (count (db/get-undo-entries user)))))))))
+
+(deftest failure-after-archive-preserves-the-old-plans
+  (with-book
+    (fn [user _ request]
+      (let [[a b whole submit] (replacement user request)
+            prior (schedule/chapter-state user b)
+            execute! jdbc/execute-one!
+            failed (atom false)]
+        (with-redefs [jdbc/execute-one!
+                      (fn [conn [sql & params :as statement] & options]
+                        (let [result (apply execute! conn statement options)]
+                          (when (and (some #{b} params)
+                                  (re-find #"(?i)UPDATE study_schedules SET archived_at" sql))
+                            (reset! failed true)
+                            (throw (java.sql.SQLException. "Interrupted after archive")))
+                          result))]
+          (is (false? (:ok (schedule/create-chapters! user submit)))))
+        (is @failed)
+        (is (= #{a b whole} (active user)))
+        (is (empty? (archived user)))
+        (is (= prior (schedule/chapter-state user b)))
+        (is (= 1 (count (db/get-undo-entries user))))
+        (is (:ok (schedule/create-chapters! user submit)))))))
+
+(deftest another-tab-changes-an-ordinary-plan-before-confirmation
+  (with-book
+    (fn [user _ request]
+      (let [[a b whole submit] (replacement user request)
+            changed (schedule/update-schedule! user whole {:daily_capacity 77})]
+        (is (:ok changed))
+        (is (false? (:ok (schedule/create-chapters! user submit))))
+        (is (= #{a b whole} (active user)))
+        (is (empty? (archived user)))
+        (is (= 1 (count (db/get-undo-entries user))))))))
+
+(deftest competing-replacements-require-fresh-approval-after-the-first-commit
+  (with-book
+    (fn [user _ request]
+      (let [[a b whole submit] (replacement user request)
+            start (promise)
+            confirm #(future @start (schedule/create-chapters! user
+                                      (assoc submit :confirmation-id (str (random-uuid)))))
+            x (confirm) y (confirm)]
+        (deliver start true)
+        (let [results [@x @y]
+              fresh (first (mapcat :created results))]
+          (is (= {true 1 false 1} (frequencies (map :ok results))))
+          (is (= #{a fresh} (active user)))
+          (is (= #{b whole} (archived user)))
+          (is (= 2 (count (db/get-undo-entries user)))))))))

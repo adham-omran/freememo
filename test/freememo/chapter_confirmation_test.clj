@@ -1,5 +1,6 @@
 (ns freememo.chapter-confirmation-test
   (:require [clojure.test :refer [deftest is]]
+            [freememo.chapter-preview :as preview]
             [freememo.chapter-confirmation :as confirmation]))
 
 (def book {:root 5 :source-version "original" :pages #{1 2 3 4} :total 4 :covered #{}})
@@ -46,3 +47,53 @@
     (is (false? (:ok (confirmation/replay 8 request receipt))))
     (doseq [change [{:title "Renamed"} {:daily-capacity 22} {:override "2026-06-05"}]]
       (is (false? (:ok (confirmation/replay 7 (update-in request [:chapters 0] merge change) receipt)))))))
+
+(def exact {:id 8 :root 5 :title "Earlier title" :start 1 :end 2 :deadline "2026-06-20"})
+(def whole {:id 9 :root 5 :start nil :end nil :deadline "2026-06-22"})
+(def existing (assoc book :plans [exact whole]))
+(def skipping
+  (-> request
+    (assoc :choices {8 :keep 9 :archive} :reviewed-plans [exact whole])
+    (update-in [:chapters 0] select-keys [:title :start :end])
+    (assoc-in [:chapters 1 :first-learn] "2026-06-01")))
+
+(deftest keeping-a-renamed-match-redistributes-the-days-before-confirmation
+  (let [shown (preview/preview existing (preview/rows :starts "1,3" 4) (:choices skipping))
+        saved (confirmation/decide "2026-06-01" existing skipping)]
+    (is (= [8] (:kept shown) (:kept saved)))
+    (is (= [9] (:archived shown) (:archived saved)))
+    (is (= [1] (mapv :start (:skipped shown)) (mapv :start (:skipped saved))))
+    (is (= [(second (:chapters skipping))] (:chapters saved)))
+    (is (= (:chapters skipping)
+          (:revised (confirmation/decide "2026-06-01" existing
+                      (assoc-in skipping [:chapters 1 :first-learn] "2026-06-06")))))))
+
+(deftest approval-only-covers-current-effective-intersections
+  (let [save #(confirmation/decide "2026-06-01" %1 %2)
+        partial {:id 10 :root 5 :start 2 :end 2}
+        current (update existing :plans conj partial)]
+    (is (:ok (save current skipping)))
+    (doseq [changed [(assoc skipping :choices {8 :keep})
+                     (assoc-in skipping [:choices 10] :archive)
+                     (assoc-in skipping [:choices 11] :archive)
+                     (assoc-in skipping [:choices 9] :other)
+                     (dissoc skipping :reviewed-plans)
+                     (assoc skipping :chapters [(first (:chapters skipping))]
+                       :choices {8 :keep} :reviewed-plans [exact])]]
+      (is (false? (:ok (save current changed)))))
+    (doseq [plans [[exact] [whole] [exact whole (assoc partial :end 3)]
+                   [(assoc exact :title "Edited") whole]
+                   [exact (assoc whole :deadline "2026-06-23")]
+                   [exact (assoc whole :start 2)]
+                   [exact (assoc whole :root 6)]]]
+      (is (false? (:ok (save (assoc book :plans plans) skipping)))))))
+
+(deftest distinguish-exact-replacements-from-other-archives
+  (let [replace-both (assoc request :choices {8 :archive 9 :archive}
+                       :reviewed-plans [exact whole])
+        saved (confirmation/decide "2026-06-01" existing replace-both)]
+    (is (= [8 9] (:archived saved)))
+    (is (= [8] (:replaced saved)))
+    (is (= (:chapters request) (:chapters saved)))
+    (is (false? (:ok (confirmation/replay 7 skipping
+                       {:user-id 7 :request replace-both :result {:ok true}}))))))
