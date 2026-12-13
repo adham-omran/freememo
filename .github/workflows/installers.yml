@@ -133,6 +133,14 @@ jobs:
         with:
           name: app-jar
           path: jar
+      # build.mjs pins every download by SHA-256, so a cached file is the file
+      # it would download. A run then asks Maven Central and the other hosts
+      # for nothing, and their rate limits cannot fail it. The key follows
+      # build.mjs, because it holds the pins.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/freememo-installer
+          key: installer-downloads-${{ runner.os }}-${{ hashFiles('tools/installer/build.mjs') }}
       - name: Build the .deb
         run: node tools/installer/build.mjs --version "$VERSION" --jar jar/app.jar --type deb --out out
       # The job builds the .deb and does not install or start it. The install and
@@ -167,6 +175,14 @@ jobs:
           path: jar
       - name: Install the tools that the installer bundles
         run: brew install imagemagick graphviz dylibbundler
+      # build.mjs pins every download by SHA-256, so a cached file is the file
+      # it would download. A run then asks Maven Central and the other hosts
+      # for nothing, and their rate limits cannot fail it. The key follows
+      # build.mjs, because it holds the pins.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/freememo-installer
+          key: installer-downloads-${{ runner.os }}-${{ hashFiles('tools/installer/build.mjs') }}
       - name: Build the .dmg
         run: node tools/installer/build.mjs --version "$VERSION" --jar jar/app.jar --type dmg --out out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -203,6 +219,14 @@ jobs:
             choco install wixtoolset --no-progress -y
           fi
           echo "C:\\Program Files (x86)\\WiX Toolset v3.14\\bin" >> "$GITHUB_PATH"
+      # build.mjs pins every download by SHA-256, so a cached file is the file
+      # it would download. A run then asks Maven Central and the other hosts
+      # for nothing, and their rate limits cannot fail it. The key follows
+      # build.mjs, because it holds the pins.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/freememo-installer
+          key: installer-downloads-${{ runner.os }}-${{ hashFiles('tools/installer/build.mjs') }}
       - name: Build the .msi
         run: node tools/installer/build.mjs --version "$VERSION" --jar jar/app.jar --type msi --out out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
