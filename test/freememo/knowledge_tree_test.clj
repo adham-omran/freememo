@@ -267,3 +267,73 @@
     (testing "other keys, Ctrl+A among them, are left alone"
       (is (false? (tree/escape-ends-selection? (assoc base :key "a"))))
       (is (false? (tree/escape-ends-selection? (assoc base :key " ")))))))
+
+;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D15, story 35:
+;; Shift+click ticks the shown rows between the anchor and the clicked row.
+(def ^:private eight-shown
+  ;; Shown order 0..7; the row at 4 is a nested PDF's page.
+  (mapv (fn [i]
+          {:depth (if (= i 4) 1 0) :is-root (not= i 4) :has-children false
+           :topic {:topics/id (+ 100 i) :topics/title (str "R" i)
+                   :topics/kind (if (= i 4) "page" "basic") :topics/status "active"}})
+    (range 8)))
+
+(deftest range-subjects-tick-the-shown-rows-between-two-positions
+  (testing "positions 2 and 6 give the rows at 2..6 in shown order, the page row skipped"
+    (is (= [102 103 105 106] (mapv :topic-id (tree/range-subjects eight-shown 2 6)))))
+  (testing "the order of the two positions does not matter"
+    (is (= (tree/range-subjects eight-shown 2 6) (tree/range-subjects eight-shown 6 2))))
+  (testing "each subject is the one a tick of that row captures"
+    (is (= (tree/tree-row-subject (tree/tree-row-dto (nth eight-shown 3)))
+           (second (tree/range-subjects eight-shown 2 6)))))
+  (testing "an anchor outside the list gives only the clicked row"
+    (is (= [105] (mapv :topic-id (tree/range-subjects eight-shown nil 5))))
+    (is (= [105] (mapv :topic-id (tree/range-subjects eight-shown 99 5)))))
+  (testing "a clicked position outside the list gives nothing"
+    (is (= [] (tree/range-subjects eight-shown 2 99)))))
+
+(deftest shift-click-subjects-find-both-rows-by-id-in-the-shown-order
+  (testing "the anchor and the clicked row are found where the list shows them now"
+    (is (= [101 102 103] (mapv :topic-id (tree/shift-click-subjects eight-shown 103 101)))))
+  (testing "an anchor the list no longer shows gives only the clicked row (a plain click)"
+    (is (= [101] (mapv :topic-id (tree/shift-click-subjects eight-shown 999 101)))))
+  (testing "a clicked row the list no longer shows gives nothing"
+    (is (= [] (tree/shift-click-subjects eight-shown 101 999)))))
+
+(deftest a-shift-click-asks-the-server-only-with-a-ticked-anchor
+  (let [sel {7 {:topic-id 7}}]
+    (testing "Shift with a ticked anchor on another row asks for a range"
+      (is (= {:anchor 7 :clicked 9 :at 1.5}
+             (tree/shift-click-request sel 7 9 true 1.5))))
+    (testing "no Shift, no anchor, an unticked anchor or the anchor itself is a plain click"
+      (is (nil? (tree/shift-click-request sel 7 9 false 1.5)))
+      (is (nil? (tree/shift-click-request sel nil 9 true 1.5)))
+      (is (nil? (tree/shift-click-request {} 7 9 true 1.5)))
+      (is (nil? (tree/shift-click-request sel 7 7 true 1.5))))))
+
+(deftest a-plain-tick-remembers-the-anchor
+  (let [!sel (atom {})
+        !anchor (atom nil)
+        s (fn [id] (tree/tree-row-subject {:id id :title "T" :kind "basic" :is-root true}))]
+    (tree/plain-click! !sel !anchor (s 3))
+    (is (= 3 @!anchor) "a tick sets the anchor")
+    (tree/plain-click! !sel !anchor (s 5))
+    (is (= 5 @!anchor))
+    (tree/plain-click! !sel !anchor (s 3))
+    (is (= {5 (s 5)} @!sel))
+    (is (= 5 @!anchor) "an untick leaves the anchor")))
+
+(deftest a-range-ticks-and-moves-the-anchor
+  (let [s (fn [id] (tree/tree-row-subject {:id id :title "T" :kind "basic" :is-root true}))]
+    (testing "every row of the range is ticked, ticked rows stay, and the clicked row is the new anchor"
+      (let [!sel (atom {1 (s 1) 3 (s 3)})
+            !anchor (atom 3)]
+        (tree/apply-range! !sel !anchor (s 6) [(s 3) (s 4) (s 6)])
+        (is (= #{1 3 4 6} (set (keys @!sel))))
+        (is (= 6 @!anchor))))
+    (testing "no range (the clicked row is gone) leaves the clicked row to a plain click"
+      (let [!sel (atom {3 (s 3)})
+            !anchor (atom 3)]
+        (tree/apply-range! !sel !anchor (s 6) [])
+        (is (= #{3 6} (set (keys @!sel))))
+        (is (= 6 @!anchor))))))
