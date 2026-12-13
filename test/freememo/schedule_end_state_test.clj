@@ -1,5 +1,5 @@
 (ns freememo.schedule-end-state-test
-  "Three properties of the Study Scheduler, each of which shipped broken.
+  "End states and chapter links in the Study Scheduler.
 
    1. Which schedule a reading view speaks for, when a document has more than
       one. The pill named the soonest target, which on a book split into a
@@ -12,10 +12,11 @@
    3. The overdue readout names its magnitude, because the day after a target
       and four months after it call for different actions.
 
-   No database and no Anki: every fn under test is pure, which is why they live
-   in `freememo.schedule-forecast` rather than beside the queries that feed
-   them."
+   Chapter links and Home use fixed page progress without PostgreSQL or Anki."
   (:require [clojure.test :refer [deftest is testing]]
+            [freememo.db :as db]
+            [freememo.schedule :as schedule]
+            [freememo.home-page :as home]
             [freememo.schedule-forecast :as fc]))
 
 ;; ---------------------------------------------------------------------------
@@ -142,3 +143,72 @@
             overdue face still anchors its quota"
     (is (= "today 3 pages, 12d overdue" (fc/schedule-badge-face 3 -12)))
     (is (= "3 pages, today" (fc/schedule-badge-face 3 0)))))
+
+(def estuaries
+  {:id 2 :title "Coastal Ecology" :root-topic-id 91 :chapter-name "Estuaries"
+   :first-page 25 :last-page 59 :days-to-target 5})
+
+(deftest chapter-links-distinguish-the-reading-destination-from-work-left
+  (let [pages [{:page-number 4} {:page-number 25 :done? true} {:page-number 26} {:page-number 27}]
+        link (fc/document-link estuaries pages)]
+    (is (= "Estuaries · Coastal Ecology · pages 25–59" (:title link)))
+    (is (= 91 (:root-topic-id link)))
+    (is (= 26 (:document-page link) (:next-page-number link)))
+    (let [complete (fc/document-link estuaries (mapv #(assoc % :done? true) pages))]
+      (is (= 25 (:document-page complete)))
+      (is (nil? (:next-page-number complete))))
+    (let [ordinary (fc/document-link (dissoc estuaries :chapter-name) pages)]
+      (is (= "Coastal Ecology" (:title ordinary)))
+      (is (nil? (:document-page ordinary)))
+      (is (= 26 (:next-page-number ordinary))))))
+
+(deftest pace-identifies-the-winning-plan-across-overlaps-and-gaps
+  (let [shores (assoc estuaries :id 1 :chapter-name "Rocky shores"
+                 :first-page 7 :last-page 26)
+        plans [estuaries shores]
+        label #(fc/pace-context (fc/pick-for-page plans %) % (count plans))]
+    (is (= "Rocky shores · Coastal Ecology · pages 7–26, 2 schedules on this document"
+          (label 26)))
+    (is (= "Estuaries · Coastal Ecology · pages 25–59, 2 schedules on this document"
+          (label 27)))
+    (is (= (label 26) (label 6)))
+    (is (= "Estuaries · Coastal Ecology · pages 25–59"
+          (fc/pace-context estuaries 60 1)))
+    (is (= "covers pages 101–end" (fc/pace-context second-half 99 1)))
+    (is (nil? (fc/pace-context second-half 101 1)))
+    (is (not (fc/covers-page? estuaries 60)))
+    (is (fc/covers-page? (assoc estuaries :last-page nil) 60))))
+
+(deftest home-omits-completed-chapters-even-when-schedule-can-reopen-them
+  (let [open (fc/document-link estuaries [{:page-number 25}])
+        complete (fc/document-link (assoc estuaries :last-page 25)
+                   [{:page-number 25 :done? true}])
+        due (assoc open :pages-today 2)]
+    (is (= [due] (home/scheduled-page-nudges
+                   [due (assoc complete :pages-today 1)
+                    (assoc open :pages-today 0) (assoc open :pages-today -1)])))))
+
+(deftest chapter-identity-survives-every-schedule-read
+  (let [row {:study_schedules/id 4 :study_schedules/root_topic_id 91
+             :study_schedules/chapter_name "Estuaries" :topics/doc_title "Coastal Ecology"
+             :study_schedules/first_page 25 :study_schedules/last_page 26
+             :study_schedules/daily_capacity 30 :study_schedules/start_covered 1
+             :study_schedules/target_date (str (java.time.LocalDate/now))}
+        pages [{:page-number 25 :done? true} {:page-number 26 :done? false}]
+        title "Estuaries · Coastal Ecology · pages 25–26"]
+    (with-redefs [db/list-study-schedules (constantly [row])
+                  db/list-archived-study-schedules (constantly [(assoc row :study_schedules/archived_at 1)])
+                  db/get-study-schedule (constantly row)
+                  db/active-study-schedules-for-root (constantly [row])
+                  db/get-schedule-pages (fn [_ _ start _]
+                                          (if start pages (into [{:page-number 1}] pages)))
+                  db/get-anki-deck-config (constantly nil)
+                  db/anki-state-cached-at (constantly nil)]
+      (let [dashboard (schedule/schedule-summaries 0 1)]
+        (doseq [link [(first (schedule/list-schedules 0 1))
+                      (first (schedule/list-archived-schedules 0 1))
+                      (:document (schedule/forecast 0 1 4))
+                      (first dashboard)]]
+          (is (= [title 91 26] ((juxt :title :root-topic-id :document-page) link))))
+        (is (= [26] (mapv :next-page-number (home/scheduled-page-nudges dashboard))))
+        (is (.contains (:tooltip (schedule/root-schedule-pace 0 1 91 27)) title))))))

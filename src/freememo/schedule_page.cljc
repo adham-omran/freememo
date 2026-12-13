@@ -360,6 +360,9 @@
 (defn document-path [root-topic-id]
   (str "/viewer/topic/" root-topic-id))
 
+(defn schedule-document-path [{:keys [root-topic-id document-page]}]
+  (str (document-path root-topic-id) (when document-page (str "/" document-page))))
+
 ;; Pre : `root-topic-id` is non-nil; `navigate!` is the tab's navigate fn.
 ;; Post: a click handler that navigates in-app and cancels TWO defaults.
 ;;       `preventDefault` keeps the anchor's href from reloading the page, so
@@ -379,11 +382,11 @@
 ;;       reading-mode reads `:origin`, gated on `:learn`, so this value changes
 ;;       no behaviour today.
 ;; Inv : the ONLY place this tab names a document destination.
-(defn open-document! [navigate! root-topic-id]
+(defn open-document! [navigate! {:keys [root-topic-id document-page]}]
   (fn [e]
     #?(:cljs (do (.preventDefault e) (.stopPropagation e))
        :clj nil)
-    (navigate! :viewer (nav/nav-topic root-topic-id :schedule))))
+    (navigate! :viewer (nav/nav-topic root-topic-id :schedule document-page))))
 
 ;; Pre : `root-topic-id` non-nil; `title` is the document's title.
 ;; Post: an icon-only anchor to the document. A real `dom/a` with an href, so
@@ -393,15 +396,15 @@
 ;;       schedule and the title is that card's label, so leading the label
 ;;       somewhere else would put two destinations on one card with nothing to
 ;;       tell them apart. The icon is the second destination, stated as one.
-(e/defn DocumentIconLink [root-topic-id title navigate!]
+(e/defn DocumentIconLink [document navigate!]
   (e/client
     (dom/a
-      (dom/props {:href (document-path root-topic-id)
+      (dom/props {:href (schedule-document-path document)
                   :class "sched-doc-link"
-                  :aria-label (str "Open document: " title)})
+                  :aria-label (str "Open document: " (:title document))})
       (tooltip/Tooltip! "Open document")
       (icons/Icon :book-open :size 14)
-      (dom/On "click" (open-document! navigate! root-topic-id) nil))))
+      (dom/On "click" (open-document! navigate! document) nil))))
 
 ;; ---------------------------------------------------------------------------
 ;; Schedule list
@@ -427,10 +430,11 @@
           (dom/div
             (dom/props {:style {:font-weight "600" :font-size "13px"
                                 :overflow "hidden" :text-overflow "ellipsis"
-                                :white-space "nowrap"}})
+                                :white-space (if (:document-page s) "normal" "nowrap")
+                                :overflow-wrap "anywhere"}})
             (tooltip/Tooltip! (:title s))
             (dom/text (:title s)))
-          (DocumentIconLink (:root-topic-id s) (:title s) navigate!))
+          (DocumentIconLink s navigate!))
         (dom/div
           (dom/props {:style {:font-size "12px" :color "var(--color-text-secondary)"
                               :margin-top "2px"}})
@@ -441,7 +445,7 @@
           ;; looked due today on the one surface a user scans to triage.
           (dom/text (str (:target-date s) ", "
                       (fc/deadline-token (:days-to-target s))
-                      (when (:first-page s)
+                      (when (and (:first-page s) (not (:chapter-name s)))
                         (str ", pages " (:first-page s) "–"
                           (or (:last-page s) "end"))))))))))
 
@@ -456,7 +460,7 @@
     ;; and giving it the same weight as the active set would bury the schedules
     ;; the user is actually working.
     (let [refresh (e/server (e/watch (us/get-atom user-id :schedule-mutations)))
-          archived (e/server (sched/list-archived-schedules refresh user-id))
+          archived (e/server (e/Offload #(sched/list-archived-schedules refresh user-id)))
           !open? (atom false)
           open? (e/watch !open?)]
       (when (seq archived)
@@ -478,7 +482,7 @@
 (e/defn ScheduleSidebar [user-id navigate! selected-id !new-open?]
   (e/client
     (let [refresh (e/server (e/watch (us/get-atom user-id :schedule-mutations)))
-          schedules (e/server (sched/list-schedules refresh user-id))]
+          schedules (e/server (e/Offload #(sched/list-schedules refresh user-id)))]
       (dom/div
         (dom/props {:class "sched-sidebar"})
         (dom/button
@@ -538,11 +542,13 @@
         (dom/props {:class "sched-doc-heading"})
         (when (some? (:root-topic-id document))
           (dom/a
-            (dom/props {:href (document-path (:root-topic-id document))
-                        :class "sched-doc-heading-link"})
+            (dom/props {:href (schedule-document-path document)
+                        :class "sched-doc-heading-link"
+                        :style (when (:document-page document)
+                                 {:white-space "normal" :overflow-wrap "anywhere"})})
             (tooltip/Tooltip! "Open document")
             (dom/text (:title document))
-            (dom/On "click" (open-document! navigate! (:root-topic-id document)) nil)))
+            (dom/On "click" (open-document! navigate! document) nil)))
         (dom/span
           (dom/props {:class "sched-doc-heading-note"})
           (dom/text (if archived? "Forecast (archived)" "Forecast"))))
@@ -597,14 +603,8 @@
           ;; a different schedule never inherits the previous one's open form.
           !edit-open? (atom false)
           edit-open? (e/watch !edit-open?)]
-      ;; Two fields, read one at a time off the server-form binding rather than
-      ;; shipped as a row: the row carries an array column and a page range the
-      ;; header has no use for. `:topics/doc_title` is the JOINED column, and
-      ;; next.jdbc qualifies it by `topics` — a bare `:doc_title` reads nil.
       (ScheduleHeader user-id schedule-id navigate! archived?
-        {:title (e/server (or (get-in forecast [:schedule :topics/doc_title]) "Untitled"))
-         :root-topic-id (e/server (get-in forecast [:schedule :study_schedules/root_topic_id]))}
-        !edit-open?)
+        (e/server (:document forecast)) !edit-open?)
       (when edit-open?
         ;; The seed is read field by field rather than shipped as one row: the
         ;; row carries an array column and a page-range that mean nothing here.
@@ -634,7 +634,7 @@
             (dom/text "Back to schedules")
             (dom/On "click" (fn [_] (navigate! :schedule)) nil)))
         (ScheduleForecast user-id schedule-id forecast anki-status navigate!))
-      ;; A schedule has no name of its own. Its tab title is its document's.
+      ;; Keep the browser tab tied to the source document.
       (PageTitle user-id
         (if (e/server (= :not-found (:status forecast)))
           :not-found
@@ -673,10 +673,11 @@
             (dom/div
               (dom/props {:style {:font-weight "600" :font-size "14px"
                                   :overflow "hidden" :text-overflow "ellipsis"
-                                  :white-space "nowrap"}})
+                                  :white-space (if (:document-page s) "normal" "nowrap")
+                                  :overflow-wrap "anywhere"}})
               (tooltip/Tooltip! (:title s))
               (dom/text (:title s)))
-            (DocumentIconLink (:root-topic-id s) (:title s) navigate!))
+            (DocumentIconLink s navigate!))
           (dom/span
             (dom/props {:class "toolbar-badge"})
             (dom/text (fc/deadline-token (:days-to-target s)))))
