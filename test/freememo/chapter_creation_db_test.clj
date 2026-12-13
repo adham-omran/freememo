@@ -1,5 +1,8 @@
 (ns freememo.chapter-creation-db-test
   (:require [clojure.test :refer [deftest is]]
+            [freememo.account-export :as export]
+            [freememo.account-import :as account]
+            [freememo.archive :as archive]
             [freememo.db :as db]
             [freememo.schedule :as schedule]
             [freememo.undo :as undo]
@@ -432,3 +435,53 @@
           (is (= 1 (count (filter :nothing? [@x @y]))))
           (is (empty? (active user)))
           (is (= (set created) (archived user))))))))
+
+(deftest account-archive-resumes-active-and-paused-chapters
+  (with-book
+    (fn [user target {:keys [root] :as request}]
+      (let [[a b] (:created (schedule/create-chapters! user request))
+            due! #(one "UPDATE study_schedules SET chapter_next_review_at=CURRENT_DATE-2
+                         WHERE user_id=?" user)
+            out (java.io.ByteArrayOutputStream.)]
+        (due!)
+        (is (= 2.0 (:interval-days (db/advance-chapter! user (db/current-learn-item user [:chapter a])))))
+        (is (= 5 (:postpone-days (db/postpone-chapter! user (db/current-learn-item user [:chapter b]) 5))))
+        ;; Alpha is overdue. Keep Beta's distinct postponed date through restore.
+        (one "UPDATE study_schedules SET chapter_next_review_at=CURRENT_DATE-2 WHERE id=?" a)
+        (is (:ok (schedule/archive-schedule! user b)))
+        (export/write-archive! db/ds user out "https://test")
+        (let [dir (archive/extract-to-temp-dir! (.toByteArray out) {:prefix "chapter-transfer"})]
+          (try
+            (is (:ok (account/import-archive! db/ds target dir nil {})))
+            (is (:already-imported? (account/import-archive! db/ds target dir nil {})))
+            (let [plans (schedule/list-schedules nil target)
+                  paused (schedule/list-archived-schedules nil target)
+                  {x :id pdf :root-topic-id} (first plans)
+                  y (:id (first paused))
+                  shown (db/current-learn-item target [:chapter x])]
+              (is (= ["Alpha"] (mapv :chapter-name plans)))
+              (is (= ["Beta"] (mapv :chapter-name paused)))
+              (is (= [[1 2 30 1 1] [3 4 20 0 0]]
+                    (mapv (juxt :first-page :last-page :capacity :start-known :start-covered)
+                      (concat plans paused))))
+              (is (= (mapv :deadline (:chapters request)) (mapv :target-date (concat plans paused))))
+              (is (not= root pdf))
+              (is (= pdf (:root-topic-id (first paused)) (:topics/id shown)))
+              (is (= 2 (:document-page (first plans)) (:page shown)))
+              (is (= (seq (.getBytes "%PDF-a")) (seq (:topic_files/file_data (db/get-topic-file pdf)))))
+              (is (= 1 (:chapters (db/get-queue-summary target))))
+              (is (nil? (db/current-learn-item target [:chapter y])))
+              (doseq [[old new event] [[a x "advance"] [b y "postpone"]]]
+                (is (not= old new))
+                (is (= (assoc (schedule/chapter-state user old) :item [:chapter new])
+                      (schedule/chapter-state target new)))
+                (is (= [event] (mapv :event_type (db/chapter-history target new))))
+                (is (= (db/chapter-history user old) (db/chapter-history target new))))
+              (is (empty? (db/get-undo-entries target)))
+              (is (:ok (schedule/restore-schedule! target y)))
+              (is (= 1 (:chapters (db/get-queue-summary target))))
+              (is (= (assoc (dissoc (schedule/chapter-state user b) :paused?) :item [:chapter y])
+                    (schedule/chapter-state target y))))
+            (finally
+              (doseq [^java.io.File f (reverse (file-seq dir))] (.delete f))
+              (one "DELETE FROM topics WHERE user_id=?" target))))))))

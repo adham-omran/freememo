@@ -268,7 +268,7 @@
    :export-id (str (java.util.UUID/randomUUID))
    :exported-at (str now)
    :source-instance instance-url
-   :source-user-id user-id             ; provenance only; import never reads it
+   :source-user-id user-id             ; provenance for consistency checks only
    :counts counts
    :tiers #{:video}})                  ; this build always carries video bytes
 
