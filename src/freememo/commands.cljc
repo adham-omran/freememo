@@ -502,12 +502,14 @@
      ;; inherits it (docs/adr/0006-dismiss-marks-each-topic-in-the-branch.md).
      ;; Only a subject that states :dismissed? (Library and Hierarchy Panel
      ;; rows) shows either item. DocumentOptionsModal writes it itself and
-     ;; bump!s the same :views.
+     ;; bump!s the same :views. :arity :many serves the Documents View's Batch
+     ;; Bar; the server acts on the topmost subjects only
+     ;; (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D5).
      :dismiss        {:label "Dismiss topic and its extracts" :menu-label "Dismiss" :class :mutation
-                      :target :topic :target-if #{:not-dismissed} :menu [3 5]
+                      :target :topic :target-if #{:not-dismissed} :menu [3 5] :arity :many
                       :table #{:topics} :views #{:refresh :meta-refresh :tree-mutations}}
      :undismiss      {:label "Undismiss topic and its extracts" :menu-label "Undismiss" :class :mutation
-                      :target :topic :target-if #{:dismissed} :menu [3 5]
+                      :target :topic :target-if #{:dismissed} :menu [3 5] :arity :many
                       :table #{:topics} :views #{:refresh :meta-refresh :tree-mutations}}
      :advance-topic  {:label "Next topic" :class :mutation :exec :ui-button
                       :when #{:viewer} :table #{:topic_repetitions} :views #{:queue-mutations}}
@@ -666,14 +668,16 @@
                                :menu [2 2]
                                ;; topic-move/move-topic! bumps :move-topic itself
                                :table #{:topics :undo_log} :views #{}}
+     ;; :arity :many serves the Documents View's Batch Bar: one number for
+     ;; every selected topic (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D1).
      :set-topic-priority {:label "Set topic priority…" :menu-label "Set priority…"
-                          :class :mutation :target :topic :menu [3 1]
+                          :class :mutation :target :topic :menu [3 1] :arity :many
                           :menu-input {:type :number :value-key :priority
                                        :label "Priority (0 to 100)" :min 0 :max 100}
                           :table #{:topics} :views #{:refresh :queue-mutations}}
      :mark-topic-done   {:label "Mark topic done" :menu-label "Mark done"
-                         :class :mutation :target :topic :target-if #{:not-done}
-                         :menu [3 2]
+                         :class :mutation :target :topic :arity :many
+                         :target-if #{:not-done} :menu [3 2]
                          :table #{:topics}
                          :views #{:refresh :meta-refresh :schedule-mutations :tree-mutations}}
      :review-topic      {:label "Review topic and its extracts" :menu-label "Review"

@@ -39,6 +39,12 @@
    #?(:cljs (cm/open-from-event! e target keyboard-anchor)
       :clj false)))
 
+(defn menu-open?
+  "True while a context menu is on screen."
+  []
+  #?(:cljs (cm/open?)
+     :clj false))
+
 (defn open-menu-below!
   "Open the menu for `target` under `node`, as a ⋯ button does.
    Pre : `node` is connected. Post: as context-menu/open!."

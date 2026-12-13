@@ -170,6 +170,69 @@
     (sort-by (juxt :group :rank :label))
     (mapv #(dissoc % :rank))))
 
+(defn- count-label
+  "`label` with \" N of M\" when `n` < `total`. A trailing ellipsis stays
+   last: \"Delete…\" reaching one of three reads \"Delete 1 of 3…\"."
+  [label n total]
+  (if (< 0 n total)
+    (let [dots? (str/ends-with? label "…")
+          base (cond-> label dots? (subs 0 (dec (count label))))]
+      (str base " " n " of " total (when dots? "…")))
+    label))
+
+(defn batch-actions
+  "The Batch Bar's rows for a Row Selection
+   (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D4).
+
+   Unlike `applicable?`, which the context menu uses and which needs every
+   subject to qualify, a Batch Bar command acts on the subjects that qualify
+   and says so when they are not all of them: \"Mark done 3 of 5\".
+
+   Pre : `registry` maps command id → entry; `ids` are command ids in display
+         order; `subjects` is the Row Selection's subjects.
+   Post: one {:id :label :subjects :show?} per id, in the order of `ids`.
+         `:subjects` are those that hold every `:target-if` test of the entry,
+         in input order. `:show?` is true iff at least one does and their count
+         fits the entry's arity. `:label` is the menu label, plus \" N of M\"
+         when N < M."
+  [registry ids subjects]
+  (let [total (count subjects)]
+    (mapv (fn [id]
+            (let [entry (get registry id)
+                  tests (map subject-tests (:target-if entry))
+                  qualifying (filterv (fn [s] (every? #(% s) tests)) subjects)
+                  n (count qualifying)]
+              {:id id
+               :label (count-label (menu-label entry) n total)
+               :subjects qualifying
+               :show? (and (some? entry)
+                           (pos? n)
+                           (or (= :many (:arity entry)) (= 1 n)))}))
+      ids)))
+
+(defn delete-prompt
+  "The Batch Bar's Delete confirmation for `documents` Source Documents
+   holding `cards` cards in all
+   (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D12).
+   Pre : `documents` ≥ 1, `cards` ≥ 0.
+   Post: \"Delete 5 documents and their 312 cards? You can undo for 12 hours.\""
+  [documents cards]
+  (let [one? (= 1 documents)]
+    (str "Delete " documents (if one? " document" " documents")
+         (when (pos? cards)
+           (str (if one? " and its " " and their ") cards (if (= 1 cards) " card" " cards")))
+         "? You can undo for 12 hours.")))
+
+(defn shared-input-value
+  "The value a :menu-input field opens with for `target`: the subjects'
+   `value-key` when every subject holds the same one, else nil. Set priority…
+   on topics of different priorities opens empty, so no topic's number
+   passes for all of them.
+   Post: nil for no subjects."
+  [target value-key]
+  (let [values (into #{} (map #(get % value-key)) (:subjects target))]
+    (when (= 1 (count values)) (first values))))
+
 (defn wire-payload
   "The part of `target` a :queue command may send to the server.
    Post: `target` without `:surface`."

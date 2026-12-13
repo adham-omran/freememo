@@ -238,7 +238,6 @@
   [^js menu command-id target]
   (let [{:keys [type label prompt confirm-label value-key max-length min max]
          :as spec} (:menu-input (commands/command command-id))
-        subject (first (:subjects target))
         form (el "form" "context-menu__form")
         field (when-not (= :confirm type) (el "input" "context-menu__input"))
         ok (el "button" "btn btn-sm btn-primary")
@@ -264,11 +263,12 @@
           (when min (set! (.-min field) (str min)))
           (when max (set! (.-max field) (str max))))
         (when max-length (set! (.-maxLength field) max-length))
-        (set! (.-value field) (str (get subject value-key "")))
+        (set! (.-value field) (str (or (targets/shared-input-value target value-key) "")))
         (.appendChild lbl field)
         (.appendChild form lbl))
       (let [p (el "p" "context-menu__prompt")]
-        (set! (.-textContent p) prompt)
+        ;; A surface may state the counts (the Batch Bar's bulk Delete).
+        (set! (.-textContent p) (or (-> target :surface :prompt) prompt))
         (.appendChild form p)))
     (set! (.-type ok) "submit")
     (set! (.-textContent ok) (or confirm-label "Save"))
