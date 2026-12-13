@@ -194,6 +194,39 @@
     (is (= {:shown 2 :hidden 1} (tree/shown-selection-counts rows #{1 2 3}))
       "the collapsed child 3 is not in this list")))
 
+(def ^:private flat-with-page
+  "Flattened rows as build-tree-rows makes them: a PDF root, its page row and
+   an extract under the page, then a second root."
+  [{:depth 0 :is-root true :has-children true
+    :topic {:topics/id 10 :topics/title "Book" :topics/kind "pdf" :topics/status "active"}}
+   {:depth 1 :is-root false :has-children true
+    :topic {:topics/id 11 :topics/title "Page 3" :topics/kind "page" :topics/status "active"}}
+   {:depth 2 :is-root false :has-children false
+    :topic {:topics/id 12 :topics/title "Extract" :topics/kind "basic" :topics/status "done"
+            :topics/dismissed true}}
+   {:depth 0 :is-root true :has-children false
+    :topic {:topics/id 2 :topics/title "Notes" :topics/kind "web" :topics/status "active"}}])
+
+(deftest select-all-subjects-skip-page-rows-in-shown-order
+  (testing "D9: one subject per selectable shown row, in the order the list shows"
+    (let [subjects (tree/select-all-subjects flat-with-page)]
+      (is (= [10 12 2] (mapv :topic-id subjects)))
+      (is (= (tree/tree-row-subject (tree/tree-row-dto (nth flat-with-page 2)))
+             (second subjects))
+        "the subject a tick of that row captures")
+      (is (true? (:dismissed? (second subjects))))
+      (is (= "done" (:status (second subjects))))))
+  (testing "no rows, no subjects"
+    (is (= [] (tree/select-all-subjects [])))))
+
+(deftest shown-list-counts-count-the-rows-a-select-all-reaches
+  (testing "the header is checked when every selectable shown row is selected"
+    (is (= {:shown 3 :hidden 1 :selectable 3}
+           (tree/shown-list-counts flat-with-page #{10 12 2 99}))))
+  (testing "a page row is never counted, so it cannot keep the header mixed"
+    (is (= {:shown 1 :hidden 0 :selectable 3}
+           (tree/shown-list-counts flat-with-page #{2})))))
+
 (deftest toggle-subject-adds-then-removes-the-row
   (let [!sel (atom {})
         s (tree/tree-row-subject {:id 7 :title "T" :kind "basic" :is-root true})]

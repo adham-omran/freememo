@@ -262,14 +262,15 @@
         (dom/On "click" sort! nil)))))
 
 #?(:cljs
-   (defn- set-check-state!
+   (defn set-check-state!
      "Write a checkbox's checked and mixed states. Imperative: a reactive
-      :checked prop fights the browser's own toggle on click."
+      :checked prop fights the browser's own toggle on click. Public for a
+      header checkbox whose rows are not ids (knowledge-tree/DocumentSelectHead)."
      [^js node checked? mixed?]
      (set! (.-checked node) (boolean checked?))
      (set! (.-indeterminate node) (boolean mixed?))
      nil)
-   :clj (defn- set-check-state! [_node _checked? _mixed?] nil))
+   :clj (defn set-check-state! [_node _checked? _mixed?] nil))
 
 (e/defn SelectAllHeader
   "The header checkbox. It selects every row the filter matches — the whole
