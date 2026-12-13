@@ -6,6 +6,7 @@
             [hyperfiddle.electric-forms5 :as forms]
             [freememo.forms-ext :as fields]
             [freememo.chapter-preview :as chapter]
+            #?(:cljs [freememo.chapter-outline :as outline])
             [freememo.command-bus :as bus]
             [freememo.command-palette :as palette]
             [freememo.util :as util]
@@ -28,12 +29,50 @@
          {:error "The page list is unavailable. Close the preview and try again."}))
      :cljs nil))
 
-(defn read-labels! [doc !labels]
-  #?(:cljs (when doc
-             (-> (.getPageLabels ^js doc)
-               (.then #(reset! !labels (vec %)))
-               (.catch (fn [_] nil))))
-     :clj nil))
+(defn detect! [doc book !state _attempt]
+  #?(:cljs
+     (let [active? (atom true)]
+       (when doc
+         (swap! !state assoc :loading? true)
+         (-> (outline/read! doc book)
+           (.then #(when @active? (swap! !state chapter/detected %)))
+           (.catch #(when @active? (swap! !state chapter/detected {:failed? true})))))
+       #(reset! active? false))
+     :clj (fn [] nil)))
+
+(defn level-options [levels]
+  (into [["" "Enter page numbers"]]
+    (map (fn [{:keys [depth usable entries]}]
+           [(str depth) (str "Level " depth " · " usable " usable starts · "
+                          (str/join ", " (map :title (take 3 entries))))]))
+    levels))
+
+(e/defn OutlineControls [!state state !attempt doc]
+  (let [{:keys [outline failed? input pending]} state
+        levels (:levels outline)]
+    (when (and (or failed? (:unresolved? outline)) (not (:loading? state)))
+      (e/for [[t _] (forms/Button! ::retry :label "Retry" :class "btn btn-secondary")]
+        (e/on-unmount #(swap! !attempt inc))
+        (t)))
+    (cond
+      (or (nil? doc) (:loading? state))
+      (dom/p (dom/text (if doc "Reading bookmarks…" "Waiting for the PDF. You can enter page numbers now.")))
+      failed?
+      (dom/p (dom/props {:role "alert"})
+        (dom/text "Could not read the bookmarks. Enter page numbers or try again."))
+      (empty? levels)
+      (dom/p (dom/text "No bookmarks found. Enter page numbers below."))
+      :else
+      (dom/div
+        (dom/label
+          (dom/text "Bookmark level")
+          (e/for [[t change] (fields/Select! :depth (:depth (or pending input)) (level-options levels)
+                               :aria-label "Bookmark level" :class "input")]
+            (case (swap! !state chapter/change-input change) (t))))
+        (dom/p (dom/props {:class "hint"})
+          (dom/text (if-let [depth (:suggested outline)]
+                      (str "Suggested level " depth ". You can also enter page numbers below.")
+                      "No level has two distinct starts. Enter page numbers or choose a level to repair.")))))))
 
 (defn physical-count [doc fallback]
   #?(:cljs (if doc (.-numPages ^js doc) fallback)
@@ -46,8 +85,8 @@
   (when (and page (<= 1 page (count labels)))
     (get labels (dec page))))
 
-(e/defn ChapterRow [!draft proposed i row labels]
-  (let [{:keys [title included? from to start end length error]} row
+(e/defn ChapterRow [!state i row labels outline?]
+  (let [{:keys [id title included? from to start end length error parent]} row
         n (inc i)
         first-label (page-label labels start)
         last-label (page-label labels end)]
@@ -62,24 +101,36 @@
                     (forms/Input! :to to :class "input" :inputmode "numeric"
                       :aria-label (str "End of row " n)))]
         (e/for [[token edit] (e/diff-by first (e/as-vec edits))]
-          (case (swap! !draft #(update (or % proposed) i merge edit)) (token))))
+          (case (swap! !state update-in [:edits id] merge edit) (token))))
       (dom/span (dom/text (str "Row " n (when length (str " · " length (if (= 1 length) " page" " pages"))))))
+      (when (seq parent)
+        (dom/small (dom/props {:dir "auto"}) (dom/text parent)))
+      (when (and outline? (not= :front id))
+        (dom/small
+          (e/for [[t _] (forms/Button! ::omit :label "Omit start" :class "btn btn-sm btn-secondary"
+                          :aria-label (str "Omit start for " title))]
+            (e/on-unmount #(swap! !state assoc-in [:edits id :omit?] true))
+            (t))))
       (when (or first-label last-label)
         (dom/small (dom/text (str "Page labels " first-label " – " last-label))))
       (when error
         (dom/div (dom/props {:role "alert"})
           (dom/text (str "Row " n ". " error)))))))
 
-(e/defn ManualPreview [book labels]
-  (let [!input (atom {:mode "starts" :text ""})
-        {:keys [mode text]} (e/watch !input)
+(e/defn ChapterPreview [book doc]
+  (let [!state (atom chapter/initial-state)
+        !attempt (atom 0)
+        cleanup (detect! doc book !state (e/watch !attempt))
+        state (e/watch !state)
+        {:keys [input pending outline]} state
+        {:keys [mode text]} (or pending input)
         total (:total book)
         starts? (= mode "starts")
-        !draft (atom nil)
-        edited (e/watch !draft)
-        proposed (when (seq text) (chapter/rows (keyword mode) text total))
-        draft (or edited proposed)
+        draft (chapter/draft book state)
         result (chapter/preview book draft)]
+    (e/on-unmount cleanup)
+    (when-not (:error result)
+      (OutlineControls !state state !attempt doc))
     (if (:error result)
       (dom/p (dom/props {:role "alert"}) (dom/text (:error result)))
       (dom/div
@@ -87,29 +138,33 @@
         (dom/label
           (dom/text "Input mode")
           (e/for [[t edit] (fields/Select! :mode mode [["starts" "Chapter starts"] ["ranges" "Page ranges"]]
-                             :aria-label "Input mode" :class "input" :disabled (some? edited))]
-            (case (swap! !input merge edit) (t))))
+                             :aria-label "Input mode" :class "input")]
+            (case (swap! !state chapter/change-input edit) (t))))
         (dom/label
           (dom/text (if starts? "Chapter starts" "Page ranges"))
-          (e/for [[t edit] (forms/Input! :text text :class "input" :disabled (some? edited)
+          (e/for [[t edit] (forms/Input! :text text :class "input"
                              :aria-label (if starts? "Chapter starts" "Page ranges"))]
-            (case (swap! !input merge edit) (t))))))
+            (case (swap! !state chapter/change-input edit) (t))))))
     (when-not (:error result)
       (dom/p (dom/props {:class "hint"})
         (dom/text (if starts?
                     "Example 7, 25, 60. Count physical PDF pages from 1."
                     "Example 7–24, 30–59, 65–100. Count from 1 and include both ends."))))
-    (when edited
-      (e/for [[t _] (forms/Button! ::reset :class "btn btn-secondary"
-                      :label "Discard row edits and use the list above")]
-        (e/on-unmount #(reset! !draft nil))
-        (t)))
-    (when (seq draft)
+    (when pending
+      (dom/div
+        (dom/p (dom/text "Replace your edited rows with the new input?"))
+        (e/for [[t _] (forms/Button! ::keep :class "btn btn-secondary" :label "Keep edits")]
+          (e/on-unmount #(swap! !state dissoc :pending))
+          (t))
+        (e/for [[t _] (forms/Button! ::replace :class "btn btn-secondary" :label "Replace edited rows")]
+          (e/on-unmount #(swap! !state chapter/replace-rows))
+          (t))))
+    (when (seq (:rows result))
       (dom/div
         (dom/props {:class "chapter-list"})
         (dom/p (dom/text "Include · Name · First PDF page · Last PDF page"))
-        (e/for [i (e/diff-by identity (range (count draft)))]
-          (ChapterRow !draft proposed i (get (:rows result) i) labels)))
+        (e/for [[i row] (e/diff-by (comp :id second) (map-indexed vector (:rows result)))]
+          (ChapterRow !state i row (:labels outline) (seq (:depth input)))))
       (when-some [selected (:selected result)]
         (dom/p
           (dom/props {:role "status"})
@@ -128,16 +183,14 @@
         (dom/h3 (dom/text "Split into chapters"))
         (let [source (e/server (e/Offload #(inventory user-id root)))
               doc (when (= (str root "?v=" version) (e/watch viewer/!loaded-doc-id))
-                    (e/watch viewer/!pdf-doc))
-              !labels (atom nil)]
-          (read-labels! doc !labels)
+                    (e/watch viewer/!pdf-doc))]
           (if source
             (let [total (physical-count doc (:total source))]
               (when (:title source)
                 (dom/h4 (dom/text (str (:title source) " · " total " pages"))))
               (if (:error source)
                 (dom/p (dom/props {:role "alert"}) (dom/text (:error source)))
-                (ManualPreview (assoc source :total total) (e/watch !labels))))
+                (ChapterPreview (assoc source :total total) doc)))
             (dom/p (dom/text "Checking pages…"))))
         (dom/p (dom/props {:class "hint"})
           (dom/text "Preview only. Your PDF, Schedule and Learn stay unchanged."))
