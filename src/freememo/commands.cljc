@@ -502,12 +502,14 @@
      ;; inherits it (docs/adr/0006-dismiss-marks-each-topic-in-the-branch.md).
      ;; Only a subject that states :dismissed? (Library and Hierarchy Panel
      ;; rows) shows either item. DocumentOptionsModal writes it itself and
-     ;; bump!s the same :views.
+     ;; bump!s the same :views. :arity :many serves the Documents View's Batch
+     ;; Bar; the server acts on the topmost subjects only
+     ;; (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D5).
      :dismiss        {:label "Dismiss topic and its extracts" :menu-label "Dismiss" :class :mutation
-                      :target :topic :target-if #{:not-dismissed} :menu [3 5]
+                      :target :topic :target-if #{:not-dismissed} :menu [3 5] :arity :many
                       :table #{:topics} :views #{:refresh :meta-refresh :tree-mutations}}
      :undismiss      {:label "Undismiss topic and its extracts" :menu-label "Undismiss" :class :mutation
-                      :target :topic :target-if #{:dismissed} :menu [3 5]
+                      :target :topic :target-if #{:dismissed} :menu [3 5] :arity :many
                       :table #{:topics} :views #{:refresh :meta-refresh :tree-mutations}}
      :advance-topic  {:label "Next topic" :class :mutation :exec :ui-button
                       :when #{:viewer} :table #{:topic_repetitions} :views #{:queue-mutations}}

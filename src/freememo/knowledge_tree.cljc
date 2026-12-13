@@ -366,7 +366,7 @@
   "The registry commands the Documents View's Batch Bar offers, in order.
    No Generate cards: one click would start paid AI work on every selected
    topic (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D2)."
-  [:mark-topic-done])
+  [:dismiss :undismiss :mark-topic-done])
 
 (defn dispatch-batch!
   "Run Batch Bar command `id` on the selected subjects that qualify, through

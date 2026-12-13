@@ -261,3 +261,29 @@
 
 (deftest mark-topic-done-accepts-many-subjects
   (is (= :many (:arity (commands/command :mark-topic-done)))))
+
+(deftest batch-actions-split-a-mixed-dismissed-selection
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D4, stories 15-17.
+  (let [subjects [(topic-subject 1 "active") (assoc (topic-subject 2 "active") :dismissed? true)
+                  (topic-subject 3 "active") (assoc (topic-subject 4 "active") :dismissed? true)
+                  (assoc (topic-subject 5 "active") :root? false)]
+        [dismiss undismiss] (targets/batch-actions commands/registry [:dismiss :undismiss] subjects)]
+    (testing "Dismiss shows for the not-dismissed subjects, with N of M"
+      (is (true? (:show? dismiss)))
+      (is (= [1 3 5] (mapv :topic-id (:subjects dismiss))))
+      (is (= "Dismiss 3 of 5" (:label dismiss))))
+    (testing "Undismiss shows for the dismissed subjects, with N of M"
+      (is (true? (:show? undismiss)))
+      (is (= [2 4] (mapv :topic-id (:subjects undismiss))))
+      (is (= "Undismiss 2 of 5" (:label undismiss))))
+    (testing "the context menu still hides both for the mixed selection"
+      (doseq [id [:dismiss :undismiss]]
+        (is (not (targets/applicable? (commands/command id) (apply topic-target subjects))))))
+    (testing "the menu offers Dismiss when every subject qualifies"
+      (is (targets/applicable? (commands/command :dismiss)
+            (topic-target (topic-subject 1 "active") (topic-subject 3 "active")))))))
+
+(deftest dismiss-and-undismiss-accept-many-subjects
+  (is (= :many (:arity (commands/command :dismiss))))
+  (is (= :many (:arity (commands/command :undismiss)))))
+

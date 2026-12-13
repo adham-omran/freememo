@@ -6726,6 +6726,30 @@
          topic-id]
         {:builder-fn rs/as-unqualified-maps}))))
 
+(defn ancestor-ids-by-topic
+  "The proper ancestors of each id in `topic-ids`, for the topmost reduction
+   of a multi-subject Dismiss, Undismiss or Delete
+   (freememo.target-commands/topmost-ids).
+   Post: {topic-id #{ancestor-id …}}: an id with a parent maps to the ids of
+         its parent up to its root, never itself. A root or an unknown id is
+         absent. One statement with one parameter, whatever the count."
+  [topic-ids]
+  (let [ids (into [] (comp (remove nil?) (distinct) (map long)) topic-ids)]
+    (if (empty? ids)
+      {}
+      (reduce (fn [m {:keys [seed id]}]
+                (update m seed (fnil conj #{}) id))
+        {}
+        (jdbc/execute! ds
+          ["WITH RECURSIVE anc(seed, id, parent_id) AS (
+              SELECT t.id, t.id, t.parent_id FROM topics t WHERE t.id = ANY(?)
+              UNION ALL
+              SELECT a.seed, t.id, t.parent_id
+                FROM topics t JOIN anc a ON t.id = a.parent_id)
+            SELECT seed, id FROM anc WHERE id <> seed"
+           (long-array ids)]
+          {:builder-fn rs/as-unqualified-maps})))))
+
 (defn resolve-pdf-page-numbers
   "PDF page number for each id in `topic-ids`: the page_number of the nearest
    kind='page' ancestor-or-self whose OWN parent is kind='pdf'.
