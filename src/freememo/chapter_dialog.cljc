@@ -7,6 +7,8 @@
             [hyperfiddle.electric-forms5 :as forms]
             [freememo.forms-ext :as fields]
             [freememo.chapter-preview :as chapter]
+            [freememo.schedule-forecast :as fc]
+            #?(:clj [freememo.schedule :as schedule])
             #?(:cljs [freememo.chapter-outline :as outline])
             #?(:cljs [freememo.chapter-pages :as pages])
             #?(:cljs [freememo.vendor-libs :as vendor])
@@ -204,6 +206,13 @@
         (e/for [[t edit] (forms/Input! :override (or override deadline "") :type "date"
                            :aria-label (str "Deadline for row " n) :class "input")]
           (case (swap! !state chapter/correct book id {:override (not-empty (:override edit))}) (t))))
+      (dom/label
+        (dom/text "Reviews/day")
+        (e/for [[t edit] (forms/Input! :capacity (:capacity plan) :class "input" :size 5
+                           :inputmode "numeric" :aria-label (str "Daily review capacity for row " n))]
+          (case (swap! !state chapter/correct book id edit) (t))))
+      (when-let [error (:capacity-error plan)]
+        (dom/span (dom/props {:role "alert"}) (dom/text error)))
       (when override
         (Action (str "Use " suggested) (str "Use automatic deadline for row " n) false
           #(swap! !state chapter/correct book id {:override nil})))
@@ -346,7 +355,60 @@
           (when (empty? (:new result))
             (dom/p (dom/text "No new chapters remain."))))))))
 
-(e/defn Corrections [!state state book result doc]
+(defn estimate-reviews [user-id root plans]
+  #?(:clj
+     (try
+       (schedule/chapter-reviews user-id root plans)
+       (catch InterruptedException ex (throw ex))
+       (catch Exception _ {}))
+     :cljs nil))
+
+(defn- approximate [x]
+  (if (< 0 x 0.5) "under 1" (str "≈" (Math/round (double x)))))
+
+(defn- review-label [status load]
+  (case status
+    :ok (if (some? load)
+          (str "peak " (approximate (fc/peak-daily-load load)) " reviews/day")
+          "review estimate unavailable")
+    :no-config "no cached Anki configuration"
+    :no-cards "no pushed cards"
+    :incomplete "missing Anki card data"
+    :stale "stale Anki data from before today or missing a timestamp"
+    :limited "projection limit reached"
+    "review estimate unavailable"))
+
+(e/defn ReviewWork [user-id root result dates today]
+  (let [plans (:chapters dates)
+        request (mapv #(select-keys % [:id :start :end :daily-capacity :deadline]) plans)]
+    ;; Replace the forecast frame on edits, so a late reply cannot describe
+    ;; another proposal. Keep the editable rows outside that frame.
+    (e/for-by identity [[_day ranges] [[today request]]]
+      (let [estimates (first (e/as-vec (e/server (e/Offload #(estimate-reviews user-id root ranges)))))]
+        (dom/div
+          (dom/props {:role "status"})
+          (if (nil? estimates)
+            (dom/text "Estimating reviews…")
+            (let [{:keys [statuses peak daily-load partial?]} (chapter/review-work result estimates)]
+              (dom/p
+                (dom/text
+                  (if (some? peak)
+                    (str (if partial? "Partial estimate for reliable chapters only" "Combined estimate for new chapters")
+                      " · " (approximate (get daily-load 0 0)) " reviews today · peak "
+                      (approximate peak) " reviews/day")
+                    "Combined review estimate unavailable. You can still plan pages.")))
+              (dom/ul
+                (e/for-by :id [plan plans]
+                  (let [{:keys [id title daily-capacity]} plan
+                        status (get statuses id)
+                        estimate (get estimates id)]
+                    (dom/li
+                      (dom/text (str title " · " daily-capacity " reviews/day · "
+                                  (when (= :overlap status) "overlap with an existing schedule · ")
+                                  (review-label (:status estimate) (:daily-load estimate))
+                                  (when (not= :ok status) " · excluded from estimate"))))))))))))))
+
+(e/defn Corrections [user-id !state state book result doc]
   (let [{:keys [rows selected unassigned gaps holes]} result
         today (e/server (e/input (schedule-days)))
         finish (or (:finish state) "")
@@ -380,6 +442,9 @@
         (dom/p (dom/props {:class "hint"})
           (dom/text (str "Starting " today ", chapters with more pages left to finish get more time. "
                       "Learn dates show when repetitions begin. Each forecast uses current progress.")))
+        (when (seq (:chapters dates))
+          (dom/p (dom/props {:class "hint"})
+            (dom/text "Each daily capacity estimates one plan’s share of the same study time. Adjust reviews/day beside each deadline. Estimates use today’s cached Anki data through each deadline.")))
         (when (and (seq finish) (:finish-error dates))
           (dom/p (dom/props {:role "alert"}) (dom/text (:finish-error dates))))
         (when (and unused (pos? unused))
@@ -404,6 +469,8 @@
       (when valid?
         (let [n (count (:new result))]
           (Overlaps !state book result)
+          (when (:valid? dates)
+            (ReviewWork user-id (:root book) result dates today))
           (dom/p
             (dom/props {:role "status" :tabindex 0})
             (dom/text (str selected " of " total " pages selected. "
@@ -414,7 +481,7 @@
                         n (if (= n 1) " schedule" " schedules") " and " n
                         (if (= n 1) " independent Learn item." " independent Learn items.")))))))))
 
-(e/defn ChapterPreview [book doc]
+(e/defn ChapterPreview [user-id book doc]
   (let [!state (atom chapter/initial-state)
         !attempt (atom 0)
         state (e/watch !state)
@@ -457,9 +524,9 @@
           (e/on-unmount #(swap! !state chapter/replace-rows))
           (t))))
     (when (and (or (some? draft) (:undo state)) (not (:error result)))
-      (Corrections !state state book result doc))))
+      (Corrections user-id !state state book result doc))))
 
-(e/defn DocumentPreview [source key]
+(e/defn DocumentPreview [user-id source key]
   (let [!document (atom nil)
         !attempt (atom 0)
         {:keys [doc failed?]} (e/watch !document)
@@ -475,7 +542,7 @@
         (dom/text "Could not load the PDF. You can still edit page numbers."))
       (Action "Retry" "Retry loading PDF" false
         (fn [] (reset! !document nil) (swap! !attempt inc))))
-    (ChapterPreview (assoc source :total total) doc)))
+    (ChapterPreview user-id (assoc source :total total) doc)))
 
 (e/defn ChapterDialog [user-id root version close!]
   (e/client
@@ -490,7 +557,7 @@
             (nil? source) (dom/p (dom/text "Checking pages…"))
             (:error source) (dom/p (dom/props {:role "alert"}) (dom/text (:error source)))
             :else (e/for-by identity [key [(str root "?v=" (or version (:version source) 0))]]
-                    (DocumentPreview source key))))
+                    (DocumentPreview user-id source key))))
         (dom/p (dom/props {:class "hint"})
           (dom/text "Preview only. Your PDF, Schedule and Learn stay unchanged."))
         (e/for [[t _] (forms/Button! ::cancel :label "Cancel" :class "btn btn-secondary")]
