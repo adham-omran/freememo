@@ -20,6 +20,7 @@
             [freememo.topic-page :refer [TopicPage]]
             [freememo.card-page :as card-page]
             [freememo.card-page-save :refer [CardEditSaver]]
+            [freememo.edit-recovery :refer [EditRecovery]]
             [freememo.walkthrough-screen :refer [WalkthroughRoute]]
             [freememo.knowledge-page :refer [KnowledgePage]]
             [freememo.graph-page :refer [GraphPage]]
@@ -27,11 +28,13 @@
             [freememo.comprehension-page :refer [ComprehensionPage]]
             [freememo.search-page :refer [SearchPage]]
             [freememo.help-page :refer [HelpPage PageHelpModal]]
+            [freememo.whats-new :as whats-new]
             [freememo.subset-review :refer [SubsetReviewSession]]
             [freememo.landing-page :refer [LandingPage]]
             [freememo.legal-copy :as legal]
             [freememo.legal-page :refer [LegalPage]]
             [freememo.failure-banners :refer [FailureBanners]]
+            [freememo.update-notice :refer [UpdateNotice]]
             [freememo.optimistic :refer [CommandDispatcher]]
             [freememo.client-errors :refer [ClientErrorForwarder]]
             [freememo.interaction-trail :as trail :refer [InteractionForwarder]]
@@ -77,13 +80,6 @@
             {:done (- (count pages) (count remaining))
              :total (count pages)
              :remaining remaining})
-     :cljs nil))
-
-;; Session queue. Drops the query's :error — the session cannot render one, and
-;; LearnOverview is where a user meets a failed queue first (it is the screen
-;; "Start Learning" is on). See db/get-learning-queue-ids's postcondition.
-(defn get-learning-queue* [_refresh user-id]
-  #?(:clj (vec (:rows (db/get-learning-queue-ids user-id)))
      :cljs nil))
 
 (defn get-llm-enabled* [_refresh user-id]
@@ -304,15 +300,7 @@
           :else
           (case vtype
             learn-session
-            ;; Freeze the queue for the session: fetch once on mount, do NOT watch
-            ;; :refresh. Re-fetching mid-session reshuffled queue-vec, changed the
-            ;; reactive topic-id, and latest-wins-cancelled the in-flight
-            ;; done-topic!/advance Offload (Done appeared to advance but never
-            ;; committed). The per-day-stable order means a snapshot is the
-            ;; intended model. The overview (LearnOverview) re-queries separately.
-            (let [queue-vec (e/server (get-learning-queue* 0 user-id))
-                  !queue-idx (atom 0)]
-              (LearnSession user-id enc-key queue-vec !queue-idx navigate! llm-enabled?))
+            (LearnSession user-id enc-key navigate! llm-enabled?)
 
             subset-review
             (r/pop
@@ -401,6 +389,7 @@
                     ;; Help for this page: the section slug the modal shows, or
                     ;; nil while closed (rail button, command palette + help-page/PageHelpModal)
                     !page-help-slug (atom nil)
+                    !notes (atom {})
 
                     ;; Activity monitor open-state (shared by the rail's Activity
                     ;; item + the popover). The popover is a sibling of the page
@@ -454,6 +443,7 @@
                 (bus/publish-ctx! {:active-tab active-tab
                                    :navigate! navigate!
                                    :undo-modal-open-atom !undo-modal-open?
+                                   :open-whats-new! (fn [] (whats-new/open! !notes))
                                    :activity-open-atom !activity-open?})
 
                 ;; Skip link — first focusable element; visually hidden until
@@ -466,7 +456,7 @@
                 ;; The nav rail, then the page column (plans/nav-stage-rail.md
                 ;; 1.1.1). The rail sits outside every route branch, so it
                 ;; mounts once and never remounts on navigation.
-                (NavRail user-id r/route navigate! !undo-modal-open? !activity-open? !page-help-slug)
+                (NavRail user-id r/route navigate! !undo-modal-open? !activity-open? !page-help-slug !notes)
 
                 (dom/div
                   (dom/props {:class "app-column"})
@@ -476,6 +466,8 @@
                   ;; a fixed overlay, so it never covers the page it is about
                   ;; (plans/remove-toasts.md 1.2).
                   (FailureBanners user-id navigate!)
+                  (EditRecovery user-id navigate!)
+                  (UpdateNotice user-id (e/server (:freememo.release-sessions/id ring-request)) (= active-tab :settings))
 
                   ;; Card Page saves, above every route, so leaving a card
                   ;; does not cancel the save of its last edit
@@ -627,6 +619,7 @@
 
                 ;; Help for this page: the routed tab's Help section, over the page
                 (PageHelpModal !page-help-slug navigate!)
+                (whats-new/WhatsNew user-id !notes settings-refresh)
 
                 ;; The getting-started spotlight. Last, so it paints over the
                 ;; page (plans/getting-started-checklist.md 3.3).

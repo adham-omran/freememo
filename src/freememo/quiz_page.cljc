@@ -300,7 +300,7 @@
                        (do (reset! !feedback nil) (reset! !draft "")
                          (swap! !idx inc))))]
       (dom/div
-        (dom/props {:style panel-style})
+        (dom/props {:data-active-session "quiz" :style panel-style})
         (if (some? finish-req)
           (do
             (dom/h3 (dom/props {:style {:font-size "16px"}}) (dom/text "Finishing…"))
@@ -460,7 +460,7 @@
       (when (and (zero? remaining) (nil? submit-req))
         (reset! !submit-req {:draft @!draft}))
       (dom/div
-        (dom/props {:style panel-style})
+        (dom/props {:data-active-session "quiz" :style panel-style})
         (if (some? submit-req)
           ;; Submitted (button or expiry) — save last draft, grade everything.
           (let [[done gtotal] (get grading sid [0 nil])
@@ -713,7 +713,7 @@
           !reviewed (atom 0) reviewed (e/watch !reviewed)
           !entity-card (atom nil) entity-card (e/watch !entity-card)]
       (dom/div
-        (dom/props {:style panel-style})
+        (dom/props {:data-active-session "quiz" :style panel-style})
         (dom/div
           (dom/props {:style {:display "flex" :justify-content "space-between"
                               :align-items "center"}})

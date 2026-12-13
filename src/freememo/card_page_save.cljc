@@ -362,6 +362,10 @@
 ;; save of a card the reader left is still sent by CardEditSaver.
 (defonce !cards (atom {}))
 
+;; A closed card leaves !cards on either outcome. Only a confirmed write
+;; lets the browser remove its copy of that edit.
+(defonce !saved-edit (atom nil))
+
 ;; The order of Card Page edits in this page load. The save-order key holds
 ;; the card, so it never meets a topic save's seq (ADR-0012).
 (defonce !edit-seq (atom 0))
@@ -433,6 +437,8 @@
   "Apply the answer of a save. Returns :acked."
   [result]
   (let [card-id (:card-id result)]
+    (when (:success result)
+      (reset! !saved-edit [card-id (:edit-id result)]))
     (swap! !cards (fn [cards]
                     (if-let [entry (ack (get cards card-id) result)]
                       (assoc cards card-id entry)

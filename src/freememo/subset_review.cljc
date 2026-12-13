@@ -142,7 +142,7 @@
           [type-label type-color] (kind-badge kind)
           outstanding? (:outstanding? item)]
       (dom/div
-        (dom/props {:class "header-bar" :style {:gap "8px"}})
+        (dom/props {:class "header-bar" :data-active-session "subset-review" :style {:gap "8px"}})
 
         ;; Back to Library
         (dom/button

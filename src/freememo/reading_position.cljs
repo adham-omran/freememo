@@ -19,7 +19,8 @@
    restore's own scroll and a layout shift before the reader touches anything
    are never saved."
   (:require
-   [freememo.reading-anchor :as ra]))
+   [freememo.reading-anchor :as ra]
+   [freememo.learn-resume :as resume]))
 
 (def ^:private debounce-ms
   "Quiet time after the last scroll before a position is sent (§4 4.3)."
@@ -155,7 +156,9 @@
   (let [{:keys [topic-id surface pending timer]} @tracker]
     (when timer (js/clearTimeout timer))
     (swap! tracker dissoc :pending :timer)
-    (when pending (beacon! topic-id surface pending))))
+    (when pending
+      (resume/remember-position! topic-id surface pending)
+      (beacon! topic-id surface pending))))
 
 (defn- capture!
   "Record where the reader is now. Pre: the tracker is active and the reader
@@ -249,7 +252,7 @@
   [tracker]
   (let [{:keys [topic-id surface install stored restored-seq]} @tracker]
     (when (and install (not= restored-seq (:seq install)) (active? tracker))
-      (let [mem (get @!latest [topic-id surface])
+      (let [mem (or (resume/position topic-id surface) (get @!latest [topic-id surface]))
             done! #(swap! tracker assoc :restored-seq (:seq install))]
         (cond
           (input-since-install? tracker) (done!)

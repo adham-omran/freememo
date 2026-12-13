@@ -6778,6 +6778,20 @@ form[aria-busy="true"] {
     font-size: 13px;
     color: var(--color-text-primary);
 }
+.release-recovery {
+    margin: 10vh auto;
+    padding: var(--sp-4);
+    max-width: 42rem;
+}
+.release-recovery textarea {
+    width: 100%;
+    min-height: 40vh;
+    margin-block: var(--sp-3);
+}
+.banner--update {
+    background: var(--color-info-bg);
+    border-left-color: var(--color-primary);
+}
 .banner--danger {
     background: var(--color-danger-bg);
     border-left-color: var(--color-danger);
@@ -10819,4 +10833,62 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
     max-height: 240px;
     border: 1px solid var(--color-border);
     border-radius: var(--radius-sm);
+}
+
+/* What’s new */
+.nav-rail__dot.whats-new-dot {
+    min-width: 8px;
+    height: 8px;
+    padding: 0;
+    top: 3px;
+    right: 6px;
+}
+.modal-content.whats-new {
+    width: min(640px, 95vw);
+    max-height: min(85vh, 800px);
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+.whats-new__header,
+.whats-new__actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 20px;
+    flex: none;
+}
+.whats-new__header { border-bottom: 1px solid var(--color-border-light); }
+.whats-new__header h1 { margin: 0 auto 0 0; font-size: 17px; }
+.whats-new__header > svg,
+.whats-new__entry a { color: var(--color-primary-text); }
+.whats-new__body {
+    padding: 20px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+    line-height: 1.55;
+    font-size: 14px;
+}
+.whats-new__entry + .whats-new__entry {
+    padding-top: 20px;
+    margin-top: 20px;
+    border-top: 1px solid var(--color-border-light);
+}
+.whats-new__entry .whats-new__date {
+    margin: 0;
+    font-size: 13px;
+    color: var(--color-text-secondary);
+    font-weight: 500;
+}
+.whats-new__entry h3 { font-size: 15px; margin: 12px 0 6px; }
+.whats-new__entry ul { margin: 0; padding-inline-start: 20px; }
+.whats-new__entry li + li { margin-top: 8px; }
+.whats-new__entry p { margin-block: 6px; }
+.whats-new__entry pre { white-space: pre-wrap; }
+.whats-new__actions {
+    justify-content: flex-end;
+    border-top: 1px solid var(--color-border-light);
+    font-size: 13px;
 }

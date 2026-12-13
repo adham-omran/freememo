@@ -260,6 +260,9 @@
   git-commit-sha
   (or (:git-commit (load-edn (io/resource "electric-manifest.edn"))) "dev"))
 
+(defonce electric-version
+  (or (:hyperfiddle/electric-user-version (load-edn (io/resource "electric-manifest.edn"))) "dev"))
+
 (defn git-commit
   "Short git SHA of the running build, for the Settings → About readout.
    Returns \"dev\" outside a built artifact."

@@ -2751,6 +2751,12 @@
   ;; stream on.
   (Executors/newFixedThreadPool 4))
 
+(defn running? []
+  (boolean
+    (some (fn [^java.util.concurrent.ThreadPoolExecutor pool]
+            (or (pos? (.getActiveCount pool)) (seq (.getQueue pool))))
+      [assistant-run-executor side-run-executor])))
+
 (defn new-side-thread
   "The empty state of a side question about `passage`, a quote from the answer
    `message-id`."

@@ -21,6 +21,7 @@
    #?(:clj hyperfiddle.electric.impl.lang3)
    #?(:cljs [hyperfiddle.electric-client3 :as electric-client])
    #?(:cljs [freememo.client-boot :as client-boot])
+   #?(:cljs [freememo.update-client :as update-client])
 
    #?(:clj clojure.edn)
    #?(:clj clojure.java.io)
@@ -29,6 +30,9 @@
    #?(:clj [freememo.logging :as logging])
    #?(:clj [freememo.db :as db])
    #?(:clj [freememo.api :as api])
+   #?(:clj [freememo.assistant :as assistant])
+   #?(:clj [freememo.release-sessions :as releases])
+   #?(:clj [freememo.sync-client :as sync-client])
    #?(:clj [freememo.auth :as auth])
    #?(:clj [freememo.google-oauth :as google-oauth])
    #?(:clj [freememo.shell :as shell])
@@ -205,6 +209,9 @@
 
        ;; Initialize database
        (db/setup-schema)
+       (releases/set-worker-check!
+         #(or (assistant/running?)
+              (and (peer/local-install?) (= :syncing (sync-client/sync-state)))))
 
        ;; Activity monitor: keeps in-flight server-owned rows fresh. Must follow
        ;; setup-schema — it queries `activities`. Requiring this namespace is also
@@ -232,6 +239,7 @@
            (wrap-not-modified)
            (wrap-ensure-cache-bust-on-server-deployment)
            (electric-ring/wrap-electric-websocket (fn [ring-request] (freememo.main/electric-boot ring-request)))
+           (releases/wrap-tabs)
            (electric-ring/wrap-reject-stale-client config) ; ensures electric client and servers stays in sync.
            (wrap-api-routes)
            (wrap-multipart-params)
@@ -292,8 +300,10 @@
      ;; `boot!` supplies both continuations. Calling the wrapped task with no
      ;; arguments instead leaves them undefined, which discards every client
      ;; failure — see `freememo.client-boot`.
+     (reset! client-boot/!before-disconnect update-client/disconnected!)
+     (update-client/pin-api! electric-client/ELECTRIC_USER_VERSION)
      (client-boot/boot!
-       (electric-client/reload-when-stale ; hard-reload the page to fetch new assets when a new server version is deployed
+       (update-client/reload-when-safe
          (freememo.main/electric-boot nil)))))  ; boot client-side Electric process
 
 

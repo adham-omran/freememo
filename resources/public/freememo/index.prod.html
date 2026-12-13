@@ -71,7 +71,7 @@
 	     first paint reflows the whole poem, and a stylesheet deferred to a
 	     route boundary would flash the fallback on every reader mount. -->
 	<link rel="stylesheet" href="/freememo/amiri.css">
-	<link rel="stylesheet" href="/freememo/index.css" type="text/css" media="screen" />
+	<link rel="stylesheet" href="/freememo/index.css$:freememo/build-query$" type="text/css" media="screen" />
 	<!-- Browsers take the SVG. Google Search takes no SVG favicon, so a
 	     crawler that reads this shell rather than freememo.crawler-page's
 	     document still finds the PNG. /favicon.ico is a static file for
@@ -126,7 +126,7 @@
 
 	<!-- Ensure cache busting on deployment – inject main.BUILD-HASH.js -->
 	<!-- $key$ is a template string. See src-prod/prod.cljc/wrap-prod-index-page -->
-	<script defer type="text/javascript" src="/freememo/$:hyperfiddle.client.module/main$"></script>
+	<script defer type="text/javascript" src="/freememo/$:hyperfiddle.client.module/main$$:freememo/build-query$"></script>
     </head>
     <body></body>
 </html>
