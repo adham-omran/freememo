@@ -659,6 +659,14 @@
    :no-cards "no cards pushed"
    :not-found "schedule is gone"})
 
+#?(:clj
+   (defn- document-plan [row]
+     {:title (or (:topics/doc_title row) "Untitled")
+      :root-topic-id (:study_schedules/root_topic_id row)
+      :chapter-name (:study_schedules/chapter_name row)
+      :first-page (:study_schedules/first_page row)
+      :last-page (:study_schedules/last_page row)}))
+
 (defn forecast
   "The whole forecast for one schedule (§1.1, §1.2, §5, §6).
 
@@ -713,6 +721,7 @@
              covered-today (:covered-today progress)
              reading-days (fc/coverage-window horizon lead)
              base {:schedule row
+                   :document (fc/document-link (document-plan row) pages)
                    :horizon-days horizon
                    ;; SIGNED, so the pane can say how long ago the target was.
                    ;; `:horizon-days` cannot: it is `days-until`'s floored count
@@ -876,14 +885,20 @@
       `:topics/doc_kind`: next.jdbc qualifies an aliased column by the table it
       was selected FROM, not by the alias. Reading a bare `:doc_title` returns
       nil, which renders as 'Untitled' with nothing in any log."
-     [rows]
-     (mapv (fn [r] {:id (:study_schedules/id r)
-                    :chapter-name (:study_schedules/chapter_name r)
+     [user-id rows]
+     ;; Share one ordered page inventory across all chapters of a book.
+     (let [roots (into #{} (keep #(when (:study_schedules/chapter_name %)
+                                    (:study_schedules/root_topic_id %))) rows)
+           books (into {} (for [root roots]
+                            [root (db/get-schedule-pages user-id root nil nil)]))]
+       (mapv (fn [r]
+               (let [plan (document-plan r)]
+                 (merge plan
+                   (fc/document-link plan (books (:root-topic-id plan)))
+                   {:id (:study_schedules/id r)
                     :start-known (:study_schedules/start_known r)
                     :start-covered (:study_schedules/start_covered r)
-                    :title (or (:topics/doc_title r) "Untitled")
                     :kind (:topics/doc_kind r)
-                    :root-topic-id (:study_schedules/root_topic_id r)
                     :target-date (:study_schedules/target_date r)
                     ;; SIGNED, and there is no floored count beside it. The
                     ;; sidebar card rendered `today` for every non-positive
@@ -892,17 +907,15 @@
                     ;; schedule that needs attention.
                     :days-to-target (signed-days-to-target
                                       (:study_schedules/target_date r))
-                    :first-page (:study_schedules/first_page r)
-                    :last-page (:study_schedules/last_page r)
                     :capacity (:study_schedules/daily_capacity r)
                     :theta (:study_schedules/theta r)
-                    :archived? (some? (:study_schedules/archived_at r))})
-       rows)))
+                    :archived? (some? (:study_schedules/archived_at r))})))
+         rows))))
 
 (defn list-archived-schedules
   "Archived schedules as display rows, for the sidebar's archived section."
   [_refresh user-id]
-  #?(:clj (display-rows (db/list-archived-study-schedules user-id))
+  #?(:clj (display-rows user-id (db/list-archived-study-schedules user-id))
      :cljs []))
 
 (defn restore-schedule!
@@ -926,7 +939,7 @@
    scope: it carries a `java.sql.Date` and an array column that mean nothing
    there."
   [_refresh user-id]
-  #?(:clj (display-rows (db/list-study-schedules user-id))
+  #?(:clj (display-rows user-id (db/list-study-schedules user-id))
      :cljs []))
 
 (defn root-schedule-pace
@@ -1010,18 +1023,10 @@
                  days (:days-to-target pick)]
              {:days-to-target days
               :pages-today (:pages-today (today-of inputs progress {}))
-              ;; The range is named in the tooltip whenever this document has
-              ;; more than one schedule. With two badges impossible — the
-              ;; toolbar shows one — the reader otherwise has no way to tell
-              ;; WHICH schedule the face is about, and the wrong-schedule
-              ;; defect this selection fixes was invisible for that reason.
               :tooltip (str (fc/pace-phrase state (:delta p))
                          ", target " (:study_schedules/target_date row)
-                         (when (< 1 (count rows))
-                           (str ", covers pages "
-                             (or (:study_schedules/first_page row) 1) "–"
-                             (or (:study_schedules/last_page row) "end")
-                             ", " (count rows) " schedules on this document")))}))))
+                         (when-let [context (fc/pace-context (document-plan row) page (count rows))]
+                           (str ", " context)))}))))
      :cljs nil))
 
 (defn schedule-summaries
@@ -1057,28 +1062,23 @@
          (let [inputs (schedule-inputs user-id row)
                progress (current-progress inputs)
                p (pace-of row inputs progress)]
-           {:id (:study_schedules/id row)
-            :title (or (:topics/doc_title row) "Untitled")
-            ;; The document this schedule is for, so the home view's card can
-            ;; open it. `display-rows` already projects it for the sidebar; the
-            ;; two views must offer the same destination.
-            :root-topic-id (:study_schedules/root_topic_id row)
-            :next-page-number (:page-number (first (remove :done? (:pages inputs))))
-            :target-date (:study_schedules/target_date row)
-            :days-to-target (signed-days-to-target (:study_schedules/target_date row))
-            :status (:status inputs)
-            :status-label (get forecast-status-labels (:status inputs))
-            :pace-state (fc/pace-state (:delta p))
-            :pace-phrase (fc/pace-phrase (fc/pace-state (:delta p)) (:delta p))
-            :covered (:covered progress)
-            :known (:known progress)
-            :total (:total progress)
-            ;; Through `today-of`, not through its own split: that fn is the
-            ;; definition of 'pages today', and the home view must not answer
-            ;; the question differently from the tab it links to. The load is
-            ;; empty because this view shows no review column and projecting
-            ;; one would cost the 339 ms this fn exists to avoid.
-            :pages-today (:pages-today (today-of inputs progress {}))}))
+           (merge (fc/document-link (document-plan row) (:pages inputs))
+             {:id (:study_schedules/id row)
+              :target-date (:study_schedules/target_date row)
+              :days-to-target (signed-days-to-target (:study_schedules/target_date row))
+              :status (:status inputs)
+              :status-label (get forecast-status-labels (:status inputs))
+              :pace-state (fc/pace-state (:delta p))
+              :pace-phrase (fc/pace-phrase (fc/pace-state (:delta p)) (:delta p))
+              :covered (:covered progress)
+              :known (:known progress)
+              :total (:total progress)
+              ;; Through `today-of`, not through its own split: that fn is the
+              ;; definition of 'pages today', and the home view must not answer
+              ;; the question differently from the tab it links to. The load is
+              ;; empty because this view shows no review column and projecting
+              ;; one would cost the 339 ms this fn exists to avoid.
+              :pages-today (:pages-today (today-of inputs progress {}))})))
        (db/list-study-schedules user-id))
      :cljs []))
 
