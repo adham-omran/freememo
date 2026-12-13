@@ -151,7 +151,7 @@
 (deftest chapter-links-distinguish-the-reading-destination-from-work-left
   (let [pages [{:page-number 4} {:page-number 25 :done? true} {:page-number 26} {:page-number 27}]
         link (fc/document-link estuaries pages)]
-    (is (= "Estuaries · Coastal Ecology · pages 25–59" (:title link)))
+    (is (= "Estuaries in Coastal Ecology, pages 25–59" (:title link)))
     (is (= 91 (:root-topic-id link)))
     (is (= 26 (:document-page link) (:next-page-number link)))
     (let [complete (fc/document-link estuaries (mapv #(assoc % :done? true) pages))]
@@ -167,12 +167,12 @@
                  :first-page 7 :last-page 26)
         plans [estuaries shores]
         label #(fc/pace-context (fc/pick-for-page plans %) % (count plans))]
-    (is (= "Rocky shores · Coastal Ecology · pages 7–26, 2 schedules on this document"
+    (is (= "Rocky shores in Coastal Ecology, pages 7–26, 2 schedules on this document"
           (label 26)))
-    (is (= "Estuaries · Coastal Ecology · pages 25–59, 2 schedules on this document"
+    (is (= "Estuaries in Coastal Ecology, pages 25–59, 2 schedules on this document"
           (label 27)))
     (is (= (label 26) (label 6)))
-    (is (= "Estuaries · Coastal Ecology · pages 25–59"
+    (is (= "Estuaries in Coastal Ecology, pages 25–59"
           (fc/pace-context estuaries 60 1)))
     (is (= "covers pages 101–end" (fc/pace-context second-half 99 1)))
     (is (nil? (fc/pace-context second-half 101 1)))
@@ -195,7 +195,7 @@
              :study_schedules/daily_capacity 30 :study_schedules/start_covered 1
              :study_schedules/target_date (str (java.time.LocalDate/now))}
         pages [{:page-number 25 :done? true} {:page-number 26 :done? false}]
-        title "Estuaries · Coastal Ecology · pages 25–26"]
+        title "Estuaries in Coastal Ecology, pages 25–26"]
     (with-redefs [db/list-study-schedules (constantly [row])
                   db/list-archived-study-schedules (constantly [(assoc row :study_schedules/archived_at 1)])
                   db/get-study-schedule (constantly row)
