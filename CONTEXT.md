@@ -101,6 +101,17 @@ it. A topic with no parent is its own Source Document. A Material can name a
 Source Document or a topic inside one.
 _Avoid_: Material, root, book, document (alone)
 
+**PDF Chapter**:
+A named run of consecutive pages in one PDF **Source Document**. Its first
+and last pages are positions in the PDF, counting the first page as 1, even
+when the printed numbers differ.
+_Avoid_: File, extract, **Block**
+
+**Document Schedule**:
+A plan to study a PDF **Source Document** or a range of its pages by a target
+date. Several Document Schedules can cover the same Source Document.
+_Avoid_: **Learn Session**, curriculum schedule
+
 **Parent Topic**:
 The topic directly above a topic in its tree. For a topic one level down, the
 Parent Topic is also the Source Document.
