@@ -19,6 +19,10 @@
    [freememo.context-menu-surface :as menu-surface]
    [freememo.neoreader-kinds :as nrkinds]
    [freememo.tooltip :as tooltip]
+   [freememo.tape-table :as tape]
+   [freememo.command-bus :as bus]
+   [freememo.command-targets :as targets]
+   [freememo.commands :as commands]
    #?(:clj [freememo.db :as db])
    #?(:clj [freememo.topic-move :as topic-move])
    #?(:clj [freememo.user-state :as us])))
@@ -315,8 +319,107 @@
      :deletable? root?
      :neoreader-syncable? (boolean (and root? (nrkinds/syncable-kind? kind)))}))
 
+(defn selectable?
+  "True when the row of `subject` (a `tree-row-subject`) gets a checkbox.
+   A PDF page row does not: its place is fixed by its PDF, so it is not
+   draggable either (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D6)."
+  [subject]
+  (not= "page" (:topic-kind subject)))
+
+(defn shown-selection-counts
+  "How many of the selected topic ids the flattened rows show, and how many
+   they do not (a filter or a collapsed parent hides them). Runs on the
+   server over the whole list, so only two numbers cross on a filter
+   keystroke, and the id set crosses only when the Row Selection changes.
+   Post: {:shown n :hidden m}, n + m = (count selected-ids)."
+  [flat-rows selected-ids]
+  (let [shown (if (seq selected-ids)
+                (let [ids (tree-row-ids flat-rows)]
+                  (count (filter #(contains? ids %) selected-ids)))
+                0)]
+    {:shown shown :hidden (- (count selected-ids) shown)}))
+
+(defn toggle-subject!
+  "Add the row of `subject` to the Row Selection in `!selection` (a map from
+   topic id to subject), or remove it if it is there. Returns nil."
+  [!selection subject]
+  (let [id (:topic-id subject)]
+    (swap! !selection #(if (contains? % id) (dissoc % id) (assoc % id subject))))
+  nil)
+
 ;; Badge helper — delegated to bibliography-form/topic-badge so wiki sources
 ;; render as "Wikipedia" via container-title even when topic.kind='web'.
+
+(defn refresh-subject!
+  "Replace the subject the Row Selection holds for a row with the row's
+   current one, when the row is selected and its facts changed since the tick
+   (a Mark done turns :status to \"done\"). The Batch Bar labels its buttons
+   from these subjects, so a shown row keeps them true. Returns nil."
+  [!selection subject]
+  (let [id (:topic-id subject)]
+    (swap! !selection #(if (and (contains? % id) (not= subject (get % id)))
+                         (assoc % id subject)
+                         %)))
+  nil)
+
+(def batch-command-ids
+  "The registry commands the Documents View's Batch Bar offers, in order.
+   No Generate cards: one click would start paid AI work on every selected
+   topic (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D2)."
+  [:mark-topic-done])
+
+(defn dispatch-batch!
+  "Run Batch Bar command `id` on the selected subjects that qualify, through
+   the command bus, so the server path is the context menu's. Reads the Row
+   Selection when it runs, never a value captured at render. The selection
+   stays after the action. Returns the dispatch result, or nil when no
+   subject qualifies."
+  [!selection id]
+  (let [row (first (targets/batch-actions commands/registry [id] (vec (vals @!selection))))]
+    (when (:show? row)
+      (bus/dispatch! id {:kind :topic :subjects (:subjects row) :surface {:origin :library}}
+        :button))))
+
+(e/defn DocumentSelectCell
+  "A Documents View row's first cell: the shared `tape/SelectCell`, or an
+   empty cell for a PDF page row (D6). Its own e/defn: DocumentRow is near the
+   bytecode limit."
+  [subject selected? !selection]
+  (e/client
+    (if (selectable? subject)
+      (do (tape/SelectCell (:title subject) selected?
+            (fn [] (toggle-subject! !selection subject)))
+          ;; Last, so its value is the body's (docs/electric-patterns.md,
+          ;; "Every Expression in a `let` Body Must Be Used").
+          (when selected? (refresh-subject! !selection subject)))
+      (dom/td (dom/props {:class "tape-cell-check" :role "cell"})))))
+
+(e/defn DocumentSelectHead
+  "The header's first cell, over the checkbox column. Empty until the
+   select-all checkbox lands (ticket 06 of the spec)."
+  []
+  (e/client
+    (dom/th (dom/props {:role "columnheader" :aria-label "Select"
+                        :class "library-th-check"}))))
+
+(e/defn DocumentBatchBar
+  "The Batch Bar over the Documents View's header row: \"N selected\", the
+   commands of `batch-command-ids` that reach at least one selected topic, and
+   Cancel. `hidden` is the server's count of selected topics the list does not
+   show now. Its own e/defn: DocumentTreeView is near the bytecode limit.
+   Pre: `!selection` holds a map from topic id to row subject, `selection`
+        is its watched value."
+  [!selection selection hidden]
+  (e/client
+    (tape/BatchBar (count selection) hidden (fn [] (reset! !selection {}))
+      (e/fn []
+        (dom/span
+          (dom/props {:class "library-batch-actions"})
+          (e/for [row (e/diff-by :id (targets/batch-actions commands/registry batch-command-ids
+                                       (vec (vals selection))))]
+            (when (:show? row)
+              (tape/BatchAction (:label row) false false
+                (fn [] (dispatch-batch! !selection (:id row)))))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; DocumentRow — extracted from DocumentTreeView so Electric's macroexpander
@@ -325,7 +428,8 @@
 ;; ---------------------------------------------------------------------------
 
 (e/defn DocumentRow [user-id navigate! row-dto i row-height
-                     toggle-row! !drag-src drag-src forbidden-range !drop-cmd]
+                     toggle-row! !drag-src drag-src forbidden-range !drop-cmd
+                     selection !selection]
   (e/client
     ;; The caller projects one bounded DTO on the server. Reading it here makes
     ;; one row payload cross instead of one reactive transfer per field.
@@ -339,8 +443,9 @@
           dismissed? (boolean dismissed?)
           [badge-text badge-color] (bibform/topic-badge kind source-container)
           open-topic! (fn [_] (navigate! :viewer (nav/nav-topic id :library)))
+          subject (tree-row-subject row-dto)
           ;; The row's context-menu target: the same rows the ⋯ button opens.
-          target (menu-surface/topic-row-target (tree-row-subject row-dto) :library)
+          target (menu-surface/topic-row-target subject :library)
           toggle-children! (fn [e]
                              (.stopPropagation e)
                              ;; No scroll anchoring needed — Scroll-window keys its reset
@@ -365,6 +470,8 @@
         ;; (plans/custom-context-menu.md 4.2.1). The tr is display:contents,
         ;; but events from its cells still bubble through it.
         (menu-surface/RowMenu target)
+        ;; Column 0: the Row Selection checkbox (empty on a PDF page row).
+        (DocumentSelectCell subject (contains? selection id) !selection)
         ;; Column 1: Document (arrow + badge + title)
         ;; --row-indent carries the depth indent as a custom property.
         ;; `.library-document-main` applies it as padding-left, and the phone
@@ -470,7 +577,8 @@
 
 (e/defn LibraryTableBody
   [request-key user-id navigate! row-height grid-cols
-   toggle-row! !scroll-node !drag-src drag-src !drop-cmd]
+   toggle-row! !scroll-node !drag-src drag-src !drop-cmd
+   selection !selection !hidden-selected]
   (e/client
     ;; Row ids of the last window, server-side, for row-motion/arrivals!.
     ;; Outside the region, so a refresh that remounts it keeps them.
@@ -553,6 +661,12 @@
                                     :max-height (str (* 10 row-height) "px")
                                     :position "relative" :scrollbar-gutter "stable"}})
                 (reset! !scroll-node dom/node)
+                ;; The Batch Bar's "M not in this list". The id set crosses
+                ;; when the Row Selection changes; a filter keystroke changes
+                ;; only flat-rows, on the server, and one number comes back.
+                (reset! !hidden-selected
+                  (let [selected-ids (set (keys selection))]
+                    (e/server (:hidden (shown-selection-counts flat-rows selected-ids)))))
                 (let [[offset limit] (Scroll-window row-height row-count dom/node
                                        {:overquery-factor 1.5
                                         :reset-key view-key})]
@@ -576,7 +690,8 @@
                                    (e/diff-by :id (tree-window flat-rows offset limit arrived)))]
                       (e/for [row-dto window]
                         (DocumentRow user-id navigate! row-dto (:pos row-dto) row-height
-                          toggle-row! !drag-src drag-src forbidden-range !drop-cmd)))))
+                          toggle-row! !drag-src drag-src forbidden-range !drop-cmd
+                          selection !selection)))))
                 (when (zero? row-count)
                   (dom/div
                     (dom/props {:class "library-document-empty" :role "status"})
@@ -630,14 +745,22 @@
                        sort-col sort-dir expansion]
           phone? (e/watch viewport/!phone?)
           row-height (if phone? 88 36)
-          grid-cols (if phone? "1fr" "1fr 70px 80px 80px 110px")
+          grid-cols (if phone? "1fr" "28px 1fr 70px 80px 80px 110px")
           !scroll-node (atom nil)
           ;; Drag-and-drop nesting state. LibraryTableBody finds the dragged
           ;; row's range in its rows; rows in it are invalid targets.
           !drag-src (atom nil)
           drag-src (e/watch !drag-src)
           !drop-cmd (atom nil)
-          drop-cmd (e/watch !drop-cmd)]
+          drop-cmd (e/watch !drop-cmd)
+          ;; The Row Selection: topic id → the row's context-menu subject,
+          ;; captured at the tick. Client only, never in the URL or the
+          ;; database. It lives as long as this view, and the Library page
+          ;; stays mounted behind other tabs, so a reload ends it.
+          !selection (atom {})
+          selection (e/watch !selection)
+          !hidden-selected (atom 0)
+          hidden-selected (e/watch !hidden-selected)]
             ;; These server values update client atoms as sibling statements.
             ;; Pending reads cannot suppress the table shell or its controls.
             (let [server-revision
@@ -671,57 +794,64 @@
 
               ;; Fixed header — sort headers are keyboard-operable (KeyActivate)
               ;; and expose aria-sort for the active column.
-              (dom/table
-                (dom/props {:class "library-table library-table-header"
-                            :role "presentation"
-                            :style {:width "100%" :display "grid" :grid-template-columns grid-cols :flex-shrink "0"}})
-                (dom/thead
-                  (dom/props {:role "rowgroup" :style {:display "contents"}})
-                  (dom/tr
-                    (dom/props {:role "row" :style {:display "contents"}})
-                    (let [th-style {:padding "8px 10px" :border-bottom "2px solid var(--color-border)"
-                                    :font-weight "600" :font-size "13px" :color "var(--color-text-primary)"
-                                    :cursor "pointer" :user-select "none"}
-                          arrow (fn [col] (when (= sort-col col) (if (= sort-dir :asc) " \u25B2" " \u25BC")))
-                          aria-sort (fn [col] (if (= sort-col col)
-                                                (if (= sort-dir :asc) "ascending" "descending")
-                                                "none"))
-                          sort-on! (fn [col dir] (fn [_] (reset! !sort-cmd [col dir])))
-                          sort-document! (sort-on! :document :asc)
-                          sort-done! (sort-on! :done :asc)
-                          sort-synced! (sort-on! :synced :asc)
-                          sort-added! (sort-on! :added :desc)]
-                      (dom/th
-                        (dom/props {:role "columnheader" :aria-sort (aria-sort :document)
-                                    :style (merge th-style {:text-align "left"})})
-                        (a11y/KeyActivate {} sort-document!)
-                        (dom/text (str "Document" (arrow :document)))
-                        (dom/On "click" sort-document! nil))
-                      (dom/th
-                        (dom/props {:role "columnheader" :aria-sort (aria-sort :done)
-                                    :style (merge th-style {:text-align "center" :padding "8px 6px"})})
-                        (a11y/KeyActivate {} sort-done!)
-                        (dom/text (str "Done" (arrow :done)))
-                        (dom/On "click" sort-done! nil))
-                      (dom/th
-                        (dom/props {:role "columnheader" :aria-sort (aria-sort :synced)
-                                    :style (merge th-style {:text-align "center" :padding "8px 6px"})})
-                        (a11y/KeyActivate {} sort-synced!)
-                        (dom/text (str "Synced" (arrow :synced)))
-                        (dom/On "click" sort-synced! nil))
-                      (dom/th
-                        (dom/props {:role "columnheader" :aria-sort (aria-sort :added)
-                                    :style (merge th-style {:text-align "right" :padding "8px 6px"})})
-                        (a11y/KeyActivate {} sort-added!)
-                        (dom/text (str "Added" (arrow :added)))
-                        (dom/On "click" sort-added! nil))
-                      (dom/th
-                        (dom/props {:role "columnheader"
-                                    :style (merge th-style {:text-align "right" :padding "8px 6px" :cursor "default"})})
-                        (dom/text "Actions"))))))
+              ;; The head frame is what the Batch Bar lies over, so opening it
+              ;; moves no row (tape-table/BatchBar).
+              (dom/div
+                (dom/props {:class "tape-table-head-frame library-head-frame"})
+                (dom/table
+                  (dom/props {:class "library-table library-table-header"
+                              :role "presentation"
+                              :style {:width "100%" :display "grid" :grid-template-columns grid-cols :flex-shrink "0"}})
+                  (dom/thead
+                    (dom/props {:role "rowgroup" :style {:display "contents"}})
+                    (dom/tr
+                      (dom/props {:role "row" :style {:display "contents"}})
+                      (let [th-style {:padding "8px 10px" :border-bottom "2px solid var(--color-border)"
+                                      :font-weight "600" :font-size "13px" :color "var(--color-text-primary)"
+                                      :cursor "pointer" :user-select "none"}
+                            arrow (fn [col] (when (= sort-col col) (if (= sort-dir :asc) " \u25B2" " \u25BC")))
+                            aria-sort (fn [col] (if (= sort-col col)
+                                                  (if (= sort-dir :asc) "ascending" "descending")
+                                                  "none"))
+                            sort-on! (fn [col dir] (fn [_] (reset! !sort-cmd [col dir])))
+                            sort-document! (sort-on! :document :asc)
+                            sort-done! (sort-on! :done :asc)
+                            sort-synced! (sort-on! :synced :asc)
+                            sort-added! (sort-on! :added :desc)]
+                        (DocumentSelectHead)
+                        (dom/th
+                          (dom/props {:role "columnheader" :aria-sort (aria-sort :document)
+                                      :style (merge th-style {:text-align "left"})})
+                          (a11y/KeyActivate {} sort-document!)
+                          (dom/text (str "Document" (arrow :document)))
+                          (dom/On "click" sort-document! nil))
+                        (dom/th
+                          (dom/props {:role "columnheader" :aria-sort (aria-sort :done)
+                                      :style (merge th-style {:text-align "center" :padding "8px 6px"})})
+                          (a11y/KeyActivate {} sort-done!)
+                          (dom/text (str "Done" (arrow :done)))
+                          (dom/On "click" sort-done! nil))
+                        (dom/th
+                          (dom/props {:role "columnheader" :aria-sort (aria-sort :synced)
+                                      :style (merge th-style {:text-align "center" :padding "8px 6px"})})
+                          (a11y/KeyActivate {} sort-synced!)
+                          (dom/text (str "Synced" (arrow :synced)))
+                          (dom/On "click" sort-synced! nil))
+                        (dom/th
+                          (dom/props {:role "columnheader" :aria-sort (aria-sort :added)
+                                      :style (merge th-style {:text-align "right" :padding "8px 6px"})})
+                          (a11y/KeyActivate {} sort-added!)
+                          (dom/text (str "Added" (arrow :added)))
+                          (dom/On "click" sort-added! nil))
+                        (dom/th
+                          (dom/props {:role "columnheader"
+                                      :style (merge th-style {:text-align "right" :padding "8px 6px" :cursor "default"})})
+                          (dom/text "Actions"))))))
+                (DocumentBatchBar !selection selection hidden-selected))
 
               (LibraryTableBody request-key user-id navigate! row-height grid-cols
-                toggle-row! !scroll-node !drag-src drag-src !drop-cmd)))))
+                toggle-row! !scroll-node !drag-src drag-src !drop-cmd
+                selection !selection !hidden-selected)))))
 
 
 ;; Legacy ContentsPage — no longer routed, kept for reference

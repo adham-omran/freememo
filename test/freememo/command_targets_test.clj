@@ -221,3 +221,43 @@
   (is (= "Undismiss topic and its extracts" (:label (commands/command :undismiss))))
   (is (= "Dismiss" (:menu-label (commands/command :dismiss))))
   (is (= "Undismiss" (:menu-label (commands/command :undismiss)))))
+
+(defn- topic-subject [id status]
+  {:topic-id id :root? true :dismissed? false :status status :deletable? true})
+
+(deftest batch-actions-act-on-the-subjects-that-qualify
+  (let [registry commands/registry
+        row (fn [subjects] (first (targets/batch-actions registry [:mark-topic-done] subjects)))]
+    (testing "D4: a mixed selection shows Mark done for the not-done subjects, with N of M"
+      (let [subjects [(topic-subject 1 "done") (topic-subject 2 "active")
+                      (topic-subject 3 "active") (topic-subject 4 "done")
+                      (topic-subject 5 "active")]
+            r (row subjects)]
+        (is (= :mark-topic-done (:id r)))
+        (is (true? (:show? r)))
+        (is (= [2 3 5] (mapv :topic-id (:subjects r))))
+        (is (= "Mark done 3 of 5" (:label r)))))
+    (testing "no subject qualifies: the command hides"
+      (let [r (row [(topic-subject 1 "done") (topic-subject 2 "done")])]
+        (is (false? (:show? r)))
+        (is (empty? (:subjects r)))))
+    (testing "every subject qualifies: the label has no \"of\""
+      (let [r (row [(topic-subject 1 "active") (topic-subject 2 "active")])]
+        (is (true? (:show? r)))
+        (is (= "Mark done" (:label r)))))
+    (testing "an empty selection shows nothing"
+      (is (false? (:show? (row [])))))
+    (testing "the rows keep the order of the command ids"
+      (is (= [:mark-topic-done :dismiss]
+             (mapv :id (targets/batch-actions registry [:mark-topic-done :dismiss]
+                         [(topic-subject 1 "active")])))))))
+
+(deftest the-context-menu-still-refuses-a-mixed-selection
+  (let [entry (commands/command :mark-topic-done)]
+    (is (not (targets/applicable? entry (topic-target (topic-subject 1 "done")
+                                          (topic-subject 2 "active")))))
+    (is (targets/applicable? entry (topic-target (topic-subject 1 "active")
+                                     (topic-subject 2 "active"))))))
+
+(deftest mark-topic-done-accepts-many-subjects
+  (is (= :many (:arity (commands/command :mark-topic-done)))))
