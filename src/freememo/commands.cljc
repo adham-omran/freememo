@@ -72,7 +72,7 @@
   {"flashcard" #{:card-mutations}
    "pin"       #{:pin-mutations}
    "setting"   #{:settings-refresh}
-   "document"  #{:card-mutations :tree-mutations :refresh}
+   "document"  #{:card-mutations :tree-mutations :refresh :schedule-mutations}
    "curriculum" #{:curriculum-mutations :schedule-mutations}
    "assistant-chat" #{:assistant-mutations}
    "question"  #{:kg-mutations}

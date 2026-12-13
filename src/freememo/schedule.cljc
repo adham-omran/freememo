@@ -927,7 +927,7 @@
   #?(:clj
      (try
        (db/restore-study-schedule! user-id schedule-id)
-       (cmd/bump-channels! user-id #{:schedule-mutations})
+       (cmd/bump-channels! user-id #{:schedule-mutations :queue-mutations})
        {:ok true}
        (catch Throwable e
          (log/log-error (str "[schedule] restore failed: " (.getMessage e)))
@@ -1185,7 +1185,7 @@
   #?(:clj
      (try
        (db/archive-study-schedule! user-id schedule-id)
-       (cmd/bump-channels! user-id #{:schedule-mutations})
+       (cmd/bump-channels! user-id #{:schedule-mutations :queue-mutations})
        {:ok true}
        (catch Throwable e
          (log/log-error (str "[schedule] archive failed: " (.getMessage e)))
