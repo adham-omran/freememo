@@ -37,6 +37,32 @@
     (testing "a repeated id is kept once, and an id with no ancestor entry stays"
       (is (= [4 6] (topmost [4 4 6] {4 []}))))))
 
+(deftest a-partial-failure-names-how-many-topics-changed
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D13: the
+  ;; action is not all-or-nothing, so a failure after some writes landed says
+  ;; how many. Database-free.
+  (let [message #'freememo.target-commands/partial-failure-message]
+    (testing "with no earlier write the message is the write's own error"
+      (is (= "That topic is not available."
+             (message :dismiss 0 5 "That topic is not available.")))
+      (is (= "Could not mark the topic done."
+             (message :mark-topic-done 0 3 "Could not mark the topic done."))))
+    (testing "after some writes landed it names both counts"
+      (is (= "Dismissed 3 of 5 topics. Could not dismiss the next one."
+             (message :dismiss 3 5 "That topic is not available.")))
+      (is (= "Undismissed 2 of 4 topics. Could not undismiss the next one."
+             (message :undismiss 2 4 "That topic is not available.")))
+      (is (= "Marked 1 of 3 topics done. Could not mark the next one done."
+             (message :mark-topic-done 1 3 "Could not mark the topic done.")))
+      (is (= "Set the priority of 4 of 6 topics. Could not set the next one."
+             (message :set-topic-priority 4 6 "Could not set the priority.")))
+      (is (= "Moved 1 of 2 topics to top level. Could not move the next one."
+             (message :move-topic-to-top-level 1 2 "Could not move the topic."))))
+    (testing "a single-subject command never says \"of\""
+      (doseq [command [:dismiss :undismiss :mark-topic-done :set-topic-priority
+                       :move-topic-to-top-level]]
+        (is (= "Could not do it." (message command 0 1 "Could not do it.")))))))
+
 (defn- db-up? []
   (try (jdbc/execute-one! db/ds ["SELECT 1"]) true (catch Exception _ false)))
 
@@ -150,6 +176,28 @@
         (is (not-any? dismissed? [root child grandchild]))
         (is (= 1 (repetitions root "undismiss")))
         (is (zero? (repetitions child "undismiss")))))))
+
+(defn- status [id] (:status (one "SELECT status FROM topics WHERE id = ?" id)))
+
+(deftest ^:db a-mark-done-that-fails-midway-says-how-many-changed
+  ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D13, story 26.
+  (with-two-users [owner _other first-topic]
+    (let [second-topic (new-topic! owner "Second")
+          third-topic (new-topic! owner "Third")
+          real-done! db/done-topic!
+          three {:kind :topic :subjects [{:topic-id first-topic}
+                                         {:topic-id second-topic}
+                                         {:topic-id third-topic}]}
+          outcome (with-redefs [db/done-topic! (fn [uid id]
+                                                 (when-not (= id second-topic)
+                                                   (real-done! uid id)))]
+                    (run! owner :mark-topic-done three))]
+      (is (false? (:ok? outcome)))
+      (is (= "Marked 1 of 3 topics done. Could not mark the next one done."
+             (:error outcome)))
+      (is (= "done" (status first-topic)) "the write before the failure stays")
+      (is (not= "done" (status second-topic)))
+      (is (not= "done" (status third-topic)) "no write runs after the failure"))))
 
 (deftest ^:db one-priority-command-sets-every-subject
   ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D1, story 19.

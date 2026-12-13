@@ -63,27 +63,86 @@
                    (distinct))
       topics)))
 
+(def ^:private partial-wording
+  "Per command, how a partial failure names what landed and what did not:
+   `landed` is `(fn [n asked])` and `next` is the sentence for the failed
+   write."
+  {:dismiss {:landed #(str "Dismissed " %1 " of " %2 " topics.")
+             :next "Could not dismiss the next one."}
+   :undismiss {:landed #(str "Undismissed " %1 " of " %2 " topics.")
+               :next "Could not undismiss the next one."}
+   :mark-topic-done {:landed #(str "Marked " %1 " of " %2 " topics done.")
+                     :next "Could not mark the next one done."}
+   :set-topic-priority {:landed #(str "Set the priority of " %1 " of " %2 " topics.")
+                        :next "Could not set the next one."}
+   :move-topic-to-top-level {:landed #(str "Moved " %1 " of " %2 " topics to top level.")
+                             :next "Could not move the next one."}})
+
+(defn- partial-failure-message
+  "The refusal text for `command` when a write failed after `landed` of
+   `asked` writes landed
+   (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D13).
+   Pre : 0 <= landed < asked; `error` is the failed write's own message.
+   Post: `error` when nothing landed, which is always so for one subject.
+         Else a sentence naming both counts and one about the failed write."
+  [command landed asked error]
+  (if (zero? landed)
+    error
+    (let [wording (get partial-wording command
+                       {:landed #(str "Changed " %1 " of " %2 " topics.")
+                        :next "Could not change the next one."})]
+      (str ((:landed wording) landed asked) " " (:next wording)))))
+
+(defn- run-until-failure
+  "Run `f` on each of `topics` in order, stopping at the first write that
+   fails: a result `failure` maps to an error string, or a throw.
+   Post: {:results [...]} for every landed write, plus :error (the failed
+         write's message, nil for a throw) and :thrown when one failed."
+  [topics f failure]
+  (reduce (fn [acc topic]
+            (let [[result thrown] (try [(f topic) nil]
+                                       (catch Exception e [nil e]))
+                  error (when-not thrown (failure result))]
+              (if (or thrown error)
+                (reduced (assoc acc :failed? true :error error :thrown thrown))
+                (update acc :results conj result))))
+    {:results []}
+    topics))
+
 (defn- each-owned!
-  "Run `f` on each subject topic `user-id` owns. A subject it does not own
-   refuses the whole command before anything runs.
+  "Run `f` on each subject topic `user-id` owns, in order. A subject it does
+   not own refuses the whole command before anything runs.
+   `command` is the registry id, which words a partial failure.
    `failure`, when given, is `(fn [result])` returning an error string for a
-   result that means the write did not land, else nil. The first error fails
-   the command.
+   result that means the write did not land, else nil. The first failure
+   stops the run, and writes that landed before it stay: the action is not
+   all-or-nothing (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md
+   D13). The refusal then says how many topics changed. A throw with no
+   earlier write propagates, so the dispatcher reports it as before.
    `narrow`, when given, is `(fn [topics])` choosing the topics `f` runs on,
    such as `topmost-topics`. It runs after the ownership check, so every
    subject in the payload is checked.
    Post: {:ok? true :results [...]} or a refusal."
-  ([user-id payload f] (each-owned! user-id payload f (constantly nil)))
-  ([user-id payload f failure] (each-owned! user-id payload f failure identity))
-  ([user-id payload f failure narrow]
+  ([user-id payload command f] (each-owned! user-id payload command f (constantly nil)))
+  ([user-id payload command f failure]
+   (each-owned! user-id payload command f failure identity))
+  ([user-id payload command f failure narrow]
    (let [ids (subject-ids payload)
          topics (mapv #(owned-topic user-id %) ids)]
      (if (or (empty? ids) (some nil? topics))
        (refuse "That topic is not available.")
-       (let [results (mapv f (narrow topics))]
-         (if-some [error (some failure results)]
-           (refuse error)
-           {:ok? true :results results}))))))
+       (let [chosen (narrow topics)
+             {:keys [results failed? error thrown]} (run-until-failure chosen f failure)
+             landed (count results)]
+         (cond
+           (not failed?) {:ok? true :results results}
+           (and thrown (zero? landed)) (throw thrown)
+           :else
+           (do (when thrown
+                 (log/log-error (str "target command " command " failed after "
+                                     landed " of " (count chosen) " topics: "
+                                     (ex-message thrown))))
+               (refuse (partial-failure-message command landed (count chosen) error)))))))))
 
 (defn- enc-key-for
   "The key that decrypts `user-id`'s stored API keys — the value the session
@@ -111,7 +170,7 @@
 ;; that no-op with the same nil as a rejected move. So it is skipped here as a
 ;; success, and a nil from `move-topic!` means the move really did not land.
 (defmethod opt/run-command! :move-topic-to-top-level [user-id {:keys [payload]}]
-  (each-owned! user-id payload
+  (each-owned! user-id payload :move-topic-to-top-level
     (fn [topic]
       (if (nil? (:topics/parent_id topic))
         ::already-top-level
@@ -127,13 +186,13 @@
 
 (defmethod opt/run-command! :set-topic-priority [user-id {:keys [payload]}]
   (let [value (priority/normalize (:input payload))]
-    (each-owned! user-id payload
+    (each-owned! user-id payload :set-topic-priority
       (fn [topic]
         (db/update-topic-priority! user-id (review-unit-id topic) value))
       (fn [outcome] (when (= :denied outcome) "Could not set the priority.")))))
 
 (defmethod opt/run-command! :mark-topic-done [user-id {:keys [payload]}]
-  (each-owned! user-id payload
+  (each-owned! user-id payload :mark-topic-done
     (fn [topic]
       (if (= "page" (:topics/kind topic))
         ;; A page's completion lives on its PDF, keyed by page number: the
@@ -143,7 +202,7 @@
     (fn [done] (when-not done "Could not mark the topic done."))))
 
 (defn- set-dismissed! [user-id payload dismissed?]
-  (each-owned! user-id payload
+  (each-owned! user-id payload (if dismissed? :dismiss :undismiss)
     (fn [topic]
       (let [id (:topics/id topic)
             changed (if dismissed?
@@ -169,7 +228,7 @@
 ;; one undo brings a bulk Delete back
 ;; (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D3).
 (defmethod opt/run-command! :delete-topic [user-id {:keys [payload]}]
-  (let [outcome (each-owned! user-id payload identity (constantly nil) topmost-topics)]
+  (let [outcome (each-owned! user-id payload :delete-topic identity (constantly nil) topmost-topics)]
     (if (:ok? outcome)
       (if-let [staged (staged-delete/stage-deletions! user-id (mapv :topics/id (:results outcome)))]
         {:ok? true
