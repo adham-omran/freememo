@@ -141,15 +141,36 @@ function arg (name, dflt) {
 
 let cacheDir
 
+// Maven Central answered HTTP 429 to the linux runner of the installers runs
+// of 2026-12-09 and 2026-12-13, and each run failed at the first try. A 429, a
+// 5xx or a network error gets another try. Retry-After sets the wait when it
+// is a number of seconds. Any other status fails at once.
+const DOWNLOAD_TRIES = 5
+
 async function download (url, file) {
   if (fs.existsSync(file)) return file
-  log(`downloading ${url}`)
-  const res = await fetch(url)
-  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`)
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file + '.part', Buffer.from(await res.arrayBuffer()))
-  fs.renameSync(file + '.part', file)
-  return file
+  for (let attempt = 1; ; attempt++) {
+    log(`downloading ${url}`)
+    let res, why
+    try {
+      res = await fetch(url)
+      why = `HTTP ${res.status}`
+    } catch (err) {
+      why = err.cause?.code || err.message
+    }
+    if (res?.ok) {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file + '.part', Buffer.from(await res.arrayBuffer()))
+      fs.renameSync(file + '.part', file)
+      return file
+    }
+    const again = !res || res.status === 429 || res.status >= 500
+    if (!again || attempt === DOWNLOAD_TRIES) throw new Error(`${url}: ${why}`)
+    const after = Number(res?.headers.get('retry-after'))
+    const wait = Math.min(after > 0 ? after : 10 * 2 ** (attempt - 1), 120)
+    log(`${why}. Try ${attempt + 1} of ${DOWNLOAD_TRIES} in ${wait} s`)
+    await new Promise(resolve => setTimeout(resolve, wait * 1000))
+  }
 }
 
 function checkHash (file, sha256) {
