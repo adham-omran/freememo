@@ -97,3 +97,80 @@
     (is (= (:chapters request) (:chapters saved)))
     (is (false? (:ok (confirmation/replay 7 skipping
                        {:user-id 7 :request replace-both :result {:ok true}}))))))
+
+(def textbook (assoc book :total 100 :pages (set (range 1 101))))
+(def corrected
+  (-> preview/initial-state
+    (preview/change-input {:text "7,25,60"})
+    (preview/step textbook 2 1)
+    (preview/correct textbook 2 {:included? false})
+    (preview/correct textbook 1 {:capacity "12" :override "2026-06-04"})
+    (assoc :finish "2026-06-10")))
+
+(deftest review-the-same-pages-and-dates-that-schedule-will-save
+  (let [{:keys [result proposal]} (preview/review textbook corrected "2026-06-01")]
+    (is (= [60 40 [[1 6] [26 59]]] ((juxt :selected :unassigned :gaps) result)))
+    (is (= [{:title "Chapter 1" :start 7 :end 25 :daily-capacity 12
+             :override "2026-06-04" :deadline "2026-06-04" :first-learn "2026-06-01"}
+            {:title "Chapter 3" :start 60 :end 100 :daily-capacity 30
+             :deadline "2026-06-10" :first-learn "2026-06-05"}]
+          (:chapters proposal)))
+    (is (:ok (confirmation/decide "2026-06-01" textbook
+               (assoc proposal :confirmation-id (str (random-uuid))))))))
+
+(deftest approve-only-resolved-new-plans
+  (let [exact {:id 8 :root 5 :start 7 :end 25}
+        whole {:id 9 :root 5 :start 1 :end nil}
+        pdf (assoc textbook :plans [whole exact])
+        propose #(-> (preview/review %1 %2 "2026-06-01") :proposal)
+        resolved (assoc corrected :choices {8 :keep 9 :archive})
+        proposal (propose pdf resolved)]
+    (is (= [whole exact] (:reviewed-plans proposal)))
+    (is (= {:ok true :kept [8] :archived [9]
+            :skipped [{:title "Chapter 1" :start 7 :end 25}]}
+          (select-keys (confirmation/decide "2026-06-01" pdf
+                         (assoc proposal :confirmation-id (str (random-uuid))))
+            [:ok :kept :archived :skipped])))
+    (is (nil? (propose pdf corrected)))
+    (is (nil? (propose pdf (preview/correct resolved pdf 3 {:included? false}))))
+    (is (nil? (propose (dissoc textbook :source-version) corrected)))
+    (doseq [state [(assoc corrected :finish "2026-05-31")
+                   (preview/change-input corrected {:text "1,2"})
+                   (preview/correct corrected textbook 1 {:title "A\nB"})
+                   (preview/correct corrected textbook 1 {:capacity "0"})
+                   (preview/correct corrected textbook 1 {:to "101"})]]
+      (is (nil? (propose textbook state))))))
+
+(deftest recover-exactly-the-confirmed-request
+  (let [proposal (:proposal (preview/review textbook corrected "2026-06-01"))
+        pending (preview/submit {} corrected proposal)
+        sent (:request pending)
+        recovered (clojure.edn/read-string (pr-str pending))
+        failed (preview/settle recovered {:ok false :error "Retry"})
+        changed (assoc proposal :choices {8 :archive})
+        receipt {:ok true :created [11 12]}]
+    (is (confirmation/valid-request? sent))
+    (is (= pending (preview/submit pending corrected changed)))
+    (is (= receipt (confirmation/replay 4 (:request recovered)
+                     {:user-id 4 :request sent :result receipt})))
+    (is (= corrected (:draft failed)))
+    (is (= sent (:request (preview/submit failed corrected proposal))))
+    (doseq [revision [changed (assoc proposal :source-version "replacement")
+                      (:proposal (preview/review textbook corrected "2026-06-02"))]]
+      (is (not= (:confirmation-id sent)
+            (get-in (preview/submit failed corrected revision) [:request :confirmation-id]))))
+    (let [done (preview/settle recovered receipt)]
+      (is (= done (preview/submit done corrected proposal))))))
+
+(deftest refreshed-review-keeps-corrections-but-requires-new-conflict-approval
+  (let [pdf (assoc textbook :plans [{:id 1 :root 5 :start 7 :end 25}])
+        state (assoc corrected :choices {1 :archive})
+        proposal (:proposal (preview/review pdf state "2026-06-01"))
+        session (preview/settle (preview/submit {} state proposal) {:ok false :error "Refresh"})]
+    (is (= {1 :archive} (:choices (preview/resume pdf session))))
+    (doseq [fresh [(assoc pdf :source-version "another")
+                   (assoc-in pdf [:plans 0 :end] 26)]]
+      (let [reopened (preview/resume fresh session)]
+        (is (empty? (:choices reopened)))
+        (is (= "26" (:from (nth (preview/draft fresh reopened) 2))))
+        (is (nil? (:proposal (preview/review fresh reopened "2026-06-01"))))))))

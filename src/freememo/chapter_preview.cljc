@@ -28,6 +28,9 @@
         error (cond
                 (:boundary-error row) (:boundary-error row)
                 (str/blank? title) "Enter a chapter name."
+                (or (> (count title) 500) (re-find #"[\x00-\x1F\x7F]" title)
+                    (not= title (str/trim title)))
+                "Use one line of up to 500 characters without surrounding spaces."
                 (not (and start end (<= 1 start total) (<= 1 end total)))
                 (str "Enter whole PDF pages from 1 to " total ".")
                 (> start end) "The end must be on or after the start."
@@ -418,3 +421,48 @@
         combined (when (seq loads) (fc/combined-daily-load loads))]
     {:statuses statuses :partial? (< (count loads) (count new))
      :daily-load combined :peak (when combined (fc/peak-daily-load combined))}))
+
+(defn review [book state today]
+  (let [draft (draft book state)
+        result (preview book draft (:choices state))
+        dates (plan-dates today (:finish state) (:covered book) (:new result))]
+    {:draft draft :result result :dates dates
+     :proposal
+     (when (and (:valid? dates) (empty? (:unresolved result)) (not (:pending state))
+             (pos-int? (:root book)) (not (str/blank? (:source-version book))))
+       (let [choices (into {} (map (juxt :id :choice)) (:intersections result))
+             plans (into {} (map (juxt :start identity)) (:chapters dates))]
+         (assoc (select-keys book [:root :source-version])
+           :finish (:finish state) :choices choices
+           :reviewed-plans (filterv #(contains? choices (:id %)) (:plans book))
+           :chapters
+           (mapv (fn [row]
+                   (merge (select-keys row [:title :start :end])
+                     (select-keys (plans (:start row)) [:override :deadline :first-learn :daily-capacity])))
+             (filter :included? (:rows result))))))}))
+
+(defn submit
+  "Freeze the reviewed values before dispatch. A retry of the same review
+   keeps its receipt key, even when the last attempt reported a write error."
+  [{:keys [phase request] :as session} state proposal]
+  (if (or (nil? proposal) (#{:saving :created} phase))
+    session
+    (assoc session :phase :saving :draft state :error nil
+      :request (if (= proposal (dissoc request :confirmation-id))
+                 request
+                 (assoc proposal :confirmation-id (str (random-uuid)))))))
+
+(defn settle [session result]
+  (if (:ok result)
+    (assoc session :phase :created :receipt result)
+    (assoc session :phase :review :error (:error result))))
+
+(defn resume [book {:keys [draft request]}]
+  (if-not draft
+    initial-state
+    (let [ids (set (keys (:choices request)))
+          reviewed (filterv #(ids (:id %)) (:plans book))]
+      (cond-> (dissoc draft :loading? :field)
+        (or (not= (:source-version request) (:source-version book))
+            (not= reviewed (:reviewed-plans request)))
+        (dissoc :choices)))))
