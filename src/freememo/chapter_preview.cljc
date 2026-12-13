@@ -179,7 +179,9 @@
 (defn change-input [{:keys [input edits pending] :as state} change]
   (let [next-input (merge (or pending input)
                      (if (:depth change) {:text ""} {:depth ""}) change)
-        protect? (or (:custom state) (seq edits) (and (seq (:text input)) (seq (:depth next-input))))
+        protect? (or (:custom state) (seq edits) (and (seq (:text input))
+                                                     (or (seq (:depth next-input))
+                                                         (not= (:mode input) (:mode next-input)))))
         touched (assoc state :touched? true)]
     (cond
       (= next-input input) (dissoc state :pending)

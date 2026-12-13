@@ -74,6 +74,12 @@
   (with-book
     (fn [user other {:keys [root] :as request}]
       (is (false? (:ok (schedule/create-chapters! other request))))
+      (doseq [[status dismissed] [["hidden" false] ["active" true]]]
+        (one "UPDATE topics SET status=?,dismissed=? WHERE id=?" status dismissed root)
+        (is (:error (schedule/chapter-inventory user root)))
+        (is (false? (:ok (schedule/create-chapters! user request))))
+        (is (empty? (schedule/list-schedules nil user))))
+      (one "UPDATE topics SET status='active',dismissed=false WHERE id=?" root)
       (one "UPDATE topic_files SET file_data=? WHERE topic_id=?" (.getBytes "%PDF-b") root)
       (is (false? (:ok (schedule/create-chapters! user request))))
       (let [updated (assoc request :source-version (:source-version (schedule/chapter-inventory user root)))]

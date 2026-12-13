@@ -16,18 +16,12 @@
             #?(:cljs [freememo.chapter-pages :as pages])
             #?(:cljs [freememo.vendor-libs :as vendor])
             [freememo.command-bus :as bus]
+            [freememo.context-menu-surface :as menu]
             [freememo.command-palette :as palette]
             [freememo.util :as util]
             [freememo.modal-shell :as modal]
             [freememo.pdf-viewer :as viewer]
-            #?(:clj [freememo.db :as db])))
-
-#?(:clj
-   (defn- available-pdf [user-id root]
-     (let [topic (db/get-topic-for-user user-id root)]
-       (when (and (= "pdf" (:topics/kind topic)) (nil? (:topics/parent_id topic))
-               (db/topic-file-exists? root))
-         topic))))
+            #?(:clj [freememo.chapter-store :as store])))
 
 (defn inventory [user-id root]
   #?(:clj
@@ -103,9 +97,9 @@
     (e/on-unmount run!)
     (t)))
 
-(defn open-document! [key !document]
+(defn open-document! [key digest !document]
   #?(:cljs
-     (pages/open! key @viewer/!loaded-doc-id @viewer/!pdf-doc
+     (pages/open! key @viewer/!loaded-doc-id @viewer/!pdf-doc digest
        #(-> (vendor/ensure! :pdf-js) (.then (fn [_] (.-pdfjsLib js/window))))
        #(reset! !document {:doc %})
        (fn [_] (reset! !document {:failed? true})))
@@ -116,7 +110,15 @@
              #(reset! !status :ready) (fn [_] (reset! !status :failed)))
      :clj (fn [] nil)))
 
-(e/defn PageImage [doc page zoom]
+(defn open-inspection-menu! [event subject inspect!]
+  ;; A draft has no schedule ID. Keep the browser's text-editing commands
+  ;; in the fields and never offer Viewer mutations on the preview canvas.
+  #?(:cljs (when-not (.closest (.-target event) "input,textarea")
+             (menu/open-menu! event {:kind :chapter-preview :subjects [subject]
+                                     :surface {:inspect! inspect!}})))
+  nil)
+
+(e/defn PageImage [doc page zoom inspect!]
   (let [!attempt (atom 0)]
     ;; A new request gets a fresh canvas. Unmount cancels the old PDF.js task
     ;; before any late result can become visible in the new frame.
@@ -127,6 +129,7 @@
         (dom/div
           (dom/props {:class "chapter-sheet" :tabindex 0
                       :role "region" :aria-label (str "Preview of PDF page " n)})
+          (dom/On "contextmenu" #(open-inspection-menu! % {:page n} inspect!) nil)
           (dom/element "canvas"
             (dom/props {:role "img" :aria-label (str "PDF page " n)
                         :hidden (not= status :ready)
@@ -169,7 +172,7 @@
               (dom/text (str (when n (str "PDF " n
                                         (when-let [label (page-label labels n)] (str " (" label ")"))
                                         " · ")) caption)))
-            (when n (PageImage doc n zoom))))))))
+            (when n (PageImage doc n zoom #(reset! !page start)))))))))
 
 (defn schedule-days []
   ;; Wake at local midnight, including on short and long daylight-saving days.
@@ -216,6 +219,8 @@
         last-label (page-label labels end)]
     (dom/div
       (dom/props {:class (str "chapter-row" (when current? " chapter-current"))})
+      (dom/On "contextmenu"
+        #(open-inspection-menu! % {:row id} (fn [] (swap! !state chapter/inspect id))) nil)
       (let [edits (e/amb
                     (forms/Checkbox! :included? included? :aria-label (str "Include " title))
                     (forms/Input! :title title :as :textarea :rows 1 :class "input" :dir "auto"
@@ -341,10 +346,11 @@
           (dom/p (dom/text (str "Kept " (count kept) " · Archived " (count archived)
                               (when (seq unresolved)
                                 (str " · Choose Keep or Archive for " (count unresolved) " remaining.")))))
-          (e/for-by :id [plan (filter :choice intersections)]
-            (dom/p (dom/text (str (if (= :keep (:choice plan)) "Keep " "Archive ")
-                               (or (:title plan) "PDF pages") " "
-                               (span-text [(:start plan) (:end plan)]) " · Due " (:deadline plan)))))
+          (dom/div
+            (e/for-by :id [plan (filter :choice intersections)]
+              (dom/p (dom/text (str (if (= :keep (:choice plan)) "Keep " "Archive ")
+                                 (or (:title plan) "PDF pages") " "
+                                 (span-text [(:start plan) (:end plan)]) " · Due " (:deadline plan))))))
           (when (empty? (:new result))
             (dom/p (dom/text "No new chapters remain."))))))))
 
@@ -377,7 +383,7 @@
     ;; Replace the forecast frame on edits, so a late reply cannot describe
     ;; another proposal. Keep the editable rows outside that frame.
     (e/for-by identity [[_day ranges] [[today request]]]
-      (let [estimates (first (e/as-vec (e/server (e/Offload #(estimate-reviews user-id root ranges)))))]
+      (let [estimates (peek (e/as-vec (e/server (e/Offload #(estimate-reviews user-id root ranges)))))]
         (dom/div
           (dom/props {:role "status"})
           (if (nil? estimates)
@@ -512,9 +518,11 @@
         (when (seq (:levels (:outline state)))
           (Action "Reset to outline" "Reset to outline" false
             #(swap! !state chapter/reset-outline)))
-        (e/for-by identity [[a b] holes]
-          (let [label (str "Add chapter " (span-text [a b]))]
-            (Action label label false #(swap! !state chapter/restructure book nil [:add a b])))))
+        (dom/div
+          (dom/props {:style {:display "contents"}})
+          (e/for-by identity [[a b] holes]
+            (let [label (str "Add chapter " (span-text [a b]))]
+              (Action label label false #(swap! !state chapter/restructure book nil [:add a b]))))))
       (dom/div
         (dom/props {:class "chapter-dates"})
         (dom/label
@@ -537,18 +545,21 @@
       (when valid?
         (Strip rows total (:id current) (set (:skipped result)))
         (dom/small (dom/text "The outline marks the chapter you’re inspecting. Stripes show pages left out.")))
-      (e/for-by :id [row (when current [current])]
-        (Divider !state book row (get rows (dec i)) (get rows (inc i)) valid?))
+      (dom/div
+        (e/for-by :id [row (when current [current])]
+          (Divider !state book row (get rows (dec i)) (get rows (inc i)) valid?)))
       (dom/div
         (dom/props {:class "chapter-panes"})
-        (when (and valid? current doc)
-          (e/for-by (juxt :id :start :end) [row [current]]
+        (dom/div
+          (dom/props {:style {:display "contents"}})
+          (e/for-by (juxt :id :start :end) [row (when (and valid? current doc) [current])]
             (Inspection doc book rows row (:labels (:outline state)))))
         (dom/div
-          (dom/props {:class "chapter-list"})
+          (dom/props {:class "chapter-list" :style {:grid-column (when-not (and valid? current doc) "1 / -1")}})
           (dom/p (dom/text "Include · Name · First PDF page · Last PDF page"))
-          (e/for [[index row] (e/diff-by (comp :id second) (map-indexed vector rows))]
-            (ChapterRow !state book index row (:labels (:outline state)) repairing? (= current row) (get by-id (:id row))))))
+          (dom/div
+            (e/for [[index row] (e/diff-by (comp :id second) (map-indexed vector rows))]
+              (ChapterRow !state book index row (:labels (:outline state)) repairing? (= current row) (get by-id (:id row)))))))
       (when valid?
         (Overlaps !state book result)
         (when (:valid? dates)
@@ -611,7 +622,7 @@
         {:keys [doc failed?]} (e/watch !document)
         total (physical-count doc (:total source))]
     (e/for-by identity [_attempt [(e/watch !attempt)]]
-      (let [dispose (open-document! key !document)]
+      (let [dispose (open-document! key (:pdf-digest source) !document)]
         (e/on-unmount dispose)))
     (dom/h4 (dom/text (str (:title source) " · " total (if (= total 1) " page" " pages"))))
     (when (and (nil? doc) (not failed?))
@@ -635,7 +646,7 @@
         created (remove #(skipped (:start %)) (:chapters (:request session)))]
     (dom/p
       (dom/props {:role "status" :tabindex -1})
-      (modal/focus-on-mount! dom/node)
+      (e/snapshot (modal/focus-on-mount! dom/node))
       (dom/text (str "Created " (count created) (if (= 1 (count created)) " schedule." " schedules.")
                   " Each chapter repeats independently in Learn.")))
     (dom/ul
@@ -665,21 +676,21 @@
           :undoing (dom/p (dom/props {:role "status"}) (dom/text "Undoing split…"))
           :undone (dom/p
                     (dom/props {:role "status" :tabindex -1})
-                    (modal/focus-on-mount! dom/node)
+                    (e/snapshot (modal/focus-on-mount! dom/node))
                     (dom/text "Split undone. Chapter reviews and page edits are preserved."))
           :saving (dom/p
                     (dom/props {:role "status" :tabindex -1})
-                    (modal/focus-on-mount! dom/node)
+                    (e/snapshot (modal/focus-on-mount! dom/node))
                     (dom/text "Creating chapter schedules… You can follow progress in Activity."))
           (do
             (when error
               (dom/p
                 (dom/props {:role "alert" :tabindex -1})
-                (modal/focus-on-mount! dom/node)
+                (e/snapshot (modal/focus-on-mount! dom/node))
                 (dom/text (str error " Review the refreshed preview before confirming again."))))
             (let [!attempt (atom 0)]
               (e/for-by identity [_attempt [(e/watch !attempt)]]
-                (let [source (e/server (e/Offload #(inventory user-id root)))]
+                (let [source (peek (e/as-vec (e/server (e/Offload #(inventory user-id root)))))]
                   (cond
                     (nil? source) (dom/p (dom/text "Checking pages…"))
                     (:error source)
@@ -781,10 +792,7 @@
 (defn schedule-source [user-id root]
   #?(:clj
      (try
-       (cond
-         (not (available-pdf user-id root)) :unavailable
-         (zero? (db/count-pages root)) :empty
-         :else :available)
+       (store/source-status user-id root)
        (catch Exception _ :unavailable))
      :cljs nil))
 
@@ -793,7 +801,7 @@
     ;; Eligibility belongs to this selection. The confirmed request outlives it.
     (e/for-by identity [root (when selected [selected])]
       (let [!dialog (dialog-atom user-id)
-            status (e/server (e/Offload #(schedule-source user-id root)))]
+            status (peek (e/as-vec (e/server (e/Offload #(schedule-source user-id root)))))]
         (case status
           :empty (dom/p (dom/text "This PDF has no schedulable pages."))
           :unavailable (dom/p (dom/text "This PDF is unavailable for splitting."))

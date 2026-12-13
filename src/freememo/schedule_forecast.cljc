@@ -856,7 +856,7 @@
                   (long (or (:id r) 0))])))
     first))
 
-(defn- plan-title [{:keys [chapter-name title first-page last-page]}]
+(defn plan-title [{:keys [chapter-name title first-page last-page]}]
   (if chapter-name
     (str chapter-name " · " title " · pages " first-page "–" last-page)
     title))

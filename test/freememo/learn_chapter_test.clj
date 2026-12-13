@@ -7,6 +7,13 @@
 
 (def shown {:item [:chapter 7] :topics/id 7 :bounds [7 24]})
 
+(deftest postpone-limits-apply-only-to-chapters
+  (is (= 366 (session/postpone-days nil "366")))
+  (is (= 2 (session/postpone-days nil "2.5")))
+  (is (= 365 (session/postpone-days shown "365")))
+  (doseq [text ["366" "0" "2.5" ""]]
+    (is (nil? (session/postpone-days shown text)))))
+
 (deftest chapter-next-stays-on-a-failed-page-save
   (let [writes (atom [])
         pending {:html "edited" :edit-id "edit" :edit-seq 9
