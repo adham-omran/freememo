@@ -2,7 +2,8 @@
   "The server keeps the frozen queue. The browser keeps its key, cursor and
    reading position. An update passes the key to the same tab only."
   (:require [freememo.navigation :as nav]
-            #?(:cljs [cljs.reader :as reader])))
+            #?(:clj [clojure.edn :as reader]
+               :cljs [cljs.reader :as reader])))
 
 (defonce !active (atom nil))
 (defonce !revision (atom 0))
@@ -13,15 +14,23 @@
 (defn- recent-key [user-id] (str "freememo.learn." user-id))
 (defn- session-key [user-id id] (str (recent-key user-id) "." id))
 
+(defn read-checkpoint
+  "Read browser-local progress for this account and queue, including legacy topics."
+  [user-id session-id s]
+  (let [{:keys [index total topic-id] :as checkpoint} (reader/read-string s)
+        item (get checkpoint :item [:topic topic-id])]
+    (when (and (= user-id (:user-id checkpoint)) (= session-id (:session-id checkpoint))
+               (nat-int? index) (pos-int? total) (< index total) (pos-int? topic-id)
+               (vector? item) (= 2 (count item))
+               (or (= item [:topic topic-id])
+                   (and (= :chapter (first item)) (pos-int? (second item)))))
+      checkpoint)))
+
 (defn- saved [user-id session-id]
   #?(:cljs
      (try
        (when-let [s (.getItem js/localStorage (session-key user-id session-id))]
-         (let [checkpoint (reader/read-string s)]
-           (when (and (= user-id (:user-id checkpoint)) (= session-id (:session-id checkpoint))
-                      (nat-int? (:index checkpoint)) (pos-int? (:total checkpoint))
-                      (< (:index checkpoint) (:total checkpoint)) (pos-int? (:topic-id checkpoint)))
-             checkpoint)))
+         (read-checkpoint user-id session-id s))
        (catch :default _ nil))))
 
 (defn offer [user-id _revision]
@@ -86,22 +95,26 @@
 (defn unmount! []
   (reset! !active nil))
 
-(defn checkpoint! [user-id request session-id index total topic-id]
+(defn- checkpoint-item [checkpoint]
+  ;; Checkpoints written before chapter support only named the viewed topic.
+  (get checkpoint :item [:topic (:topic-id checkpoint)]))
+
+(defn checkpoint! [user-id request session-id index total item topic-id]
   (let [checkpoint {:user-id user-id :session-id session-id
-            :index index :total total :topic-id topic-id}]
-    (persist! (if (= topic-id (:topic-id request))
+                    :index index :total total :item item :topic-id topic-id}]
+    (persist! (if (= item (checkpoint-item request))
                 (merge checkpoint (select-keys request [:positions :page]))
                 checkpoint))
     (swap! !revision inc))
   nil)
 
-(defn remember-page! [topic-id page]
-  (when (and (= topic-id (:topic-id @!active)) (pos-int? page)
+(defn remember-page! [item page]
+  (when (and item (= item (:item @!active)) (pos-int? page)
              (not= page (:page @!active)))
     (persist! (assoc @!active :page page))))
 
-(defn initial-page [request topic-id]
-  (when (and (= topic-id (:topic-id request)) (pos-int? (:page request)))
+(defn initial-page [request item]
+  (when (and (= item (checkpoint-item request)) (pos-int? (:page request)))
     (:page request)))
 
 (defn remember-position! [topic-id surface pos]
