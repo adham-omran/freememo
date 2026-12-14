@@ -505,18 +505,24 @@
              :commands #{}}]}
    {:slug "split-into-chapters"
     :title "Split into chapters"
-    :intro "Split a PDF into one PDF for each chapter. Each new PDF holds a copy of its pages and links to the original."
+    :intro "Split a PDF into one new PDF for each chapter. Each new PDF holds a copy of its pages, has its own row in Library and comes up in Learn on its own."
     :steps [{:label "Open the wizard"
-             :detail "Choose Split into chapters… in the PDF Viewer or in the command palette."
+             :detail "Choose Split into chapters… in the PDF Viewer or in the command palette. The wizard has three steps: How to split, Chapters and Confirm."
              :commands #{:split-chapters}}
             {:label "Choose how to split"
-             :detail "Split at the book's chapters, at pages that you type, or every N pages. Next stays off until the choice makes two parts or more."
+             :detail "Split at the book's chapters, at pages that you type, or every N pages. The book's chapters is the default when the PDF has an outline. Next stays off until the choice makes two parts or more."
              :commands #{}}
             {:label "Check the chapters"
-             :detail "Untick a part to leave it out. Rename a part. Choose Next, then Split into the number of PDFs that the button shows."
+             :detail "Each band is one part. Select a page to see it large. Choose Start a new part here to add a break, or Join with the part before to remove one. Fold a band, clear its checkbox to leave it out, or edit its name. The pages before the first chapter form Front matter, which is not selected."
+             :commands #{}}
+            {:label "Confirm the split"
+             :detail "Check the names and page counts. The note says how many cards and extracts stay on the original PDF. Choose Split into the number of PDFs that the button shows. The original PDF moves to dismissed, so it does not come up in Learn twice."
+             :commands #{}}
+            {:label "Find the new PDFs"
+             :detail "Each new PDF is in Library and in Learn, with the priority of the original. Each one links to the cards and extracts on the original. The copies count against your storage."
              :commands #{}}
             {:label "Undo the split"
-             :detail "Undo split deletes the new PDFs. Your work on the original stays there."
+             :detail "Choose Undo split on the last step, or in Action history for 12 hours. It deletes the new PDFs and restores the original. It stops, and names the PDF, if you made a card or extract in a new PDF."
              :commands #{}}]}
    {:slug "reading-schedule"
     :title "Planning a reading schedule"
