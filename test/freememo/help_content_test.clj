@@ -94,17 +94,8 @@
 
 (deftest a-command-opens-the-section-that-documents-it
   (is (= "studying-a-pdf" (help/slug-for-command :scan)))
-  (is (= "split-into-chapters" (help/slug-for-command :split-chapters)))
   (is (= "syncing-to-anki" (help/slug-for-command :anki-sync)))
   (is (nil? (help/slug-for-command :debit-credits))))
-
-(deftest searching-for-the-split-shows-planning-and-review-together
-  (let [guide (some #(when (= "split-into-chapters" (:slug %)) %)
-                (help/filter-sections "Split into chapters"))
-        text (str/join " " (map help/resolved-text (:steps guide)))]
-    (doseq [term ["New schedule" "One page later" "Keep" "Archive"
-                  "Create 2 schedules" "Undo split" "Next" "Postpone"]]
-      (is (str/includes? text term) term))))
 
 (deftest every-topic-kind-maps-to-a-section
   ;; plans/help-for-viewer-topic-kind.md 1.1, 5.1. A new kind joins

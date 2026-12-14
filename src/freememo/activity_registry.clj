@@ -433,10 +433,6 @@
     :progress-unit :bytes
     :phase-with-progress? true}
 
-   :split-chapters
-   {:label "Creating chapter schedules"
-    :tier :pushed :subject :none :work-key identity}
-
    ;; A failure with no run of its own: a queued command, a menu action, an
    ;; undo (plans/remove-toasts.md A-1). `activity/record-failure!` writes one
    ;; terminated row, so there is no state-key and nothing for the reporter to

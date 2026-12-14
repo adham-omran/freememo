@@ -23,7 +23,6 @@
             [freememo.schedule-forecast :as fc]
             [freememo.logging :as log]
             #?(:clj [freememo.db :as db])
-            #?(:clj [freememo.chapter-store :as chapters])
             #?(:clj [freememo.settings :as settings])
             #?(:clj [freememo.commands :as cmd])))
 
@@ -407,59 +406,6 @@
                      :due-day (when (and last-day (pos? ivl))
                                 (+ last-day (long (Math/round ivl))))}))]
        (fc/assign-first-review-days (vec rows) capacity))))
-
-#?(:clj
-   (defn- chapter-load [scheduler by-note origin cards {:keys [daily-capacity deadline]}]
-     (let [horizon (days-until deadline)
-           states (mapcat #(by-note (:anki-note-id %)) cards)]
-       (cond
-         (empty? cards) {:status :no-cards}
-         (some #(nil? (by-note (:anki-note-id %))) cards) {:status :incomplete}
-         ;; A refresh of another document cannot make these cards fresh.
-         (some #(let [stamp (:anki_card_states/updated_at %)]
-                  (or (nil? stamp) (< (inst-ms stamp) origin))) states) {:status :stale}
-         (> horizon max-horizon-days) {:status :limited}
-         :else
-         (let [projected (fc/project-cards scheduler
-                           (projection-cards by-note cards origin daily-capacity)
-                           {:horizon-days horizon})]
-           (if (some #(get-in % [:projected :capped?]) projected)
-             {:status :limited}
-             {:status :ok :daily-load (fc/daily-review-load projected)}))))))
-
-#?(:clj
-   (defn- chapter-cards [pages by-page {:keys [start end]}]
-     ;; A missing page invalidates this estimate even if its neighbors
-     ;; have fresh card data. An empty vector means a complete, cardless range.
-     (when (and (pos-int? start) (pos-int? end) (<= start end)
-             (< (- end start) (count pages)))
-       (let [numbers (range start (inc end))]
-         (when (every? pages numbers)
-           (into [] (mapcat (comp by-page pages)) numbers))))))
-
-(defn chapter-reviews
-  "Read one PDF and its selected cached notes once. Each proposed range
-   assigns its own backlog from today, independently of first Learn dates."
-  [user-id root plans]
-  #?(:clj
-     (let [cfg (db/get-anki-deck-config user-id)]
-       (if-let [deck (:anki_deck_configs/config cfg)]
-         (let [origin (start-of-today-ms)
-               scheduler (sf/scheduler-from-deck-config deck (or (:desiredRetention deck) 0.9))
-               pages (into {} (map (juxt :page-number :page-id))
-                       (db/get-schedule-pages user-id root nil nil))
-               by-page (group-by :page-id (db/get-schedule-cards user-id root))
-               ranges (into {} (map (juxt :id #(chapter-cards pages by-page %))) plans)
-               notes (distinct (map :anki-note-id (mapcat val ranges)))
-               states (db/get-anki-card-states user-id notes (:anki_deck_configs/fingerprint cfg))
-               by-note (group-by :anki_card_states/anki_note_id (vals states))]
-           (into {}
-             (for [{:keys [id] :as plan} plans]
-               [id (if-let [cards (ranges id)]
-                     (chapter-load scheduler by-note origin cards plan)
-                     {:status :unavailable})])))
-         (into {} (map (fn [plan] [(:id plan) {:status :no-config}]) plans))))
-     :cljs nil))
 
 #?(:clj
    (defn- known-at
@@ -1100,34 +1046,6 @@
   #?(:clj (db/get-schedule-range-anki-notes user-id schedule-id)
      :cljs {:note-ids [] :unpushed-card-count 0}))
 
-(defn chapter-inventory [user-id root]
-  #?(:clj (chapters/inventory user-id root) :cljs nil))
-
-(defn chapter-state [user-id schedule-id]
-  #?(:clj (chapters/state user-id schedule-id) :cljs nil))
-
-(defn create-chapters!
-  "Pass the session user separately. Submit only selected chapters, with
-   :source-version from chapter-inventory and a stable UUID string :confirmation-id.
-   Call in e/Offload. A :revised response needs renewed approval."
-  [user-id request]
-  #?(:clj
-     (let [result (try
-                    (chapters/create! user-id request range-progress)
-                    (catch Throwable e
-                      (log/log-error (str "[schedule] chapter confirmation failed: " (.getMessage e)))
-                      {:ok false :error "Could not confirm chapters. Retry with the same confirmation."}))]
-       ;; Maintenance cannot turn a committed receipt into a failed confirmation.
-       ;; Leave broad :refresh to the caller after it has consumed the result.
-       (when (:ok result)
-         (try
-           (cmd/bump-channels! user-id #{:schedule-mutations :queue-mutations :undo-mutations})
-           (db/prune-undo-log! db/ds user-id)
-           (catch Exception e
-             (log/log-error (str "[schedule] chapter post-commit failed: " (.getMessage e))))))
-       result)
-     :cljs nil))
-
 (defn create-schedule!
   "Create a schedule and freeze its starting known count (§6.2).
 
@@ -1162,28 +1080,17 @@
          {:ok false :error (.getMessage e)}))
      :cljs nil))
 
-(defn preview-chapter-edit [user-id schedule-id fields]
-  #?(:clj
-     (try
-       (chapters/preview-edit user-id schedule-id fields range-progress)
-       (catch Exception e
-         (log/log-error (str "[schedule] preview failed: " (.getMessage e)))
-         {:ok false :error "Could not measure chapter progress. Try again."}))
-     :cljs nil))
-
 (defn update-schedule!
   "Apply one lever (§6.6). Returns {:ok bool}."
   [user-id schedule-id fields]
   #?(:clj
      (try
        (let [row (db/get-study-schedule user-id schedule-id)
-             chapter? (some? (:study_schedules/chapter_name row))
-             result (cond
-                      chapter? (chapters/edit! user-id schedule-id fields range-progress)
-                      (and row (db/update-study-schedule! user-id schedule-id fields)) {:ok true}
-                      :else {:ok false :error "This schedule is unavailable."})]
+             result (if (and row (db/update-study-schedule! user-id schedule-id fields))
+                      {:ok true}
+                      {:ok false :error "This schedule is unavailable."})]
          (when (:ok result)
-           (cmd/bump-channels! user-id (cond-> #{:schedule-mutations} chapter? (conj :queue-mutations))))
+           (cmd/bump-channels! user-id #{:schedule-mutations}))
          result)
        (catch Throwable e
          (log/log-error (str "[schedule] update failed: " (.getMessage e)))
