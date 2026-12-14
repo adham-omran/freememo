@@ -8,6 +8,7 @@
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
    [freememo.doc-context :as dctx]
+   [freememo.chapter-origin-note :refer [ChapterOriginNote]]
    [freememo.hierarchy-side-panel :refer [HierarchySidePanel]]
    [freememo.right-side-panel :refer [RightSidePanel]]
    [freememo.pdf-pane :refer [PdfPane]]
@@ -445,6 +446,8 @@
           (binding [dctx/page-number current-page
                     dctx/on-layout-toggle! toggle-layout!]
             (PdfToolbar)))
+        (when (and is-pdf? pdf-root?)
+          (ChapterOriginNote user-id pdf-root-id))
 
         ;; THIRD BAR (Score only): pending-selection status + Add-card
         ;; dropdown; also hosts the notation-rect snapshot modal.

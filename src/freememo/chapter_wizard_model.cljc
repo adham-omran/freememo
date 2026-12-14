@@ -106,3 +106,19 @@
   "The selected parts as the server wants them."
   [st book]
   (mapv #(select-keys % [:from :to :name]) (selected-rows st book)))
+
+(defn work-on-original
+  "The cards and extracts that stay on the original for the selected rows.
+   `counts` is {page {:extracts n :cards m}}. Returns {:extracts :cards}."
+  [counts rows]
+  (let [pages (for [{:keys [from to]} rows, p (range from (inc to))] p)]
+    {:extracts (reduce + (map #(get-in counts [% :extracts] 0) pages))
+     :cards (reduce + (map #(get-in counts [% :cards] 0) pages))}))
+
+(defn work-note
+  "The Confirm note for `work`, or nil when there is none."
+  [{:keys [extracts cards]}]
+  (when (pos? (+ extracts cards))
+    (str cards (if (= 1 cards) " card" " cards") " and " extracts
+      (if (= 1 extracts) " extract" " extracts")
+      " stay on the original PDF. Each new PDF links to them.")))

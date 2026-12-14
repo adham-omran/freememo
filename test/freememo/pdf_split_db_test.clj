@@ -281,3 +281,40 @@
         (let [r (undo/undo-entry! user (:undo-id result))]
           (is (false? (:ok? r)))
           (is (= 3 (count (roots user)))))))))
+
+(defn- insert-card [_user topic-id root]
+  (:id (one "INSERT INTO flashcards(kind,question,answer,topic_id,root_topic_id)
+             VALUES ('basic',?,'a',?,?) RETURNING id" (str (random-uuid)) topic-id root)))
+
+(deftest original-counts-are-per-page-and-leave-out-staged-deletes
+  (with-book
+    (fn [user {:keys [root live request]}]
+      (let [page (fn [n] (:id (one "SELECT id FROM topics WHERE parent_id=? AND page_number=?" root n)))
+            nested (:id (one "INSERT INTO topics(user_id,parent_id,kind,title,is_extract)
+                              VALUES (?,?,'basic','Nested',true) RETURNING id" user live))
+            staged (:id (one "INSERT INTO topics(user_id,parent_id,kind,title,is_extract)
+                              VALUES (?,?,'basic','Staged',true) RETURNING id" user (page 4)))
+            _ (insert-card user (page 4) root)
+            _ (insert-card user nested root)
+            _ (insert-card user nested root)
+            _ (insert-card user (page 6) root)
+            _ (insert-card user root root)
+            _ (insert-card user staged root)
+            undo-id (:id (one "INSERT INTO undo_log(user_id,action_type,entity_type,entity_refs,snapshot)
+                               VALUES (?,'delete-document','document','[]'::jsonb,'{}'::jsonb) RETURNING id" user))
+            _ (one "UPDATE topics SET staged_delete_id=? WHERE id=?" undo-id staged)
+            counts (split/original-counts user root)]
+        (testing "page 4 has the live, dismissed and nested extracts and three cards"
+          (is (= {:extracts 3 :cards 3} (get counts 4))))
+        (testing "page 6 has one card, and a page with no work is absent"
+          (is (= {:extracts 0 :cards 1} (get counts 6)))
+          (is (nil? (get counts 5))))
+        (testing "cards on the PDF topic have no page"
+          (is (= #{4 6} (set (keys counts)))))
+        (testing "a chapter PDF reads the counts for its range"
+          (let [{[c] :created} (split/split! user (request [4 6 "Ch"]))]
+            (is (= {:original-id root :from 4 :to 6 :extracts 3 :cards 4}
+                   (split/chapter-note user c)))
+            (testing "no note when the original is gone"
+              (one "DELETE FROM topics WHERE id=?" root)
+              (is (nil? (split/chapter-note user c))))))))))

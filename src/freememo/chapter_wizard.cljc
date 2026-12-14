@@ -119,6 +119,8 @@
         (e/for-by :id [r chosen]
           (dom/li (dom/text (:name r))
             (dom/span (dom/props {:class "wz-muted"}) (dom/text (str " (" (w/page-count-label r) ")"))))))
+      (when-let [note (w/work-note (w/work-on-original (:counts book) chosen))]
+        (dom/p (dom/props {:role "note"}) (dom/text note)))
       (dom/p (dom/text (str (:title book) " moves to dismissed."))))))
 
 (e/defn UndoSplit
