@@ -102,20 +102,18 @@ Source Document or a topic inside one.
 _Avoid_: Material, root, book, document (alone)
 
 **PDF Chapter**:
-A named run of consecutive pages in one PDF **Source Document**. Its first
-and last pages are positions in the PDF, counting the first page as 1, even
-when the printed numbers differ. Split into chapters stores the name and
-range on one **Document Schedule** per selected chapter. Each has its own
-repetitions in Learn. The pages stay under the PDF, and the split creates
-no Library entry or Curriculum **Material**.
-_Avoid_: File, extract, **Block**
+A PDF **Source Document** that Split into chapters makes from a run of
+consecutive pages in an original PDF. It holds a copy of those pages and has
+its own Library row and its own place in Learn. It links to the original and
+to the original page where it starts. The split dismisses the PDF topic of
+the original. The cards and extracts stay on the original.
+_Avoid_: File, extract, **Block**, chapter schedule
 
 **Document Schedule**:
 A plan to study a PDF **Source Document** or a range of its pages by a target
 date. Several Document Schedules can cover the same Source Document.
-For a split, FreeMemo distributes chapter target dates over the time
-available. A target date is a reading deadline. Learn tracks when to
-repeat the chapter separately.
+A target date is a reading deadline. Learn tracks when to repeat the
+document separately.
 _Avoid_: **Learn Session**, curriculum schedule
 
 **Parent Topic**:
@@ -191,7 +189,7 @@ _Avoid_: Staged upload (outside code), pending import, draft import
 ## Learn
 
 **Learn Session**:
-A run of due topics and PDF Chapters that a user starts from the Learn page.
+A run of due topics that a user starts from the Learn page.
 The queue stays fixed from the start, even when the user resumes after an update.
 _Avoid_: Review session, study session, Learn page
 
@@ -204,7 +202,7 @@ _Avoid_: Subtree review, branch review
 **Next**:
 The action that saves the **Pending Edit**, advances the current item's
 repetition schedule when due and shows the next item in a Learn Session
-or **Subset Review**. For a PDF Chapter it advances only that chapter.
+or **Subset Review**.
 _Avoid_: Advance, skip
 
 **Done**:
@@ -226,8 +224,7 @@ _Avoid_: Background save, autosync
 
 **Topic View**:
 The part of the Learn Session screen that shows one topic, its body, its
-toolbars, its cards and the panes around it. For a PDF Chapter it opens
-the original PDF at the assigned range and identifies the chapter under review.
+toolbars, its cards and the panes around it.
 _Avoid_: Viewer (that is the page outside a Learn Session), reader, topic page
 
 ## Cards
