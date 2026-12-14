@@ -15,6 +15,7 @@
    [freememo.topic-kinds :as topic-kinds]
    [freememo.card-action-buttons :refer [CardActionButtons]]
    [freememo.article-split-dialog :refer [SplitArticleButton]]
+   [freememo.chapter-wizard :refer [SplitChaptersButton]]
    [freememo.content-toolbar-extract :refer [ExtractActions]]
    [freememo.anki-sync :refer [AnkiSyncButton]]
    [freememo.bibliography-toolbar :refer [DocumentMetaGroup]]
@@ -71,7 +72,9 @@
 
       (dom/div
         (dom/props {:class "toolbar-overflow-panel-action toolbar-overflow-bib"})
-        (SplitArticleButton))
+        (SplitArticleButton)
+        (when (and dctx/is-pdf? (not dctx/is-score?) dctx/pdf-has-file?)
+          (SplitChaptersButton)))
 
       (when (and dctx/focus-available? (not is-pdf?))
         (dom/button
@@ -254,7 +257,9 @@
 
               (dom/div
                 (dom/props {:class "toolbar-group toolbar-collapse-bib"})
-                (SplitArticleButton))
+                (SplitArticleButton)
+                (when (and dctx/is-pdf? (not dctx/is-score?) dctx/pdf-has-file?)
+                  (SplitChaptersButton)))
 
               (when (and dctx/focus-available? (not is-pdf?))
                 (FocusReaderToggle "toolbar-collapse-bib"))
