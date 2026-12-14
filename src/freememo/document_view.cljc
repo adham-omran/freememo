@@ -64,11 +64,7 @@
           ;; later flip must not re-navigate the viewer, which owns the cursor
           ;; from then on. On a first mount the two agree, because
           ;; DocumentViewState seeds !current-page from initial-page.
-          review-key (select-keys dctx/queue-ctx [:item :bounds])
-          mounted-item (e/snapshot review-key)
-          mounted-page (e/snapshot (or dctx/current-page dctx/initial-page 1))
-          resume-page (if (= mounted-item review-key)
-                        mounted-page dctx/initial-page)
+          resume-page (e/snapshot (or dctx/current-page dctx/initial-page 1))
           pdf-style (if top-bottom?
                       {:height (str top-split-pct "%")
                        :min-height "0" :overflow "hidden"}

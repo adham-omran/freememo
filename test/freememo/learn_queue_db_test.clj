@@ -150,7 +150,7 @@
            (:options (one "SELECT array_to_string(reloptions, ',') AS options
                            FROM pg_class WHERE relname = 'topics'"))))))
 
-(deftest legacy-session-resumes-only-its-owners-available-items
+(deftest saved-session-resumes-without-chapter-ids-or-unavailable-topics
   (when (db-up?)
     (db/setup-schema)
     (let [u (new-user!) other (new-user!)]
@@ -161,23 +161,20 @@
               d (add-topic! u {:priority 4})
               foreign (add-topic! other {})
               started (db/open-learn-session! u nil)
-              legacy (random-uuid)
-              request {:session-id (str legacy) :index 1}]
-          (is (= [[0 [:topic a]] [1 [:topic b]] [2 [:topic c]] [3 [:topic d]]]
-                (mapv (juxt :index :item) (:rows started))))
+              saved (random-uuid)
+              request {:session-id (str saved) :index 1}
+              indexed #(mapv (juxt :index :topics/id) (:rows %))]
+          (is (= [a b c d] (mapv :topics/id (:rows started))))
+          ;; Negative ids are chapter items that an older build saved.
           (one "INSERT INTO learn_session_queues (user_id, session_id, topic_ids)
-                VALUES (?, ?, ?)" u legacy (long-array [a b foreign c d]))
-          (db/update-topic-priority! u d 0)
+                VALUES (?, ?, ?)" u saved (long-array [a b -7 foreign c d]))
           (db/stage-topic-for-deletion! u b)
-          (add-topic! u {:priority 1})
           (let [before (mapv db/get-topic-history [a b c d foreign])
                 resumed (db/open-learn-session! u request)]
             (is (:missing? (db/open-learn-session! other request)))
-            (is (= 5 (:total resumed)))
-            (is (= [[3 [:topic c]] [4 [:topic d]]]
-                  (mapv (juxt :index :item) (:rows resumed))))
-            (is (= [[2 [:topic c]] [3 [:topic d]]]
-                  (mapv (juxt :index :item)
-                    (:rows (db/open-learn-session! u (assoc request :session-id (:session-id started)))))))
+            (is (= 6 (:total resumed)))
+            (is (= [[4 c] [5 d]] (indexed resumed)))
+            (is (= [[2 c] [3 d]]
+                  (indexed (db/open-learn-session! u (assoc request :session-id (:session-id started))))))
             (is (= before (mapv db/get-topic-history [a b c d foreign])))))
         (finally (cleanup! u) (cleanup! other))))))

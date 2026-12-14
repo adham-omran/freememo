@@ -224,131 +224,6 @@
           (is (= #{b whole} (archived user)))
           (is (= 2 (count (db/get-undo-entries user)))))))))
 
-(deftest learn-freezes-before-split-and-advances-one-chapter-once
-  (with-book
-    (fn [user other {:keys [root] :as request}]
-      (let [old (db/open-learn-session! user nil)
-            today (str (java.time.LocalDate/now))
-            [a b] (:created (schedule/create-chapters! user
-                              (-> request (assoc :finish today)
-                                (assoc-in [:chapters 1 :deadline] today)
-                                (assoc-in [:chapters 1 :first-learn] today))))
-            pdf-state #(select-keys (db/get-topic root)
-                         [:topics/priority :topics/status :topics/interval_days :topics/a_factor
-                          :topics/next_review_at :topics/last_review_at])
-            book (pdf-state)
-            history (db/get-topic-history root)
-            pages (db/get-schedule-pages user root nil nil)
-            [card] (db/insert-flashcards!
-                     [{:topic_id (:page-id (second pages)) :root_topic_id root
-                       :kind "basic" :question "What is a shore?" :answer "An edge of land."
-                       :anki_note_id 71}])
-            _ (db/upsert-anki-card-states! user
-                [{:anki_card_id 72 :anki_note_id 71 :flashcard_id card
-                  :interval_days 14 :reps 3 :config_fingerprint "fixture"}])
-            anki (db/get-anki-card-states user [71] "fixture")
-            sibling (schedule/chapter-state user b)
-            dates (mapv :target-date (schedule/list-schedules nil user))
-            shown (db/current-learn-item user [:chapter a])
-            fresh (db/open-learn-session! user nil)
-            resume #(db/open-learn-session! user {:session-id (:session-id %) :index 0})]
-        (is (= [[:topic root]] (mapv :item (:rows (resume old)))))
-        (is (= 3 (:due-today (db/get-queue-summary user)) (db/get-learning-queue-count user)))
-        (is (= #{[:topic root] [:chapter a] [:chapter b]} (set (map :item (:rows fresh)))))
-        (is (= (mapv :item (:rows fresh)) (mapv :item (:rows (db/get-learning-queue-ids user)))))
-        (is (= 2 (:page shown)))
-        (is (:skipped? (db/advance-chapter! other shown)))
-        (is (:changed (db/advance-chapter! user (assoc shown :bounds [1 1]))))
-        (is (= [] (db/chapter-history user a)))
-        (is (= 2.0 (:interval-days (db/advance-chapter! user shown))))
-        (is (:skipped? (db/advance-chapter! user shown)))
-        (is (= ["advance"] (mapv :event_type (db/chapter-history user a))))
-        (is (= 2.0 (:interval-days (schedule/chapter-state user a))))
-        (is (= (remove #(= [:chapter a] (:item %)) (:rows fresh)) (:rows (resume fresh))))
-        (is (= [] (db/chapter-history user b)))
-        (is (= sibling (schedule/chapter-state user b)))
-        (let [second-chapter (db/current-learn-item user [:chapter b])
-              first-state (schedule/chapter-state user a)
-              first-history (db/chapter-history user a)]
-          (is (:skipped? (db/postpone-chapter! other second-chapter 5)))
-          (is (:changed (db/postpone-chapter! user (assoc second-chapter :bounds [3 3]) 5)))
-          (is (= [] (db/chapter-history user b)))
-          (is (= {:postpone-days 5} (db/postpone-chapter! user second-chapter 5)))
-          (is (:skipped? (db/postpone-chapter! user second-chapter 5)))
-          (is (= ["postpone"] (mapv :event_type (db/chapter-history user b))))
-          (is (= (assoc sibling :due (str (.plusDays (java.time.LocalDate/parse today) 5)))
-                (schedule/chapter-state user b)))
-          (is (= first-state (schedule/chapter-state user a)))
-          (is (= first-history (db/chapter-history user a)))
-          (is (= [[:topic root]] (mapv :item (:rows (resume fresh))))))
-        (is (= dates (mapv :target-date (schedule/list-schedules nil user))))
-        (is (= pages (db/get-schedule-pages user root nil nil)))
-        (is (= #{72} (set (keys anki))))
-        (is (= anki (db/get-anki-card-states user [71] "fixture")))
-        (is (= book (pdf-state)))
-        (is (= history (db/get-topic-history root)))))))
-
-(deftest archived-and-unavailable-chapters-keep-their-last-review
-  (with-book
-    (fn [user _ {:keys [root] :as request}]
-      (let [[a b] (:created (schedule/create-chapters! user request))
-            item [:chapter a]
-            current #(db/current-learn-item user item)]
-        (is (= 2.0 (:interval-days (db/advance-chapter! user (current)))))
-        ;; Move the calendar past both deadlines and finish all pages.
-        (one "UPDATE study_schedules SET chapter_next_review_at=CURRENT_DATE-2,
-              target_date=CURRENT_DATE-1 WHERE user_id=?" user)
-        (one "UPDATE topics SET status='done' WHERE parent_id=?" root)
-        (let [state (schedule/chapter-state user a)
-              history (db/chapter-history user a)
-              sibling (schedule/chapter-state user b)
-              book (db/get-topic-history root)
-              shown (current)
-              session (db/open-learn-session! user nil)
-              resume #(db/open-learn-session! user {:session-id (:session-id session) :index 0})
-              check! (fn [expected]
-                       (is (= (count expected) (db/get-learning-queue-count user)
-                             (:due-today (db/get-queue-summary user))))
-                       (is (= expected (set (map :item (:rows (db/open-learn-session! user nil))))))
-                       (is (= (filter #(expected (:item %)) (:rows session)) (:rows (resume))))
-                       (when-not (expected item)
-                         (is (nil? (current)))
-                         (is (:skipped? (db/advance-chapter! user shown)))
-                         (is (:skipped? (db/postpone-chapter! user shown 5))))
-                       (is (= history (db/chapter-history user a))))
-              both #{item [:chapter b] [:topic root]}]
-          (is (= ["advance"] (mapv :event_type history)))
-          (check! both)
-          (is (:ok (schedule/archive-schedule! user a)))
-          (is (= #{b} (active user)))
-          (is (= #{a} (archived user)))
-          (check! (disj both item))
-          (is (= (assoc state :paused? true) (schedule/chapter-state user a)))
-          (is (:ok (schedule/restore-schedule! user a)))
-          (check! both)
-          (is (= book (db/get-topic-history root)))
-          (db/dismiss-topic! user root)
-          (check! #{})
-          (db/undismiss-topic! user root)
-          (check! both)
-          (one "UPDATE topics SET status='hidden' WHERE id=?" root)
-          (check! #{})
-          (one "UPDATE topics SET status='active' WHERE id=?" root)
-          (let [{:keys [entry-id]} (db/stage-topic-for-deletion! user root)]
-            (check! #{})
-            (is (empty? (active user)))
-            (db/restore-staged-document! user (db/get-undo-entry entry-id)))
-          (check! both)
-          (is (= #{a b} (active user)))
-          (is (= state (schedule/chapter-state user a)))
-          (is (= sibling (schedule/chapter-state user b)))
-          (is (= shown (current)))
-          (db/delete-topic-for-user! user root)
-          (is (empty? (active user)))
-          (is (empty? (:rows (resume))))
-          (is (nil? (schedule/chapter-state user a)))
-          (is (:skipped? (db/advance-chapter! user shown))))))))
-
 (deftest editing-a-reviewed-chapter
   (with-book
     (fn [user other {:keys [root finish] :as request}]
@@ -357,9 +232,7 @@
             plan #(get-in (schedule/forecast nil user a) [:schedule])
             original (:study_schedules/covered_baseline_at (plan))
             sibling (schedule/forecast nil user b)]
-        (is (:interval-days (db/advance-chapter! user (db/current-learn-item user [:chapter a]))))
-        (let [state (schedule/chapter-state user a)
-              history (db/chapter-history user a)]
+        (let [state (schedule/chapter-state user a)]
           (is (false? (:ok (schedule/update-schedule! other a {:chapter_name "Wrong"}))))
           (is (false? (:ok (edit! {:last_page nil}))))
           (is (false? (:ok (edit! {:last_page 5}))))
@@ -374,7 +247,6 @@
                              :study_schedules/start_covered])))
             (is (.after (:study_schedules/covered_baseline_at row) original)))
           (is (= state (schedule/chapter-state user a)))
-          (is (= history (db/chapter-history user a)))
           (is (= (:schedule sibling) (:schedule (schedule/forecast nil user b))))
           (is (= "Book" (:title (schedule/chapter-inventory user root))))
           (schedule/archive-schedule! user a)
@@ -389,9 +261,7 @@
             fresh (first created)
             states #(mapv (partial schedule/chapter-state user) [a b whole fresh])
             reverse! #(undo/undo-entry! user undo-id)]
-        (is (:interval-days (db/advance-chapter! user (db/current-learn-item user [:chapter fresh]))))
         (let [[kept _ _ reviewed :as before] (states)
-              history (db/chapter-history user fresh)
               execute! jdbc/execute-one!
               interrupted (atom false)]
           (is (false? (:ok? (undo/undo-entry! other undo-id))))
@@ -412,8 +282,7 @@
           (is (:nothing? (reverse!)))
           (is (= #{a b whole} (active user)))
           (is (= #{fresh} (archived user)))
-          (is (= [kept original nil (assoc reviewed :paused? true)] (states)))
-          (is (= history (db/chapter-history user fresh))))))))
+          (is (= [kept original nil (assoc reviewed :paused? true)] (states))))))))
 
 (deftest undo-refuses-a-renamed-chapter
   (with-book
@@ -450,8 +319,6 @@
                          WHERE user_id=?" user)
             out (java.io.ByteArrayOutputStream.)]
         (due!)
-        (is (= 2.0 (:interval-days (db/advance-chapter! user (db/current-learn-item user [:chapter a])))))
-        (is (= 5 (:postpone-days (db/postpone-chapter! user (db/current-learn-item user [:chapter b]) 5))))
         ;; Alpha is overdue. Keep Beta's distinct postponed date through restore.
         (one "UPDATE study_schedules SET chapter_next_review_at=CURRENT_DATE-2 WHERE id=?" a)
         (is (:ok (schedule/archive-schedule! user b)))
@@ -463,8 +330,7 @@
             (let [plans (schedule/list-schedules nil target)
                   paused (schedule/list-archived-schedules nil target)
                   {x :id pdf :root-topic-id} (first plans)
-                  y (:id (first paused))
-                  shown (db/current-learn-item target [:chapter x])]
+                  y (:id (first paused))]
               (is (= ["Alpha"] (mapv :chapter-name plans)))
               (is (= ["Beta"] (mapv :chapter-name paused)))
               (is (= [[1 2 30 1 1] [3 4 20 0 0]]
@@ -472,20 +338,14 @@
                       (concat plans paused))))
               (is (= (mapv :deadline (:chapters request)) (mapv :target-date (concat plans paused))))
               (is (not= root pdf))
-              (is (= pdf (:root-topic-id (first paused)) (:topics/id shown)))
-              (is (= 2 (:document-page (first plans)) (:page shown)))
+              (is (= pdf (:root-topic-id (first paused))))
               (is (= (seq (.getBytes "%PDF-a")) (seq (:topic_files/file_data (db/get-topic-file pdf)))))
-              (is (= 1 (:chapters (db/get-queue-summary target))))
-              (is (nil? (db/current-learn-item target [:chapter y])))
-              (doseq [[old new event] [[a x "advance"] [b y "postpone"]]]
+              (doseq [[old new] [[a x] [b y]]]
                 (is (not= old new))
                 (is (= (assoc (schedule/chapter-state user old) :item [:chapter new])
-                      (schedule/chapter-state target new)))
-                (is (= [event] (mapv :event_type (db/chapter-history target new))))
-                (is (= (db/chapter-history user old) (db/chapter-history target new))))
+                      (schedule/chapter-state target new))))
               (is (empty? (db/get-undo-entries target)))
               (is (:ok (schedule/restore-schedule! target y)))
-              (is (= 1 (:chapters (db/get-queue-summary target))))
               (is (= (assoc (dissoc (schedule/chapter-state user b) :paused?) :item [:chapter y])
                     (schedule/chapter-state target y))))
             (finally
