@@ -79,3 +79,38 @@
         "no public key file: one log line, and no key in the launcher"))
   (is (.exists (io/file "tools/installer/bootstrap/FreememoBoot.java")))
   (is (not (excluded? "tools/installer/bootstrap/FreememoBoot.java"))))
+
+(def ^:private caches-workflow (io/file (str "." "github") "workflows" "caches.yml"))
+
+(defn- cache-keys [text]
+  (set (map second (re-seq #"key: ([^\n]+)" text))))
+
+(deftest the-default-branch-fills-the-caches-that-tag-runs-restore
+  (testing "a tag run cannot restore a cache that another tag saved, so a tag run only restores"
+    (let [text (slurp workflow)]
+      (is (not (re-find #"actions/cache@" text)))
+      (is (not (str/includes? text "actions/cache/save@")))
+      (is (= 4 (count (re-seq #"actions/cache/restore@" text))))))
+  (testing "caches.yml runs on main and saves every key that installers.yml restores"
+    (let [text (slurp caches-workflow)]
+      (is (str/includes? text "branches: [main]"))
+      (is (str/includes? text "actions/cache/save@"))
+      (is (= (cache-keys (slurp workflow)) (cache-keys text)))
+      (is (str/includes? text "build.mjs --fetch-only"))))
+  (testing "both workflows download the Clojure dependencies with the mirror fallback"
+    (is (str/includes? (slurp workflow) "tools/release/fetch-clojure-deps.sh"))
+    (is (str/includes? (slurp caches-workflow) "tools/release/fetch-clojure-deps.sh"))
+    (is (str/includes? (slurp "tools/release/fetch-clojure-deps.sh")
+                       "maven-central.storage-download.googleapis.com")))
+  (testing "every file caches.yml uses reaches the public repository"
+    (doseq [p (repo-paths-in (slurp caches-workflow))]
+      (testing p
+        (is (.exists (io/file p)))
+        (is (not (excluded? p)))))))
+
+(deftest a-maven-download-falls-back-to-the-mirror
+  (let [build (slurp "tools/installer/build.mjs")]
+    (is (str/includes? build "https://repo1.maven.org/maven2"))
+    (is (str/includes? build "https://maven-central.storage-download.googleapis.com/maven2"))
+    (is (< (str/index-of build "repo1.maven.org") (str/index-of build "maven-central.storage-download"))
+        "Maven Central first, the mirror second")))

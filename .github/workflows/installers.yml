@@ -86,6 +86,17 @@ jobs:
       - uses: DeLaGuardo/setup-clojure@6d46099eae24853c33c0482f2bb54edf4f1a4c74 # 13.7.0
         with:
           cli: 1.12.6.1673
+      # A tag run can restore a cache that the default branch saved, but not one
+      # that another tag saved. .github/workflows/caches.yml fills this cache on
+      # main. The key must stay the same in both files.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.gitlibs
+          key: clojure-deps-${{ hashFiles('deps.edn') }}
+      - name: Download the Clojure dependencies
+        run: tools/release/fetch-clojure-deps.sh
       # The jar is AOT compiled once, on Linux: a case-insensitive disk (macOS)
       # cannot hold the classes of Electric (see src-build/build.clj).
       - name: Build the app jar
@@ -136,8 +147,10 @@ jobs:
       # build.mjs pins every download by SHA-256, so a cached file is the file
       # it would download. A run then asks Maven Central and the other hosts
       # for nothing, and their rate limits cannot fail it. The key follows
-      # build.mjs, because it holds the pins.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # build.mjs, because it holds the pins. A tag run cannot restore a cache
+      # that another tag saved, so .github/workflows/caches.yml fills this
+      # cache on main, and the key must stay the same in both files.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/freememo-installer
           key: installer-downloads-${{ runner.os }}-${{ hashFiles('tools/installer/build.mjs') }}
@@ -178,8 +191,10 @@ jobs:
       # build.mjs pins every download by SHA-256, so a cached file is the file
       # it would download. A run then asks Maven Central and the other hosts
       # for nothing, and their rate limits cannot fail it. The key follows
-      # build.mjs, because it holds the pins.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # build.mjs, because it holds the pins. A tag run cannot restore a cache
+      # that another tag saved, so .github/workflows/caches.yml fills this
+      # cache on main, and the key must stay the same in both files.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/freememo-installer
           key: installer-downloads-${{ runner.os }}-${{ hashFiles('tools/installer/build.mjs') }}
@@ -222,8 +237,10 @@ jobs:
       # build.mjs pins every download by SHA-256, so a cached file is the file
       # it would download. A run then asks Maven Central and the other hosts
       # for nothing, and their rate limits cannot fail it. The key follows
-      # build.mjs, because it holds the pins.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # build.mjs, because it holds the pins. A tag run cannot restore a cache
+      # that another tag saved, so .github/workflows/caches.yml fills this
+      # cache on main, and the key must stay the same in both files.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/freememo-installer
           key: installer-downloads-${{ runner.os }}-${{ hashFiles('tools/installer/build.mjs') }}

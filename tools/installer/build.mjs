@@ -6,6 +6,8 @@
 //
 //   node tools/installer/build.mjs --version 26.11.13832 --jar target/app.jar
 //        [--type dmg|msi|deb|app-image] [--work DIR] [--out DIR] [--cache DIR]
+//   node tools/installer/build.mjs --fetch-only [--cache DIR]
+//        downloads every pinned file of this machine's target into the cache, and builds nothing
 //
 // Pre:  --jar is the AOT uberjar, built without the :local-install alias:
 //         clojure -J-Xss4m -X:build:prod uberjar :build/jar-name '"app.jar"' \
@@ -142,31 +144,46 @@ function arg (name, dflt) {
 let cacheDir
 
 // Maven Central answered HTTP 429 to the linux runner of the installers runs
-// of 2026-12-09 and 2026-12-13, and each run failed at the first try. A 429, a
-// 5xx or a network error gets another try. Retry-After sets the wait when it
-// is a number of seconds. Any other status fails at once.
+// of 2026-12-09, 2026-12-13 and 2026-12-14. A Maven file has two URLs: Maven
+// Central, then Google's mirror of it. Each try asks every URL in order. A
+// 429, a 5xx or a network error gets another try. Retry-After sets the wait
+// when it is a number of seconds. Any other status fails at once. The
+// SHA-256 pin, not the host, decides that a file is the right one.
 const DOWNLOAD_TRIES = 5
+const MAVEN_REPOS = [
+  'https://repo1.maven.org/maven2',
+  'https://maven-central.storage-download.googleapis.com/maven2'
+]
 
-async function download (url, file) {
+// Pre: urls is one URL or a list of URLs that serve the same file.
+async function download (urls, file) {
   if (fs.existsSync(file)) return file
+  const list = [].concat(urls)
   for (let attempt = 1; ; attempt++) {
-    log(`downloading ${url}`)
-    let res, why
-    try {
-      res = await fetch(url)
-      why = `HTTP ${res.status}`
-    } catch (err) {
-      why = err.cause?.code || err.message
+    let again = false
+    let why
+    let after = 0
+    for (const url of list) {
+      log(`downloading ${url}`)
+      let res
+      try {
+        res = await fetch(url)
+        why = `HTTP ${res.status}`
+      } catch (err) {
+        why = err.cause?.code || err.message
+      }
+      if (res?.ok) {
+        fs.mkdirSync(path.dirname(file), { recursive: true })
+        fs.writeFileSync(file + '.part', Buffer.from(await res.arrayBuffer()))
+        fs.renameSync(file + '.part', file)
+        return file
+      }
+      if (!res || res.status === 429 || res.status >= 500) {
+        again = true
+        after = Math.max(after, Number(res?.headers.get('retry-after')) || 0)
+      }
     }
-    if (res?.ok) {
-      fs.mkdirSync(path.dirname(file), { recursive: true })
-      fs.writeFileSync(file + '.part', Buffer.from(await res.arrayBuffer()))
-      fs.renameSync(file + '.part', file)
-      return file
-    }
-    const again = !res || res.status === 429 || res.status >= 500
-    if (!again || attempt === DOWNLOAD_TRIES) throw new Error(`${url}: ${why}`)
-    const after = Number(res?.headers.get('retry-after'))
+    if (!again || attempt === DOWNLOAD_TRIES) throw new Error(`${list.join(' and ')}: ${why}`)
     const wait = Math.min(after > 0 ? after : 10 * 2 ** (attempt - 1), 120)
     log(`${why}. Try ${attempt + 1} of ${DOWNLOAD_TRIES} in ${wait} s`)
     await new Promise(resolve => setTimeout(resolve, wait * 1000))
@@ -205,13 +222,29 @@ function onlyChildName (dir) {
 
 function onlyChild (dir) { return path.join(dir, onlyChildName(dir)) }
 
+// Post: the zonky PostgreSQL jar of p in the cache, checked against its pin.
+async function postgresJar (p) {
+  const rel = `io/zonky/test/postgres/${p.artifact}/${PG_VERSION}/${p.artifact}-${PG_VERSION}.jar`
+  const jar = await download(MAVEN_REPOS.map(repo => `${repo}/${rel}`),
+    path.join(cacheDir, `${p.artifact}-${PG_VERSION}.jar`))
+  checkHash(jar, p.sha256)
+  return jar
+}
+
+// Post: the cache holds every pinned download of target, and nothing is built.
+// The caches workflow runs this on the default branch, because a tag run can
+// restore a cache from the default branch but not from another tag.
+async function fetchOnly (target) {
+  await postgresJar(POSTGRES[target])
+  const entries = { 'win32-x64': WINDOWS_DOWNLOADS, 'darwin-arm64': MAC_FFMPEG }[target] || {}
+  for (const entry of Object.values(entries)) await pinned(entry)
+  log(`the cache ${cacheDir} holds every download of ${target}`)
+}
+
 // Post: input/postgres-binaries.jar, and the bundle holds the four extensions.
 async function postgres (target, input, work) {
   const p = POSTGRES[target]
-  const jar = await download(
-    `https://repo1.maven.org/maven2/io/zonky/test/postgres/${p.artifact}/${PG_VERSION}/${p.artifact}-${PG_VERSION}.jar`,
-    path.join(cacheDir, `${p.artifact}-${PG_VERSION}.jar`))
-  checkHash(jar, p.sha256)
+  const jar = await postgresJar(p)
   const unpacked = unpack(jar, path.join(work, 'pg-jar'))
   const txz = fs.readdirSync(unpacked).find(f => f.endsWith('.txz'))
   if (!txz) throw new Error(`${jar} holds no .txz`)
@@ -455,6 +488,8 @@ function jpackageArgs ({ target, type, version, input, runtime, dest, work, publ
 async function main () {
   const target = targetKey()
   if (!POSTGRES[target]) fail(`no installer for ${target}`)
+  cacheDir = path.resolve(arg('cache', process.env.FREEMEMO_INSTALLER_CACHE || path.join(os.homedir(), '.cache', 'freememo-installer')))
+  if (process.argv.includes('--fetch-only')) return fetchOnly(target)
   const version = arg('version')
   if (!version || !/^\d+\.\d+\.\d+$/.test(version)) fail('--version <Release Version, like 26.11.13832> is required')
   const jar = path.resolve(arg('jar', 'target/app.jar'))
@@ -463,7 +498,6 @@ async function main () {
   const type = arg('type', dflt)
   const work = path.resolve(arg('work', 'target/installer'))
   const outDir = path.resolve(arg('out', path.join(work, 'out')))
-  cacheDir = path.resolve(arg('cache', process.env.FREEMEMO_INSTALLER_CACHE || path.join(os.homedir(), '.cache', 'freememo-installer')))
   const input = path.join(work, 'input')
   fs.rmSync(work, { recursive: true, force: true })
   fs.mkdirSync(input, { recursive: true })

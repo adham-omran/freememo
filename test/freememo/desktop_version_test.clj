@@ -57,9 +57,12 @@
    new installs get it.
    2026-12-13, kept at 2: build.mjs retries a download on a 429, a 5xx or a
    network error. It is a build-only step. build.mjs pins each file by SHA-256,
-   so the installer that it makes does not change."
+   so the installer that it makes does not change.
+   2026-12-14, kept at 2: build.mjs falls back to Google's mirror of Maven
+   Central, and --fetch-only fills the download cache. Both are build-only.
+   The SHA-256 pins still decide every file, so the installer does not change."
   {:runtime 2
-   :sha256 "49ae35f1f646b252eed8ac3b9eccc15a83bb7d5b19af3d5aa773e86442a084f0"})
+   :sha256 "6d3cfd390a5c277b00263e19afa19f2da35f7458c600cfc1870e6c2778b9703b"})
 
 (deftest each-installer-change-has-a-runtime-decision
   (let [now {:runtime desktop-version/runtime :sha256 (installer-digest)}]
