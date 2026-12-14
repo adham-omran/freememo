@@ -10,6 +10,10 @@
             [freememo.command-palette :as palette]
             [freememo.chapter-wizard-model :as w]
             [freememo.modal-shell :as modal]
+            #?(:cljs [freememo.chapter-outline :as outline])
+            #?(:cljs [freememo.chapter-pages :as pages])
+            #?(:cljs [freememo.vendor-libs :as vendor])
+            #?(:cljs [freememo.pdf-viewer :as viewer])
             #?(:clj [freememo.pdf-split :as split])))
 
 (defn source*
@@ -24,6 +28,27 @@
   [user-id request]
   #?(:clj (split/split! user-id request)
      :cljs nil))
+
+(defn read-outline!
+  "Open the PDF in PDF.js, read its outline into the wizard state, and return
+   a function that cancels the work. A PDF that fails to read has no outline."
+  [root book !st]
+  #?(:cljs
+     (let [live? (atom true)
+           key (let [loaded @viewer/!loaded-doc-id]
+                 (if (and (string? loaded) (.startsWith loaded (str root "?v=")))
+                   loaded
+                   (str root "?v=" (:source-version book))))
+           none #(when @live? (swap! !st assoc :outline {:failed? true}))
+           close (pages/open! key @viewer/!loaded-doc-id @viewer/!pdf-doc (:digest book)
+                   #(-> (vendor/ensure! :pdf-js) (.then (fn [_] (.-pdfjsLib js/window))))
+                   (fn [doc]
+                     (-> (outline/read! doc book)
+                       (.then #(when @live? (swap! !st assoc :outline %)))
+                       (.catch (fn [_] (none)))))
+                   (fn [_] (none)))]
+       (fn [] (reset! live? false) (close)))
+     :clj (fn [] nil)))
 
 (def steps [[1 "How to split"] [2 "Chapters"] [3 "Confirm"]])
 
@@ -67,23 +92,49 @@
           nil)
         (when (< (:step st) 4) (Btn "Cancel" :quiet false close!))))))
 
+(def choice-labels {:outline "the book's chapters" :pages "these pages" :every "every N pages"})
+
 (e/defn HowToSplit [!st st book]
   (e/client
-    (dom/div
-      (dom/p
-        (dom/props {:class "wz-sentence"})
-        (dom/text (str "Split " (:title book) " at "))
-        (dom/select
-          (dom/props {:class "input" :aria-label "Split at"})
-          (dom/option (dom/props {:value "pages" :selected true}) (dom/text "these pages")))
-        (dom/input
-          (dom/props {:class "input wz-text" :value (:starts st) :aria-label "Pages where chapters start"
-                      :placeholder "7, 25, 60"})
-          (dom/On "input"
-            (fn [e] (swap! !st #(-> % (w/choose :method :pages) (w/choose :starts (.. e -target -value)))))
-            nil)))
-      (when-let [line (w/parts-line st book)]
-        (dom/p (dom/props {:class "wz-muted"}) (dom/text line))))))
+    (let [total (:total book)
+          choice (w/choice st total)
+          levels (w/usable-levels (:outline st) total)]
+      (dom/div
+        (dom/p
+          (dom/props {:class "wz-sentence"})
+          (dom/text (str "Split " (:title book) " at "))
+          (dom/select
+            (dom/props {:class "input" :aria-label "Split at"})
+            (e/for-by identity [k (w/choices st total)]
+              (dom/option
+                (dom/props {:value (name k) :selected (= k choice)})
+                (dom/text (choice-labels k))))
+            (dom/On "change" (fn [e] (swap! !st w/choose :method (keyword (.. e -target -value)))) nil))
+          (case choice
+            :outline
+            (when (> (count levels) 1)
+              (dom/select
+                (dom/props {:class "input" :aria-label "Outline level"})
+                (e/for-by :depth [{:keys [depth]} levels]
+                  (dom/option
+                    (dom/props {:value (str depth) :selected (= depth (w/depth st total))})
+                    (dom/text (w/level-label (:outline st) depth total))))
+                (dom/On "change" (fn [e] (swap! !st w/choose :depth (parse-long (.. e -target -value)))) nil)))
+            :pages
+            (dom/input
+              (dom/props {:class "input wz-text" :value (:starts st) :aria-label "Pages where chapters start"
+                          :placeholder "7, 25, 60"})
+              (dom/On "input" (fn [e] (swap! !st w/choose :starts (.. e -target -value))) nil))
+            :every
+            (dom/input
+              (dom/props {:class "input wz-text" :value (:every st) :aria-label "Pages in each part"
+                          :inputmode "numeric"})
+              (dom/On "input" (fn [e] (swap! !st w/choose :every (.. e -target -value))) nil))
+            nil))
+        (when (nil? (:outline st))
+          (dom/p (dom/props {:class "wz-muted"}) (dom/text "Reading the outline…")))
+        (when-let [line (w/parts-line st book)]
+          (dom/p (dom/props {:class "wz-muted"}) (dom/text line)))))))
 
 (e/defn PartRow [!st row]
   (e/client
@@ -155,6 +206,8 @@
                   st (assoc st :split!
                        #(reset! !req {:root root :source-version (:source-version book)
                                       :parts (w/request-parts st book)}))]
+              (e/for-by identity [_k [root]]
+                (e/on-unmount (read-outline! root book !st)))
               (dom/h3 (dom/text "Split into chapters"))
               (Header !st st n chosen busy? close!)
               (dom/div
