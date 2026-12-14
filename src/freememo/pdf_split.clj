@@ -44,14 +44,15 @@
      root] row-options))
 
 (defn source
-  "What the wizard needs to open on a PDF: {:root :title :total :source-version},
+  "What the wizard needs to open on a PDF: {:root :title :total :source-version :digest},
    or {:error msg}. Read only."
   [user-id root]
   (if-let [pdf (jdbc/execute-one! db/ds [source-sql root user-id] row-options)]
     (let [pages (page-rows db/ds root false)]
       (if (and (seq pages) (= (count pages) (apply max (map :page_number pages))))
         {:root root :title (:title pdf) :total (count pages)
-         :source-version (version-of (:digest pdf) pages)}
+         :source-version (version-of (:digest pdf) pages)
+         :digest (:digest pdf)}
         {:error "This PDF has no pages to split."}))
     {:error "This PDF is unavailable."}))
 
@@ -177,3 +178,77 @@
         (cond-> {:phase "Splitting" :outcome (if (:ok result) "success" "failure")}
           (not (:ok result)) (assoc :error (:error result))))
       result)))
+
+(defn- new-work-title
+  "The title of the first chapter PDF in `ids` that holds a card or an extract,
+   or nil. Every extract and card counts: a chapter PDF starts with none."
+  [tx ids]
+  (:title
+    (jdbc/execute-one! tx
+      ["WITH RECURSIVE sub AS (
+          SELECT id, id AS root FROM topics WHERE id = ANY(?)
+          UNION ALL
+          SELECT c.id, s.root FROM topics c JOIN sub s ON c.parent_id = s.id)
+        SELECT t.title FROM topics t
+        WHERE t.id = ANY(?)
+          AND (EXISTS (SELECT 1 FROM sub s JOIN topics e ON e.id = s.id
+                       WHERE s.root = t.id AND e.is_extract)
+               OR EXISTS (SELECT 1 FROM flashcards f
+                          WHERE f.root_topic_id = t.id
+                             OR f.topic_id IN (SELECT id FROM sub WHERE root = t.id)))
+        ORDER BY t.id LIMIT 1"
+       (long-array ids) (long-array ids)] row-options)))
+
+(defn- undo-tx! [tx user-id entry-id]
+  (let [entry (db/lock-split-pdf-undo tx user-id entry-id)]
+    (cond
+      (nil? entry) {:ok false :error "Action not found"}
+      (:undone_at entry) {:ok true :nothing? true}
+      (not (:live entry)) {:ok false :error "The 12-hour recovery window has ended."}
+      :else
+      (let [{:keys [source-topic-id created-ids was-dismissed?]} (:snapshot entry)
+            ids (vec (map :id (jdbc/execute! tx
+                                ["SELECT id FROM topics WHERE id = ANY(?) AND user_id = ?
+                                  ORDER BY id FOR UPDATE"
+                                 (long-array created-ids) user-id] row-options)))]
+        (if-let [title (new-work-title tx ids)]
+          {:ok false
+           :error (str "Undo split stopped. \"" title "\" has cards or extracts that you made after the split. "
+                    "Delete them first, or keep the chapter PDFs.")}
+          (let [bytes (reduce + 0 (map #(db/subtree-file-bytes tx %) ids))]
+            (when (seq ids)
+              (let [cards (jdbc/execute! tx
+                            ["SELECT * FROM flashcards WHERE topic_id = ANY(?) OR root_topic_id = ANY(?)"
+                             (long-array ids) (long-array ids)] row-options)
+                    source-ids (mapv :source_id
+                                 (jdbc/execute! tx
+                                   ["SELECT source_id FROM topics WHERE id = ANY(?) AND source_id IS NOT NULL"
+                                    (long-array ids)] row-options))]
+                (db/record-anki-tombstones! tx user-id cards)
+                (jdbc/execute! tx ["DELETE FROM topics WHERE id = ANY(?) AND user_id = ?"
+                                   (long-array ids) user-id])
+                (jdbc/execute! tx
+                  ["DELETE FROM sources s WHERE s.id = ANY(?) AND s.user_id = ?
+                    AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.source_id = s.id)"
+                   (long-array source-ids) user-id])))
+            (db/release-bytes-tx! tx user-id bytes)
+            (when-not was-dismissed?
+              (db/undismiss-topic-only-tx! tx user-id source-topic-id))
+            (jdbc/execute! tx ["UPDATE undo_log SET undone_at = now() WHERE id = ?" entry-id])
+            {:ok true :deleted-topic-ids ids}))))))
+
+(defn undo!
+  "Reverse a split in one transaction. Pre: user-id comes from the session and
+   entry-id names a `split-pdf` undo entry.
+   Post: {:ok true :deleted-topic-ids ids} after it deletes the chapter PDFs,
+   gives their bytes back, records Anki tombstones, undismisses the original
+   only when the split dismissed it and stamps the entry undone.
+   {:ok true :nothing? true} when already undone. {:ok false :error msg}
+   when the window ended or a chapter PDF holds new cards or extracts.
+   Invariant: an error changes nothing, and new work is never deleted."
+  [user-id entry-id]
+  (let [result (jdbc/with-transaction [tx db/ds]
+                 (undo-tx! tx user-id entry-id))]
+    (when (and (:ok result) (not (:nothing? result)))
+      (commands/bump-channels! user-id #{:tree-mutations :queue-mutations :undo-mutations}))
+    result))

@@ -114,3 +114,63 @@
   (let [st (-> (opened "7 25") (assoc :focus 40) (w/toggle-break 40))]
     (is (= 40 (:focus st)))
     (is (= "Book: pages 40-100" (:name (w/part-of (w/rows st book) 40))))))
+
+(def outline
+  {:levels [{:depth 1 :entries [{:page 7 :title "Intro"} {:page 25 :title "Methods"} {:page 60 :title "End"}]}
+            {:depth 2 :entries [{:page 7 :title "A"} {:page 9 :title "B"} {:page 25 :title "C"} {:page 40 :title "D"}]}
+            {:depth 3 :entries [{:page 30 :title "Lone"}]}]
+   :suggested 1})
+
+(defn- with-outline [o] (assoc w/initial :outline o))
+
+(deftest chapters-are-offered-only-with-a-usable-level
+  (is (= [:outline :pages :every] (w/choices (with-outline outline) 100)))
+  (is (= [:pages :every] (w/choices (with-outline {:levels [{:depth 1 :entries [{:page 5 :title "x"}]}]}) 100)))
+  (is (= [:pages :every] (w/choices w/initial 100)) "no outline read")
+  (is (= [:pages :every] (w/choices (with-outline {:failed? true}) 100))))
+
+(deftest the-book's-chapters-are-the-default
+  (let [st (with-outline outline)]
+    (is (= :outline (w/choice st 100)))
+    (is (= 1 (w/depth st 100)) "the suggested level")
+    (is (= :pages (w/choice w/initial 100)))
+    (is (= :pages (w/choice (w/choose st :method :pages) 100)))))
+
+(deftest only-levels-with-two-usable-starts-count
+  (is (= [1 2] (mapv :depth (w/usable-levels outline 100))))
+  (is (= [2] (mapv :depth (w/usable-levels outline 20))) "pages past the end are not usable"))
+
+(deftest outline-parts-have-front-matter-and-numbered-names
+  (let [st (w/to-chapters (with-outline outline) 100)]
+    (is (= [["Book: front matter" 1 6 false]
+            ["Book: 01 Intro" 7 24 true]
+            ["Book: 02 Methods" 25 59 true]
+            ["Book: 03 End" 60 100 true]]
+          (summary st)))))
+
+(deftest changing-the-level-changes-the-parts
+  (let [st (-> (with-outline outline) (w/choose :depth 2))]
+    (is (= 5 (w/part-count st 100)))
+    (is (= "5 parts: front matter 1–6, pages 7–8, pages 9–24, pages 25–39, pages 40–100"
+          (w/parts-line st book)))))
+
+(deftest an-outline-start-edited-name-wins
+  (let [st (-> (with-outline outline) (w/to-chapters 100) (w/set-field 1 :name "Mine"))]
+    (is (= ["Book: front matter" "Mine" "Book: 02 Methods" "Book: 03 End"] (mapv :name (w/rows st book))))))
+
+(deftest every-n-pages
+  (let [st (-> w/initial (w/choose :method :every) (w/choose :every "20") (w/to-chapters 100))]
+    (is (= [[1 20] [21 40] [41 60] [61 80] [81 100]] (mapv (juxt :from :to) (w/rows st book))))
+    (is (= "Book: pages 1-20" (:name (first (w/rows st book)))))
+    (is (every? :included? (w/rows st book))))
+  (testing "not a split"
+    (is (= 1 (w/part-count (-> w/initial (w/choose :method :every) (w/choose :every "100")) 100)))
+    (is (= 0 (w/part-count (-> w/initial (w/choose :method :every) (w/choose :every "")) 100)))
+    (is (= 0 (w/part-count (-> w/initial (w/choose :method :every) (w/choose :every "0")) 100)))))
+
+(deftest outline-reading-picks-levels-and-fills-blank-titles
+  (let [o (w/outline {:total 10}
+            [{:depth 1 :page 2 :title "A"} {:depth 1 :page 5 :title " "} {:depth 2 :page 5 :title "B"}])]
+    (is (= [1 2] (mapv :depth (:levels o))))
+    (is (= 1 (:suggested o)))
+    (is (= "Chapter 2" (:title (second (:entries (first (:levels o)))))))))
