@@ -8,6 +8,7 @@
             [freememo.archive :as archive]
             [freememo.db :as db]
             [freememo.pdf-split :as split]
+            [freememo.undo :as undo]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs])
   (:import [java.io ByteArrayOutputStream]
@@ -217,3 +218,66 @@
             (one "DELETE FROM topics WHERE user_id=?" target)
             (one "DELETE FROM sources WHERE user_id=?" target)
             (one "DELETE FROM users WHERE id=?" target)))))))
+
+(deftest undo-split-deletes-the-chapter-pdfs-and-frees-the-bytes
+  (with-book
+    (fn [user {:keys [root request live gone]}]
+      (let [before (usage user)
+            result (split/split! user (request [3 5 "Tides"] [8 10 "Dunes"]))
+            made (:created result)
+            r (undo/undo-entry! user (:undo-id result))]
+        (is (:ok? r) (pr-str r))
+        (is (= (set made) (set (:deleted-topic-ids r))))
+        (is (= [root] (mapv :id (roots user))))
+        (is (= before (usage user)))
+        (is (false? (:dismissed (one "SELECT dismissed FROM topics WHERE id=?" root))))
+        (is (false? (:dismissed (one "SELECT dismissed FROM topics WHERE id=?" live))))
+        (is (true? (:dismissed (one "SELECT dismissed FROM topics WHERE id=?" gone))))
+        (is (nil? (one "SELECT 1 FROM sources WHERE id NOT IN (SELECT source_id FROM topics WHERE source_id IS NOT NULL) AND user_id=?" user)))
+        (is (some? (:undone_at (db/get-undo-entry (:undo-id result)))))
+        (testing "a second undo is a no-op"
+          (is (:nothing? (undo/undo-entry! user (:undo-id result)))))))))
+
+(deftest undo-split-keeps-an-original-that-was-dismissed-before
+  (with-book
+    (fn [user {:keys [root request]}]
+      (db/dismiss-topic! user root)
+      (let [result (split/split! user (request [1 5 "A"] [6 10 "B"]))
+            r (undo/undo-entry! user (:undo-id result))]
+        (is (:ok? r) (pr-str r))
+        (is (true? (:dismissed (one "SELECT dismissed FROM topics WHERE id=?" root))))
+        (is (= [root] (mapv :id (roots user))))))))
+
+(deftest undo-split-refuses-when-a-chapter-pdf-has-new-work
+  (doseq [kind [:extract :card]]
+    (with-book
+      (fn [user {:keys [root request]}]
+        (let [before (usage user)
+              result (split/split! user (request [3 5 "Tides"] [8 10 "Dunes"]))
+              [a b] (:created result)
+              after-split (usage user)
+              page (:id (one "SELECT id FROM topics WHERE parent_id=? AND page_number=2" a))
+              _ (case kind
+                  :extract (one "INSERT INTO topics(user_id,parent_id,kind,title,is_extract)
+                                 VALUES (?,?,'basic','New',true)" user page)
+                  :card (one "INSERT INTO flashcards(kind,topic_id,root_topic_id,question,answer)
+                              VALUES ('basic',?,?,'q','a')" page a))
+              r (undo/undo-entry! user (:undo-id result))]
+          (is (false? (:ok? r)) (pr-str kind))
+          (is (re-find #"Tides" (:error r)))
+          (is (not (re-find #"Dunes" (:error r))))
+          (is (= 3 (count (roots user))))
+          (is (some? (one "SELECT 1 FROM topics WHERE id=?" b)))
+          (is (= after-split (usage user)))
+          (is (> after-split before))
+          (is (true? (:dismissed (one "SELECT dismissed FROM topics WHERE id=?" root))))
+          (is (nil? (:undone_at (db/get-undo-entry (:undo-id result))))))))))
+
+(deftest undo-split-refuses-after-the-window
+  (with-book
+    (fn [user {:keys [request]}]
+      (let [result (split/split! user (request [1 5 "A"] [6 10 "B"]))]
+        (one "UPDATE undo_log SET occurred_at = now() - interval '13 hours' WHERE id=?" (:undo-id result))
+        (let [r (undo/undo-entry! user (:undo-id result))]
+          (is (false? (:ok? r)))
+          (is (= 3 (count (roots user)))))))))

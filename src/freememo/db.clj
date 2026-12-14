@@ -11151,6 +11151,17 @@
             {:builder-fn rs/as-unqualified-maps})
     parse-undo-row))
 
+(defn lock-split-pdf-undo
+  "Read this reader's PDF split entry, holding it until commit. `live` is true
+   inside the 12-hour window. nil for another reader's or another kind of entry."
+  [tx user-id entry-id]
+  (some-> (jdbc/execute-one! tx
+            ["SELECT *, occurred_at > now() - interval '12 hours' AS live
+                FROM undo_log WHERE id=? AND user_id=? AND action_type='split-pdf'
+                FOR UPDATE" entry-id user-id]
+            {:builder-fn rs/as-unqualified-maps})
+    parse-undo-row))
+
 (defn topic-parent-id
   "The parent_id of topic-id (a staged topic keeps its parent), or nil."
   [topic-id]
@@ -11425,6 +11436,23 @@
     (insert-repetition! tx topic-id "dismiss" (snapshot-topic-row tx topic-id))
     (jdbc/execute! tx ["UPDATE topics SET dismissed = TRUE WHERE id = ?" topic-id])
     {:count 1}))
+
+(defn undismiss-topic-only-tx!
+  "Undismiss topic-id ONLY, not its Branch, inside the caller's transaction.
+   The inverse of `dismiss-topic-only-tx!`: writes one 'undismiss' repetition
+   row. Extracts the reader dismissed on purpose stay dismissed.
+   Returns {:count 1} | nil when not owned by user-id."
+  [tx user-id topic-id]
+  (when (= user-id (subtree-owner tx topic-id))
+    (insert-repetition! tx topic-id "undismiss" (snapshot-topic-row tx topic-id))
+    (jdbc/execute! tx ["UPDATE topics SET dismissed = FALSE WHERE id = ?" topic-id])
+    {:count 1}))
+
+(defn release-bytes-tx!
+  "Give `bytes` back to user-id's storage counter inside the caller's
+   transaction. Clamped at 0."
+  [tx user-id bytes]
+  (bump-user-usage! tx user-id (- (long bytes))))
 
 (defn dismiss-topic!
   "Dismiss topic-id + its whole subtree (dismissed=true). Reversible via
