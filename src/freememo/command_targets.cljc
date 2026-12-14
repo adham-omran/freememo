@@ -23,7 +23,7 @@
 
 (def target-kinds
   "The kinds of thing a target command can act on."
-  #{:topic :card :image :audio-clip :caret :pdf-page :chapter-preview})
+  #{:topic :card :image :audio-clip :caret :pdf-page})
 
 (def arities #{:one :many})
 

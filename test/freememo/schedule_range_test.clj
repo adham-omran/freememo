@@ -60,28 +60,3 @@
             (is (= 1 (:cumulative (last (:plan saved)))))
             (when (not= :ok status)
               (is (nil? (:daily-load saved))))))))))
-
-(deftest proposed-reviews-use-only-current-state-for-the-selected-pages
-  (let [today (java.time.LocalDate/now)
-        plan {:id 0 :start 1 :end 1 :daily-capacity 1 :deadline (str today)}
-        estimate (fn [deck stamp changes]
-                   (with-redefs [db/get-schedule-pages (constantly pages)
-                                 db/get-anki-deck-config (constantly deck)
-                                 db/get-schedule-cards (constantly [{:page-id 11 :anki-note-id 101}
-                                                                    {:page-id 12 :anki-note-id 102}])
-                                 db/get-anki-card-states
-                                 (fn [_ notes _]
-                                   (into {} (for [[id note] {1 101 2 101 3 102}
-                                                  :when ((set notes) note)]
-                                              [id #:anki_card_states{:anki_card_id id :anki_note_id note
-                                                                     :updated_at stamp}])))]
-                     (get (schedule/chapter-reviews 1 10 [(merge plan changes)]) 0)))
-        now (java.util.Date.)]
-    (is (= {0 1.0} (:daily-load (estimate config now {}))))
-    (is (= {0 2.0} (:daily-load (estimate config now {:daily-capacity 2}))))
-    (is (= {0 3.0} (:daily-load (estimate config now {:daily-capacity 3 :end 2}))))
-    (is (pos? (get-in (estimate config now {:deadline (str (.plusDays today 1))}) [:daily-load 1])))
-    (is (= :unavailable (:status (estimate config now {:end 4}))))
-    (is (= :no-config (:status (estimate nil now {}))))
-    (is (= :no-cards (:status (estimate config now {:start 3 :end 3}))))
-    (is (= :stale (:status (estimate config (java.util.Date. 0) {}))))))

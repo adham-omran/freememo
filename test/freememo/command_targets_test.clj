@@ -142,12 +142,6 @@
         (is (= "Adding a cloze card is not available here."
               (:disabled-reason (row (assoc document :add-cloze-available? false)))))))))
 
-(deftest chapter-draft-menus-expose-only-local-inspection
-  (doseq [subject [{:row 0} {:page 25}]]
-    (let [target {:kind :chapter-preview :subjects [subject]}]
-      (is (= [:inspect-chapter] (mapv :id (targets/menu-items commands/registry target))))))
-  (is (:palette-hidden (commands/command :inspect-chapter))))
-
 (deftest menu-items-are-ordered-by-group-then-rank
   (let [registry {:b {:label "B" :target :topic :menu [2 1]}
                   :a {:label "A" :menu-label "Short A" :target :topic :menu [1 2]}

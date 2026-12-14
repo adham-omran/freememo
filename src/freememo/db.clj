@@ -11141,16 +11141,6 @@
             {:builder-fn rs/as-unqualified-maps})
     parse-undo-row))
 
-(defn lock-chapter-undo
-  "Read only this reader's split, holding the receipt until commit."
-  [tx user-id entry-id]
-  (some-> (jdbc/execute-one! tx
-            ["SELECT *, occurred_at > now() - interval '12 hours' AS live
-                FROM undo_log WHERE id=? AND user_id=? AND action_type='split-chapters'
-                FOR UPDATE" entry-id user-id]
-            {:builder-fn rs/as-unqualified-maps})
-    parse-undo-row))
-
 (defn lock-split-pdf-undo
   "Read this reader's PDF split entry, holding it until commit. `live` is true
    inside the 12-hour window. nil for another reader's or another kind of entry."
@@ -16451,10 +16441,6 @@
     (update :study_schedules/excluded_pages #(vec (or (sql-int-array->vec %) [])))
     (assoc :study_schedules/target_date (some-> (:study_schedules/target_date r) str))))
 
-(def ^:dynamic *schedule-connection*
-  "Bind to the split transaction so preview and baseline reads see locked rows."
-  nil)
-
 (defn- schedules-where
   "Schedules the user owns, filtered by `archived-clause`, soonest target first.
 
@@ -16464,7 +16450,7 @@
    to forecast either way."
   [user-id archived-clause]
   (mapv schedule-row->map
-    (jdbc/execute! (or *schedule-connection* ds)
+    (jdbc/execute! ds
       (sql/format {:select [:s/* [:t/title :doc_title] [:t/kind :doc_kind]]
                    :from [[:study_schedules :s]]
                    :join [[:topics :t] [:= :s/root_topic_id :t/id]]
@@ -16538,14 +16524,6 @@
                                  [:is :t/staged_delete_id nil]]}))
     schedule-row->map))
 
-(defn editable-chapter
-  "An active chapter on an available PDF, including chapters due in the future."
-  [conn user-id id lock?]
-  (some-> (jdbc/execute-one! conn
-            [(str "SELECT c.* " chapter-eligible " AND c.id=?"
-               (when lock? " FOR UPDATE OF t,c,f")) user-id id])
-    schedule-row->map))
-
 (defn create-study-schedule!
   "Insert a schedule and return its row.
 
@@ -16600,8 +16578,7 @@
       (some-> (jdbc/execute-one! ds
                 (sql/format {:update :study_schedules
                              :set set-map
-                             :where [:and [:= :id schedule-id] [:= :user_id user-id]
-                                     [:is :chapter_name nil]]
+                             :where [:and [:= :id schedule-id] [:= :user_id user-id]]
                              :returning [:*]})
                 {:return-keys true})
         schedule-row->map))))
@@ -16730,7 +16707,7 @@
                  :page-number (:topics/page_number r)
                  :done? (= "done" (:topics/status r))
                  :done-at (:topics/done_at r)})
-    (jdbc/execute! (or *schedule-connection* ds)
+    (jdbc/execute! ds
       (sql/format {:select [:t/id :t/page_number :t/status :t/done_at]
                    :from [[:topics :t]]
                    :where (cond-> [:and
@@ -16758,7 +16735,7 @@
   (mapv (fn [r] {:flashcard-id (:flashcards/id r)
                  :page-id (:flashcards/topic_id r)
                  :anki-note-id (:flashcards/anki_note_id r)})
-    (jdbc/execute! (or *schedule-connection* ds)
+    (jdbc/execute! ds
       (sql/format {:select [:f/id :f/topic_id :f/anki_note_id]
                    :from [[:flashcards :f]]
                    :join [[:topics :p] [:= :f/topic_id :p/id]]
@@ -16810,7 +16787,7 @@
     {}
     (into {}
       (map (fn [r] [(:anki_card_states/anki_card_id r) r]))
-      (jdbc/execute! (or *schedule-connection* ds)
+      (jdbc/execute! ds
         (sql/format {:select [:*] :from [:anki_card_states]
                      :where [:and [:= :user_id user-id]
                              [:= :anki_note_id [:any [:lift (long-array note-ids)]]]
@@ -16880,7 +16857,7 @@
    `fetched_at` rather than taking a named deck keeps the read correct for a
    user who moved their cards between decks."
   [user-id]
-  (some-> (jdbc/execute-one! (or *schedule-connection* ds)
+  (some-> (jdbc/execute-one! ds
             (sql/format {:select [:*] :from [:anki_deck_configs]
                          :where [:= :user_id user-id]
                          :order-by [[:fetched_at :desc]]
