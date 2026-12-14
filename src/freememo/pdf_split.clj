@@ -28,6 +28,50 @@
      AND t.status IS DISTINCT FROM 'hidden' AND t.staged_delete_id IS NULL
      AND octet_length(f.file_data) > 0")
 
+(def ^:private counts-sql
+  "Extracts and cards per page of the PDF root `?`. The walk stops at a staged
+   delete, so its subtree is left out. Cards on the PDF topic have no page."
+  "WITH RECURSIVE sub AS (
+     SELECT id, page_number AS page, false AS extract FROM topics
+      WHERE parent_id = ? AND kind = 'page' AND staged_delete_id IS NULL
+     UNION ALL
+     SELECT c.id, s.page, c.is_extract IS TRUE FROM topics c JOIN sub s ON c.parent_id = s.id
+      WHERE c.staged_delete_id IS NULL)
+   SELECT page, count(*) FILTER (WHERE extract) AS extracts,
+          (SELECT count(*) FROM flashcards f JOIN sub s2 ON s2.id = f.topic_id
+            WHERE s2.page = sub.page) AS cards
+   FROM sub GROUP BY page HAVING count(*) FILTER (WHERE extract) > 0
+      OR EXISTS (SELECT 1 FROM flashcards f JOIN sub s2 ON s2.id = f.topic_id WHERE s2.page = sub.page)")
+
+(defn original-counts
+  "{page-number {:extracts n :cards m}} for the pages of PDF `root` that have
+   work. Pages with none are absent. Staged deletes are left out."
+  [user-id root]
+  (if (jdbc/execute-one! db/ds ["SELECT 1 FROM topics WHERE id = ? AND user_id = ?" root user-id])
+    (into {}
+      (map (fn [{:keys [page extracts cards]}] [page {:extracts extracts :cards cards}]))
+      (jdbc/execute! db/ds [counts-sql root] row-options))
+    {}))
+
+(defn chapter-note
+  "For a chapter PDF with work on its range of a live original:
+   {:original-id :from :to :extracts :cards}. Otherwise nil."
+  [user-id topic-id]
+  (when-let [{:keys [pdf_split_source_id pdf_split_first_page n]}
+             (jdbc/execute-one! db/ds
+               ["SELECT t.pdf_split_source_id, t.pdf_split_first_page,
+                        (SELECT count(*) FROM topics p WHERE p.parent_id = t.id AND p.kind = 'page') AS n
+                 FROM topics t JOIN topics o ON o.id = t.pdf_split_source_id
+                 WHERE t.id = ? AND t.user_id = ? AND t.pdf_split_first_page IS NOT NULL
+                   AND o.user_id = ? AND o.staged_delete_id IS NULL"
+                topic-id user-id user-id] row-options)]
+    (let [from pdf_split_first_page to (+ from (dec n))
+          in-range (filter (fn [[p _]] (<= from p to)) (original-counts user-id pdf_split_source_id))
+          extracts (reduce + (map (comp :extracts val) in-range))
+          cards (reduce + (map (comp :cards val) in-range))]
+      (when (pos? (+ extracts cards))
+        {:original-id pdf_split_source_id :from from :to to :extracts extracts :cards cards}))))
+
 (defn- version-of
   "The PDF digest plus a hash of the page inventory. A replaced or renumbered
    page changes it even when the byte length and page count agree."
@@ -51,6 +95,7 @@
     (let [pages (page-rows db/ds root false)]
       (if (and (seq pages) (= (count pages) (apply max (map :page_number pages))))
         {:root root :title (:title pdf) :total (count pages)
+         :counts (original-counts user-id root)
          :source-version (version-of (:digest pdf) pages)}
         {:error "This PDF has no pages to split."}))
     {:error "This PDF is unavailable."}))

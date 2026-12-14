@@ -71,3 +71,13 @@
   (is (= "4 PDFs" (w/plural-pdfs 4)))
   (is (= "7–24" (w/span {:from 7 :to 24})))
   (is (= "1 page" (w/page-count-label {:from 5 :to 5}))))
+
+(deftest work-on-original-sums-the-selected-pages
+  (let [counts {4 {:extracts 3 :cards 3} 6 {:extracts 0 :cards 1} 9 {:extracts 5 :cards 5}}
+        rows [{:from 3 :to 6}]]
+    (is (= {:extracts 3 :cards 4} (w/work-on-original counts rows)))
+    (is (= "4 cards and 3 extracts stay on the original PDF. Each new PDF links to them."
+          (w/work-note (w/work-on-original counts rows))))
+    (is (= "1 card and 1 extract stay on the original PDF. Each new PDF links to them."
+          (w/work-note {:extracts 1 :cards 1})))
+    (is (nil? (w/work-note (w/work-on-original counts [{:from 1 :to 2}]))))))
