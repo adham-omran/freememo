@@ -106,25 +106,29 @@
 
 (defn default-name
   "\"<book>: pages A-B\" for a start by page, \"<book>: front matter\" for the
-   front part. An outline start (a later ticket) is \"<book>: 01 <title>\"."
-  [book {:keys [front? outline? title k from to]}]
+   front part, \"<book>: 01 <title>\" for an outline start. In an outline
+   split a part that the reader added is \"<book>: 01 pages A-B\", so every
+   part has a number and the parts sort in book order."
+  [book {:keys [front? outline? numbered? title k from to]}]
   (cond
     front? (str book ": front matter")
     outline? (str book ": " (pad2 k) " " title)
+    numbered? (str book ": " (pad2 k) " pages " from "-" to)
     :else (str book ": pages " from "-" to)))
 
 (defn rows
   "The parts of the edited state, each with :to, :i, :k and :name. An edited
    name wins over the default."
   [st {:keys [total title]}]
-  (let [cs (vec (:custom st))]
+  (let [cs (vec (:custom st))
+        numbered? (= :outline (choice st total))]
     (loop [i 0 k 1 out []]
       (if (= i (count cs))
         out
         (let [r (nth cs i)
               nx (get cs (inc i))
               r (assoc r :to (if nx (dec (:from nx)) total) :i i :k (if (:front? r) 0 k))
-              r (assoc r :name (or (:name r) (default-name title r)))]
+              r (assoc r :name (or (:name r) (default-name title (assoc r :numbered? numbered?))))]
           (recur (inc i) (if (:front? r) k (inc k)) (conj out r)))))))
 
 (defn selected-rows [st book] (filterv :included? (rows st book)))
