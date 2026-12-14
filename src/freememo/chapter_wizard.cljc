@@ -11,11 +11,15 @@
             [freememo.command-bus :as bus]
             [freememo.command-palette :as palette]
             [freememo.chapter-wizard-model :as w]
+            [freememo.inline-error :as inline-error]
             [freememo.modal-shell :as modal]
             [freememo.tooltip :as tooltip]
+            #?(:cljs [freememo.chapter-outline :as outline])
             #?(:cljs [freememo.chapter-pages :as pages])
             #?(:cljs [freememo.vendor-libs :as vendor])
             #?(:cljs [freememo.pdf-viewer :as viewer])
+            [freememo.undo-history-modal :as history]
+            #?(:clj [freememo.undo :as undo])
             #?(:clj [freememo.pdf-split :as split])))
 
 (defn source*
@@ -29,6 +33,33 @@
   "Run the split. Server only. Returns the receipt or the error map."
   [user-id request]
   #?(:clj (split/split! user-id request)
+     :cljs nil))
+
+(defn read-outline!
+  "Open the PDF in PDF.js, read its outline into the wizard state, and return
+   a function that cancels the work. A PDF that fails to read has no outline."
+  [root book !st]
+  #?(:cljs
+     (let [live? (atom true)
+           key (let [loaded @viewer/!loaded-doc-id]
+                 (if (and (string? loaded) (.startsWith loaded (str root "?v=")))
+                   loaded
+                   (str root "?v=" (:source-version book))))
+           none #(when @live? (swap! !st assoc :outline {:failed? true}))
+           close (pages/open! key @viewer/!loaded-doc-id @viewer/!pdf-doc (:digest book)
+                   #(-> (vendor/ensure! :pdf-js) (.then (fn [_] (.-pdfjsLib js/window))))
+                   (fn [doc]
+                     (-> (outline/read! doc book)
+                       (.then #(when @live? (swap! !st assoc :outline %)))
+                       (.catch (fn [_] (none)))))
+                   (fn [_] (none)))]
+       (fn [] (reset! live? false) (close)))
+     :clj (fn [] nil)))
+
+(defn undo*
+  "Undo the split. Server only. Returns {:ok? bool :error str? :deleted-topic-ids ids}."
+  [user-id entry-id]
+  #?(:clj (select-keys (undo/undo-entry! user-id entry-id) [:ok? :error :deleted-topic-ids])
      :cljs nil))
 
 (def steps [[1 "How to split"] [2 "Chapters"] [3 "Confirm"]])
@@ -73,23 +104,49 @@
           nil)
         (when (< (:step st) 4) (Btn "Cancel" :quiet false close!))))))
 
+(def choice-labels {:outline "the book's chapters" :pages "these pages" :every "every N pages"})
+
 (e/defn HowToSplit [!st st book]
   (e/client
-    (dom/div
-      (dom/p
-        (dom/props {:class "wz-sentence"})
-        (dom/text (str "Split " (:title book) " at "))
-        (dom/select
-          (dom/props {:class "input" :aria-label "Split at"})
-          (dom/option (dom/props {:value "pages" :selected true}) (dom/text "these pages")))
-        (dom/input
-          (dom/props {:class "input wz-text" :value (:starts st) :aria-label "Pages where chapters start"
-                      :placeholder "7, 25, 60"})
-          (dom/On "input"
-            (fn [e] (swap! !st #(-> % (w/choose :method :pages) (w/choose :starts (.. e -target -value)))))
-            nil)))
-      (when-let [line (w/parts-line st book)]
-        (dom/p (dom/props {:class "wz-muted"}) (dom/text line))))))
+    (let [total (:total book)
+          choice (w/choice st total)
+          levels (w/usable-levels (:outline st) total)]
+      (dom/div
+        (dom/p
+          (dom/props {:class "wz-sentence"})
+          (dom/text (str "Split " (:title book) " at "))
+          (dom/select
+            (dom/props {:class "input" :aria-label "Split at"})
+            (e/for-by identity [k (w/choices st total)]
+              (dom/option
+                (dom/props {:value (name k) :selected (= k choice)})
+                (dom/text (choice-labels k))))
+            (dom/On "change" (fn [e] (swap! !st w/choose :method (keyword (.. e -target -value)))) nil))
+          (case choice
+            :outline
+            (when (> (count levels) 1)
+              (dom/select
+                (dom/props {:class "input" :aria-label "Outline level"})
+                (e/for-by :depth [{:keys [depth]} levels]
+                  (dom/option
+                    (dom/props {:value (str depth) :selected (= depth (w/depth st total))})
+                    (dom/text (w/level-label (:outline st) depth total))))
+                (dom/On "change" (fn [e] (swap! !st w/choose :depth (parse-long (.. e -target -value)))) nil)))
+            :pages
+            (dom/input
+              (dom/props {:class "input wz-text" :value (:starts st) :aria-label "Pages where chapters start"
+                          :placeholder "7, 25, 60"})
+              (dom/On "input" (fn [e] (swap! !st w/choose :starts (.. e -target -value))) nil))
+            :every
+            (dom/input
+              (dom/props {:class "input wz-text" :value (:every st) :aria-label "Pages in each part"
+                          :inputmode "numeric"})
+              (dom/On "input" (fn [e] (swap! !st w/choose :every (.. e -target -value))) nil))
+            nil))
+        (when (nil? (:outline st))
+          (dom/p (dom/props {:class "wz-muted"}) (dom/text "Reading the outline…")))
+        (when-let [line (w/parts-line st book)]
+          (dom/p (dom/props {:class "wz-muted"}) (dom/text line)))))))
 
 (defn open-pdf!
   "Load the PDF for thumbnails. Returns the cleanup fn. A failure leaves :failed."
@@ -219,22 +276,48 @@
             (dom/span (dom/props {:class "wz-muted"}) (dom/text (str " (" (w/page-count-label r) ")"))))))
       (dom/p (dom/text (str (:title book) " moves to dismissed."))))))
 
-(e/defn Done [st chosen close!]
+(e/defn UndoSplit
+  "Undo split on the done step. A refusal shows beside the button, and nothing
+   changes. Success marks the step undone, so the links and the button go."
+  [user-id !st undo-id]
   (e/client
-    (let [ids (get-in st [:receipt :created])]
+    (let [[t ?error] (e/Token
+                       (dom/button
+                         (dom/props {:type "button" :class "btn btn-secondary"})
+                         (dom/text "Undo split")
+                         (dom/On "click" identity nil)))]
+      (inline-error/InlineError ?error)
+      (when t
+        (let [r (e/server (e/Offload #(undo* user-id undo-id)))]
+          (when (some? r)
+            (if (:ok? r)
+              (do (history/evict-cached-pdfs! (:deleted-topic-ids r))
+                  (swap! !st assoc :undone? true)
+                  (t))
+              (t (:error r)))))))))
+
+(e/defn Done [user-id !st st chosen close!]
+  (e/client
+    (let [ids (get-in st [:receipt :created])
+          undo-id (get-in st [:receipt :undo-id])]
       (dom/div
         (dom/p
           (dom/props {:role "status" :tabindex -1})
           (e/snapshot (modal/focus-on-mount! dom/node))
-          (dom/strong (dom/text (str "Created " (w/plural-pdfs (count ids)) "."))))
-        (dom/ul
-          (dom/props {:class "wz-plain"})
-          (e/for-by first [[id r] (mapv vector ids chosen)]
-            (dom/li
-              (dom/a (dom/props {:href (str "/viewer/topic/" id) :target "_blank" :rel "noopener"})
-                (dom/text (:name r))))))
+          (dom/strong (dom/text (if (:undone? st)
+                                  "Split undone. The chapter PDFs are deleted."
+                                  (str "Created " (w/plural-pdfs (count ids)) ".")))))
+        (when-not (:undone? st)
+          (dom/ul
+            (dom/props {:class "wz-plain"})
+            (e/for-by first [[id r] (mapv vector ids chosen)]
+              (dom/li
+                (dom/a (dom/props {:href (str "/viewer/topic/" id) :target "_blank" :rel "noopener"})
+                  (dom/text (:name r)))))))
         (dom/div
           (dom/props {:class "wz-actions"})
+          (when (and undo-id (not (:undone? st)))
+            (UndoSplit user-id !st undo-id))
           (Btn "Close" :primary false close!))))))
 
 (e/defn Wizard [user-id root close!]
@@ -265,6 +348,8 @@
                        #(reset! !req {:root root :source-version (:source-version book)
                                       :parts (w/request-parts st book)}))]
               (e/on-unmount (open-pdf! root (subs (:source-version book) 0 64) !doc))
+              (e/for-by identity [_k [root]]
+                (e/on-unmount (read-outline! root book !st)))
               (dom/h3 (dom/text "Split into chapters"))
               (Header !st st n chosen busy? close!)
               (dom/div
@@ -273,7 +358,7 @@
                   1 (HowToSplit !st st book)
                   2 (Sheet !st st total doc (w/rows st book))
                   3 (Confirm st book chosen)
-                  (Done st chosen close!)))
+                  (Done user-id !st st chosen close!)))
               (let [[t _] (e/Token req)]
                 (when t
                   (let [result (e/server (e/Offload #(split* user-id req)))]

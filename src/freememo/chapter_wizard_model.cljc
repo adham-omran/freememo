@@ -7,18 +7,83 @@
    part. See plans/pdf-chapter-split-wizard.md."
   (:require [clojure.string :as str]))
 
-(def initial {:step 1 :method nil :starts ""})
+(def initial {:step 1 :method nil :depth nil :starts "" :every "20"})
 
 (defn parse-pages
   "Page numbers in `text`, in 1..total, distinct and sorted."
   [text total]
   (->> (re-seq #"\d+" (or text "")) (map parse-long) (filter #(<= 1 % total)) distinct sort vec))
 
+(defn outline
+  "Levels of the PDF outline from the bookmarks that `chapter-outline/read!`
+   resolves: {:levels [{:depth :entries}] :suggested depth}. A blank title
+   becomes \"Chapter N\". The suggested level is the first with two usable starts."
+  [{:keys [total]} bookmarks]
+  (let [levels (mapv (fn [[depth items]]
+                       {:depth depth
+                        :entries (vec (map-indexed
+                                        (fn [i item]
+                                          (assoc item :title (if (str/blank? (:title item))
+                                                               (str "Chapter " (inc i)) (:title item))))
+                                        items))})
+                 (sort-by key (group-by :depth bookmarks)))]
+    {:levels levels
+     :suggested (:depth (first (filter #(>= (count (set (keep :page (:entries %)))) 2) levels)))
+     :total total}))
+
+(defn outline-starts
+  "The usable starts of one outline level, in book order. A start before the
+   one that precedes it, or off the PDF, is dropped."
+  [outline depth total]
+  (let [level (first (filter #(= depth (:depth %)) (:levels outline)))]
+    (->> (:entries level)
+      (keep (fn [{:keys [page title]}]
+              (when (and page (<= 1 page total)) {:from page :title title :outline? true})))
+      (reduce (fn [acc r] (if (and (seq acc) (<= (:from r) (:from (peek acc)))) acc (conj acc r))) []))))
+
+(defn usable-levels
+  "The outline levels that give at least two usable starts."
+  [outline total]
+  (filterv #(>= (count (outline-starts outline (:depth %) total)) 2) (:levels outline)))
+
+(defn choices
+  "The step-1 choices this PDF offers. The book's chapters need a usable level."
+  [st total]
+  (into (if (seq (usable-levels (:outline st) total)) [:outline] []) [:pages :every]))
+
+(defn choice
+  "The chosen method, or the default: the book's chapters when offered."
+  [st total]
+  (let [offered (choices st total)]
+    (if (some #{(:method st)} offered) (:method st) (first offered))))
+
+(defn depth
+  "The chosen outline level, or the suggested one."
+  [st total]
+  (let [levels (usable-levels (:outline st) total)
+        ds (set (map :depth levels))]
+    (cond (ds (:depth st)) (:depth st)
+          (ds (:suggested (:outline st))) (:suggested (:outline st))
+          :else (:depth (first levels)))))
+
+(defn level-label
+  "An option of the level choice: the level, its first titles and its count."
+  [outline depth total]
+  (let [starts (outline-starts outline depth total)]
+    (str "Level " depth ": " (str/join ", " (map :title (take 3 starts)))
+      (when (> (count starts) 3) ", …") " (" (count starts) ")")))
+
+(defn every-starts [text total]
+  (let [n (or (some-> (re-find #"\d+" (or text "")) parse-long) 0)]
+    (if (pos? n) (vec (range 1 (inc total) n)) [])))
+
 (defn base-starts
   "The starts that the step-1 choice makes, before any step-2 edit."
   [st total]
-  (case (:method st)
+  (case (choice st total)
+    :outline (outline-starts (:outline st) (depth st total) total)
     :pages (mapv (fn [p] {:from p}) (parse-pages (:starts st) total))
+    :every (mapv (fn [p] {:from p}) (every-starts (:every st) total))
     []))
 
 (defn materialize
