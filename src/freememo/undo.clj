@@ -16,7 +16,7 @@
    [clojure.string :as str]
    [freememo.activity :as activity]
    [freememo.db :as db]
-   [freememo.chapter-store :as chapters]
+   [freememo.pdf-split :as pdf-split]
    [freememo.article-split :as article-split]
    [freememo.commands :as commands]
    [freememo.curriculum :as curriculum]
@@ -101,19 +101,22 @@
         (:undone_at entry)
         {:ok? true :success true :nothing? true}
 
-        ;; Chapter undo locks and consumes the log row in the same transaction
-        ;; as the plans. Never stamp it separately on the generic path.
+        ;; A split into chapter schedules is gone. Its plans stay as ordinary
+        ;; schedules, so there is nothing for Undo to restore.
         (= "split-chapters" (:action_type entry))
-        (let [{:keys [ok error nothing?]} (chapters/undo-batch! user-id entry-id)]
+        (fail "This split made chapter schedules, which FreeMemo no longer creates. Archive them on Schedule.")
+
+        ;; Undo split locks and consumes its own log row, as every split does.
+        (= "split-pdf" (:action_type entry))
+        (let [{:keys [ok error nothing? deleted-topic-ids]} (pdf-split/undo! user-id entry-id)]
           (cond
             (not ok) (fail error)
             nothing? {:ok? true :success true :nothing? true}
             :else
             (do
-              (commands/bump-channels! user-id #{:schedule-mutations :queue-mutations :undo-mutations})
               (log/audit! {:id ::undo :user-id user-id :action :restore
                            :entity :document :entity-id entry-id})
-              {:ok? true :success true})))
+              {:ok? true :success true :deleted-topic-ids deleted-topic-ids})))
 
         (not (db/undo-entry-within-window? entry-id))
         (fail "The 12-hour recovery window has ended.")

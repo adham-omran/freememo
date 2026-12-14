@@ -103,6 +103,25 @@
             "absent once the document is staged — the same condition both lists apply"))
         (finally (drop-user! uid))))))
 
+(deftest a-schedule-with-a-chapter-name-is-editable
+  ;; The old split made these. They stay as ordinary schedules, so the edit
+  ;; rule that skipped a row with a chapter name is gone.
+  (if-not (db-up?)
+    (println "SKIP a-schedule-with-a-chapter-name-is-editable — no database")
+    (let [uid (new-user!)]
+      (try
+        (let [root (new-root! uid "Coastal Ecology")
+              sid (new-schedule! uid root)]
+          (jdbc/execute-one! db/ds
+            ["UPDATE study_schedules SET chapter_name = 'Estuaries', first_page = 2, last_page = 5
+               WHERE id = ?" sid])
+          (is (:ok (schedule/update-schedule! uid sid {:daily_capacity 33 :last_page 6})))
+          (let [row (db/get-study-schedule uid sid)]
+            (is (= 33 (:study_schedules/daily_capacity row)))
+            (is (= 6 (:study_schedules/last_page row)))
+            (is (= "Estuaries" (:study_schedules/chapter_name row)))))
+        (finally (drop-user! uid))))))
+
 (deftest get-study-schedule-refuses-another-users-schedule
   (if-not (db-up?)
     (println "SKIP get-study-schedule-refuses-another-users-schedule — no database")

@@ -14,6 +14,7 @@
    [freememo.icons :as icons]
    [freememo.inline-error :as inline-error]
    [freememo.modal-shell :as modal]
+   [freememo.pdf-cache :as pdf-cache]
    [freememo.tooltip :as tooltip]
    #?(:clj [freememo.activity :as activity])
    #?(:clj [freememo.db :as db])
@@ -49,6 +50,7 @@
          "delete-assistant-chat" "Deleted chat"
          "move-topic"         "Moved a topic"
          "split-chapters"     "Split PDF into chapters"
+         "split-pdf"          "Split PDF into chapter PDFs"
          "split-article"      "Split article into topics"
          "reject-question"    "Rejected a question"
          "bulk-reject-questions" (str "Deleted " (plural "question"))
@@ -72,7 +74,7 @@
      [e]
      (case (:entity_type e)
        "flashcard" (vec (distinct (keep :root_topic_id (db/snapshot-cards (:snapshot e)))))
-       "document"  (if (= "split-chapters" (:action_type e))
+       "document"  (if (#{"split-chapters" "split-pdf"} (:action_type e))
                      [(get-in e [:snapshot :source-topic-id])]
                      (vec (:entity_refs e)))
        nil)))
@@ -153,8 +155,14 @@
   #?(:clj (let [r (undo/undo-entry! user-id entry-id)]
             (when-let [w (:warning r)]
               (activity/record-failure! user-id {:error w :what "Part of the undo"}))
-            (select-keys r [:ok? :error]))
+            (select-keys r [:ok? :error :deleted-topic-ids]))
      :cljs nil))
+
+(defn evict-cached-pdfs!
+  "Drop the browser's cached bytes for PDFs that an undo deleted."
+  [ids]
+  #?(:cljs (doseq [id ids] (pdf-cache/cache-delete-topic id))
+     :clj nil))
 
 (defn get-undo-views* [_refresh user-id]
   #?(:clj (read-region/timed-read :undo-history
@@ -224,7 +232,8 @@
               (let [r (e/server (e/Offload #(undo-entry!* user-id (:id row))))]
                 (when (some? r)
                   (if (:ok? r)
-                    (t)
+                    (do (evict-cached-pdfs! (:deleted-topic-ids r))
+                        (t))
                     (t (:error r))))))))))))
 
 (e/defn UndoHistoryModal

@@ -1,7 +1,7 @@
 (ns freememo.chapter-outline
   "Read only the outline and page labels of a borrowed PDF.js document."
   (:require [clojure.string :as str]
-            [freememo.chapter-preview :as chapter]))
+            [freememo.chapter-wizard-model :as chapter]))
 
 (defn- bookmarks [items parents]
   (mapcat
