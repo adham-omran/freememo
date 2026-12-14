@@ -23,7 +23,7 @@
    [freememo.card-compare :refer [CompareInvoker]]
    [freememo.parse-questions-invoker :refer [ParseQuestionsInvoker]]
    [freememo.document-generate-form :refer [DocumentGenerateForm]]
-   [freememo.chapter-dialog :refer [ChapterOwner]]
+   [freememo.chapter-wizard :refer [WizardOwner]]
    [freememo.article-split-dialog :refer [ArticleSplitOwner]]
    #?(:clj [freememo.settings :as settings])))
 
@@ -77,7 +77,7 @@
         (ExtractInvoker user-id topic-id)
         (ArticleSplitOwner user-id topic-id)
         (when (and dctx/is-pdf? (not dctx/is-score?) dctx/pdf-has-file?)
-          (ChapterOwner user-id dctx/pdf-root-id dctx/pdf-page-count))
+          (WizardOwner user-id dctx/pdf-root-id))
         (AddCardInvoker user-id topic-id root-topic-id card-type)
         (GenerateInvokers)
         (CompareInvoker)
