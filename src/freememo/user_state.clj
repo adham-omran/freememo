@@ -63,6 +63,8 @@
           ;; Import runs retain their outcome until the reporter saves it.
           :url-import-runs  (atom {})
           :html-import-runs (atom {})
+          ;; A PDF split keeps its outcome until the reporter saves it.
+          :pdf-split-runs   (atom {})
           ;; Keep abandoned IDs so a delayed start cannot revive a closed import.
           :html-import-cancelled (atom #{})
           :processing-videos (atom #{})     ; video topic ids in the ffmpeg/Whisper pipeline

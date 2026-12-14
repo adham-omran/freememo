@@ -529,6 +529,12 @@
     :state-key :url-import-runs :key-fn identity
     :entry->state identity :retain-outcome? true}
 
+   :split-pdf
+   {:label "Splitting PDF"
+    :tier :server :subject :none :work-key identity
+    :state-key :pdf-split-runs :key-fn identity
+    :entry->state identity :retain-outcome? true}
+
    :html-import
    {:label "Importing HTML"
     :tier :server :subject :none :work-key identity
