@@ -7,8 +7,15 @@
 # which answers HTTP 429 to GitHub's shared runners. This workflow saves the
 # caches on main, where every tag run can restore them.
 #
-# The cache keys must stay the same as in installers.yml. A cache that no run
-# reads for 7 days is evicted, so the schedule fills the caches again each week.
+# The run belongs to main, so its caches are visible to every tag. It checks out
+# the commit that the next release builds (the input ref, else unstable), so the
+# keys follow that commit's deps.edn and build.mjs, not main's older ones. A
+# restore by prefix starts from an older cache, so a change downloads only the
+# new files. Each
+# installers run dispatches this workflow with the commit that it built. The
+# daily schedule keeps the caches from eviction after 7 days unread.
+#
+# The cache keys must stay the same as in installers.yml.
 #
 # Actions are pinned to full commit SHAs (the tag is in the comment).
 #
@@ -20,8 +27,13 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '17 4 * * 1'
+    - cron: '17 4 * * *'
   workflow_dispatch:
+    inputs:
+      ref:
+        description: The commit or branch whose deps.edn and build.mjs the caches follow
+        required: false
+        default: unstable
 
 permissions:
   contents: read
@@ -32,12 +44,16 @@ concurrency:
 
 env:
   JAVA_VERSION: '25'
+  # A push or a schedule has no input, so it follows unstable.
+  CACHE_REF: ${{ inputs.ref || 'unstable' }}
 
 jobs:
   clojure-deps:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CACHE_REF }}
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
@@ -52,6 +68,7 @@ jobs:
             ~/.m2/repository
             ~/.gitlibs
           key: clojure-deps-${{ hashFiles('deps.edn') }}
+          restore-keys: clojure-deps-
       - name: Download the Clojure dependencies
         if: steps.restore.outputs.cache-hit != 'true'
         run: tools/release/fetch-clojure-deps.sh
@@ -74,6 +91,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CACHE_REF }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
@@ -82,6 +101,7 @@ jobs:
         with:
           path: ~/.cache/freememo-installer
           key: installer-downloads-${{ runner.os }}-${{ hashFiles('tools/installer/build.mjs') }}
+          restore-keys: installer-downloads-${{ runner.os }}-
       - name: Download every pinned file of the installer
         if: steps.restore.outputs.cache-hit != 'true'
         run: node tools/installer/build.mjs --fetch-only

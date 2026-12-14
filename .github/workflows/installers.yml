@@ -95,6 +95,8 @@ jobs:
             ~/.m2/repository
             ~/.gitlibs
           key: clojure-deps-${{ hashFiles('deps.edn') }}
+          # An older cache from another deps.edn still holds most files.
+          restore-keys: clojure-deps-
       - name: Download the Clojure dependencies
         run: tools/release/fetch-clojure-deps.sh
       # The jar is AOT compiled once, on Linux: a case-insensitive disk (macOS)
@@ -126,6 +128,24 @@ jobs:
           path: meta/*.json
           if-no-files-found: error
 
+  # Ask .github/workflows/caches.yml to fill the caches for this commit, on main,
+  # where the next tag run can restore them. A tag run cannot save a cache that
+  # another tag reads. Until caches.yml is on main, the dispatch fails, and the
+  # job says so without failing the release.
+  refresh-caches:
+    needs: jar
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Dispatch the caches workflow on main
+        run: |
+          gh workflow run caches.yml --ref main -f ref="$GITHUB_SHA" \
+            || echo "::warning::Could not dispatch caches.yml on main. The next tag run may download its files again."
+
   linux:
     needs: [version, jar]
     runs-on: ubuntu-24.04
@@ -154,6 +174,7 @@ jobs:
         with:
           path: ~/.cache/freememo-installer
           key: installer-downloads-${{ runner.os }}-${{ hashFiles('tools/installer/build.mjs') }}
+          restore-keys: installer-downloads-${{ runner.os }}-
       - name: Build the .deb
         run: node tools/installer/build.mjs --version "$VERSION" --jar jar/app.jar --type deb --out out
       # The job builds the .deb and does not install or start it. The install and
@@ -198,6 +219,7 @@ jobs:
         with:
           path: ~/.cache/freememo-installer
           key: installer-downloads-${{ runner.os }}-${{ hashFiles('tools/installer/build.mjs') }}
+          restore-keys: installer-downloads-${{ runner.os }}-
       - name: Build the .dmg
         run: node tools/installer/build.mjs --version "$VERSION" --jar jar/app.jar --type dmg --out out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -244,6 +266,7 @@ jobs:
         with:
           path: ~/.cache/freememo-installer
           key: installer-downloads-${{ runner.os }}-${{ hashFiles('tools/installer/build.mjs') }}
+          restore-keys: installer-downloads-${{ runner.os }}-
       - name: Build the .msi
         run: node tools/installer/build.mjs --version "$VERSION" --jar jar/app.jar --type msi --out out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
