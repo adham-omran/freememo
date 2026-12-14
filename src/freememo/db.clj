@@ -6965,43 +6965,51 @@
                    :on-conflict [:parent_id :page_number {:where [:is-not :page_number nil]}]
                    :do-nothing true}))))
 
-(defn create-pdf-topic!
-  "Create a PDF root topic with file data, page stubs, and a `sources` row.
-   Atomically checks quota and increments users.usage_bytes by file-size.
-   Throws `quota/quota-error` on cap violation — caller's tx aborts.
-   Returns the result with :topics/id."
-  [user-id filename file-bytes file-size page-count]
+(defn create-pdf-topic-tx!
+  "Create a PDF root topic with file data, page stubs, and a `sources` row,
+   inside the caller's transaction `tx`. Checks quota and bumps
+   users.usage_bytes by file-size. Throws `quota/quota-error` on cap
+   violation. A rollback of `tx` leaves no topic, file, source, stub or
+   quota change. Returns the result with :topics/id."
+  [tx user-id filename file-bytes file-size page-count]
   (let [clean-name (input/prettify-title (input/sanitize-title filename))]
     (input/check-length! :title clean-name input/title-max)
-    (jdbc/with-transaction [tx ds]
-      (quota/check-and-bump! tx user-id file-size)
-      (let [topic-title (available-import-title tx user-id clean-name)
-            csl {:type "document" :title clean-name
-                 :accessed {:date-parts (now-date-parts)}}
-            source (jdbc/execute-one! tx
-                     (sql/format {:insert-into :sources
-                                  :values [{:user_id user-id
-                                            :csl_type "document"
-                                            :csl (->jsonb csl)
-                                            :title clean-name}]
-                                  :returning [:id]}))
-            source-id (:sources/id source)
-            topic (jdbc/execute-one! tx
-                    (sql/format {:insert-into :topics
-                                 :values [{:user_id user-id
-                                           :kind "pdf"
-                                           :title topic-title
-                                           :source_id source-id}]
-                                 :returning [:id]}))
-            topic-id (:topics/id topic)]
-        (jdbc/execute! tx
-          ["INSERT INTO topic_files (topic_id, file_data, file_size, mime_type)
-            VALUES (?, ?, ?, ?)"
-           topic-id file-bytes file-size "application/pdf"])
-        (when (pos? page-count)
-          (insert-page-stubs! tx user-id topic-id 1 page-count))
-        (audit-doc-created! user-id topic-id)
-        topic))))
+    (quota/check-and-bump! tx user-id file-size)
+    (let [topic-title (available-import-title tx user-id clean-name)
+          csl {:type "document" :title clean-name
+               :accessed {:date-parts (now-date-parts)}}
+          source (jdbc/execute-one! tx
+                   (sql/format {:insert-into :sources
+                                :values [{:user_id user-id
+                                          :csl_type "document"
+                                          :csl (->jsonb csl)
+                                          :title clean-name}]
+                                :returning [:id]}))
+          source-id (:sources/id source)
+          topic (jdbc/execute-one! tx
+                  (sql/format {:insert-into :topics
+                               :values [{:user_id user-id
+                                         :kind "pdf"
+                                         :title topic-title
+                                         :source_id source-id}]
+                               :returning [:id]}))
+          topic-id (:topics/id topic)]
+      (jdbc/execute! tx
+        ["INSERT INTO topic_files (topic_id, file_data, file_size, mime_type)
+          VALUES (?, ?, ?, ?)"
+         topic-id file-bytes file-size "application/pdf"])
+      (when (pos? page-count)
+        (insert-page-stubs! tx user-id topic-id 1 page-count))
+      (audit-doc-created! user-id topic-id)
+      topic)))
+
+(defn create-pdf-topic!
+  "Create a PDF root topic in its own transaction. Thin wrapper over
+   `create-pdf-topic-tx!`. Throws `quota/quota-error` on cap violation.
+   Returns the result with :topics/id."
+  [user-id filename file-bytes file-size page-count]
+  (jdbc/with-transaction [tx ds]
+    (create-pdf-topic-tx! tx user-id filename file-bytes file-size page-count)))
 
 (defn create-audio-topic!
   "Create an audio root topic with file data and a `sources` row.
@@ -11373,22 +11381,45 @@
 ;; event is logged on the target only, not per descendant.
 ;; ---------------------------------------------------------------------------
 
-(defn- set-subtree-dismissed!
-  "Flip `dismissed` across topic-id + its whole subtree, logging one repetition
-   `event-type` on topic-id. Shared body of dismiss-topic!/undismiss-topic!.
+(defn- set-subtree-dismissed-tx!
+  "Flip `dismissed` across topic-id + its whole subtree inside the caller's
+   transaction `tx`, logging one repetition `event-type` on topic-id.
    Pre:  caller owns topic-id. Post: every subtree row has dismissed=`value`;
    exactly one `event-type` row on topic-id. Returns {:count n} | nil (not owned)."
+  [tx user-id topic-id value event-type]
+  (when (= user-id (subtree-owner tx topic-id))
+    (let [ids    (subtree-topic-ids tx topic-id)
+          before (snapshot-topic-row tx topic-id)]
+      (insert-repetition! tx topic-id event-type before)
+      (jdbc/execute! tx
+        (sql/format {:update :topics
+                     :set {:dismissed value}
+                     :where [:= :id [:any [:lift (long-array ids)]]]}))
+      {:count (count ids)})))
+
+(defn- set-subtree-dismissed!
+  "Own-transaction form of `set-subtree-dismissed-tx!`."
   [user-id topic-id value event-type]
   (jdbc/with-transaction [tx ds]
-    (when (= user-id (subtree-owner tx topic-id))
-      (let [ids    (subtree-topic-ids tx topic-id)
-            before (snapshot-topic-row tx topic-id)]
-        (insert-repetition! tx topic-id event-type before)
-        (jdbc/execute! tx
-          (sql/format {:update :topics
-                       :set {:dismissed value}
-                       :where [:= :id [:any [:lift (long-array ids)]]]}))
-        {:count (count ids)}))))
+    (set-subtree-dismissed-tx! tx user-id topic-id value event-type)))
+
+(defn dismiss-topic-tx!
+  "Dismiss topic-id + its whole subtree inside the caller's transaction.
+   Returns {:count n} | nil when not owned by user-id."
+  [tx user-id topic-id]
+  (set-subtree-dismissed-tx! tx user-id topic-id true "dismiss"))
+
+(defn dismiss-topic-only-tx!
+  "Dismiss topic-id ONLY, not its Branch, inside the caller's transaction.
+   Writes the same one 'dismiss' repetition row as `dismiss-topic-tx!`.
+   The PDF chapter split uses it on the original PDF topic. Reversible with
+   `undismiss-topic!` (which clears the whole subtree) or by the caller.
+   Returns {:count 1} | nil when not owned by user-id."
+  [tx user-id topic-id]
+  (when (= user-id (subtree-owner tx topic-id))
+    (insert-repetition! tx topic-id "dismiss" (snapshot-topic-row tx topic-id))
+    (jdbc/execute! tx ["UPDATE topics SET dismissed = TRUE WHERE id = ?" topic-id])
+    {:count 1}))
 
 (defn dismiss-topic!
   "Dismiss topic-id + its whole subtree (dismissed=true). Reversible via
