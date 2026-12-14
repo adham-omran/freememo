@@ -96,7 +96,15 @@
       (is (str/includes? text "branches: [main]"))
       (is (str/includes? text "actions/cache/save@"))
       (is (= (cache-keys (slurp workflow)) (cache-keys text)))
-      (is (str/includes? text "build.mjs --fetch-only"))))
+      (is (str/includes? text "build.mjs --fetch-only"))
+      (is (str/includes? text "ref: ${{ env.CACHE_REF }}")
+          "the keys follow the commit that the next release builds, not main's files")))
+  (testing "each tag run asks main to fill the caches for the commit it built"
+    (let [text (slurp workflow)]
+      (is (str/includes? text "gh workflow run caches.yml --ref main -f ref=\"$GITHUB_SHA\""))
+      (is (str/includes? text "actions: write"))
+      (is (= 4 (count (re-seq #"restore-keys:" text)))
+          "an older cache still restores after deps.edn or build.mjs changes")))
   (testing "both workflows download the Clojure dependencies with the mirror fallback"
     (is (str/includes? (slurp workflow) "tools/release/fetch-clojure-deps.sh"))
     (is (str/includes? (slurp caches-workflow) "tools/release/fetch-clojure-deps.sh"))
