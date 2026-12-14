@@ -49,6 +49,7 @@
          "delete-assistant-chat" "Deleted chat"
          "move-topic"         "Moved a topic"
          "split-chapters"     "Split PDF into chapters"
+         "split-pdf"          "Split PDF into chapter PDFs"
          "split-article"      "Split article into topics"
          "reject-question"    "Rejected a question"
          "bulk-reject-questions" (str "Deleted " (plural "question"))
@@ -72,7 +73,7 @@
      [e]
      (case (:entity_type e)
        "flashcard" (vec (distinct (keep :root_topic_id (db/snapshot-cards (:snapshot e)))))
-       "document"  (if (= "split-chapters" (:action_type e))
+       "document"  (if (#{"split-chapters" "split-pdf"} (:action_type e))
                      [(get-in e [:snapshot :source-topic-id])]
                      (vec (:entity_refs e)))
        nil)))

@@ -115,6 +115,10 @@
                            :entity :document :entity-id entry-id})
               {:ok? true :success true})))
 
+        ;; Ticket 03 of plans/pdf-chapter-split-wizard.md writes Undo split.
+        (= "split-pdf" (:action_type entry))
+        (fail "Undo split is not available yet.")
+
         (not (db/undo-entry-within-window? entry-id))
         (fail "The 12-hour recovery window has ended.")
 

@@ -71,7 +71,8 @@
    `topic_files` and `topic_videos` are absent on purpose: phase 2 builds their
    rows directly and knows its own topic id."
   ;; The split source link is set after all topic IDs have translated.
-  {:topics {:parent_id :topics :source_id :sources :article_split_source_id :topics}
+  {:topics {:parent_id :topics :source_id :sources :article_split_source_id :topics
+            :pdf_split_source_id :topics}
    :poem_packages {:topic_id :topics}
    ;; Both are phase-1 tables, unlike the blob tables above: their rows travel
    ;; as ordinary JSON, so the topic id in each needs translating like any other.
@@ -225,7 +226,7 @@
   ;; seven columns are all carried: the four JSONB documents ARE the poem, and
   ;; `created_at` records when the package was imported, which stays true on the
   ;; target. It holds no generated column and no single-collection state.
-  {:topics #{:id :staged_delete_id :content_preview :article_split_source_id}
+  {:topics #{:id :staged_delete_id :content_preview :article_split_source_id :pdf_split_source_id}
    ;; `source_preview` is GENERATED, the same case as content_preview above.
    ;; `:id` is named because an entry REPLACES the default, even though this
    ;; table's key is topic_id and it has no id column of its own.
@@ -935,6 +936,19 @@
           (jdbc/execute! tx
             ["UPDATE topics SET article_split_source_id = ? WHERE id = ?" source-id topic-id]))))))
 
+(defn- link-imported-pdf-splits!
+  "Restore each chapter PDF's link to its original PDF after all topics import.
+   Pre: topic-map translates archive IDs to the new IDs.
+   Post: pdf_split_source_id holds the new original's id. A link whose original
+   is not in the archive stays NULL."
+  [tx archive-topics topic-map]
+  (doseq [{:keys [id pdf_split_source_id]} archive-topics
+          :when pdf_split_source_id
+          :let [topic-id (get topic-map id)
+                source-id (get topic-map pdf_split_source_id)]
+          :when (and topic-id source-id)]
+    (jdbc/execute! tx ["UPDATE topics SET pdf_split_source_id = ? WHERE id = ?" source-id topic-id])))
+
 (def ^:private phase-1-tables
   "Tables phase 1 inserts. `media` landed in phase 0, and the two blob tables
    cannot exist before their bytes (see the namespace docstring)."
@@ -1212,6 +1226,7 @@
                             (do
                               (link-imported-forks! tx (entity-rows dir :assistant_chats) maps)
                               (link-imported-splits! tx (entity-rows dir :topics) (:topics maps))
+                              (link-imported-pdf-splits! tx (entity-rows dir :topics) (:topics maps))
                               (doseq [space id-bearing-tables]
                                 (record-ids! tx import-id space
                                   (if (= space :media) (:media-map media) (get maps space))))
