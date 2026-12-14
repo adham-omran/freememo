@@ -443,7 +443,7 @@
         (is (= {:title "local edit" :usn -1} (one d "SELECT title, usn FROM topics WHERE id = ?" id))
           "the row's write rolled back with its history")))))
 
-(deftest chapter-study-round-trips-between-disposable-peers
+(deftest chapter-schedule-round-trips-between-disposable-peers
   (when (and (db-up?) (desktop-up?))
     (let [server db/ds desktop @desktop-ds
           {u :user id :block-start}
@@ -453,18 +453,12 @@
               account))
           other (:user (account!))
           k {"id" id}
-          item [:chapter id]
           read-plan #(apply/read-row % :study_schedules k)
           download! #(apply/with-apply-tx desktop
                        (fn [tx] (apply/apply-rows! tx {:peer :desktop :user-id u} [(read-plan server)])))
           upload-plan! #(upload! u (xmin) [(read-plan desktop)])
-          visible (fn [conn]
-                    (with-redefs [db/ds conn]
-                      (set (map :item (:rows (db/get-learning-queue-ids u))))))
           snapshot (fn [conn]
-                     (with-redefs [db/ds conn]
-                       [(dissoc (get (read-plan conn) "r") "usn" "mtime")
-                        (db/chapter-history u id) (visible conn)]))
+                     [(dissoc (get (read-plan conn) "r") "usn" "mtime")])
           grave {"t" "study_schedules" "k" k}
           delete! (fn [conn peer user]
                     (apply/with-apply-tx conn
@@ -482,8 +476,7 @@
                       chapter_priority,chapter_interval_days,chapter_a_factor,chapter_next_review_at)
                      VALUES (?,?,?,7,24,CURRENT_DATE+10,'Tides',13,1,2,CURRENT_DATE)" id u id)
       (is (= 1 (:applied (upload-plan!))))
-      (is (= #{[:topic id] item} (visible server)))
-      (is (= ["Tides" [7 24]] ((juxt :chapter :bounds) (db/current-learn-item u item))))
+      (is (= "Tides" (get-in (read-plan server) ["r" "chapter_name"])))
       (is (= 1 (count (:rejected (upload! other (xmin) [(read-plan desktop)])))))
       (is (= 0 (:deleted (delete! server :server other))))
       (let [foreign (assoc-in (read-plan desktop) ["r" "root_topic_id"] (topic! other))]
@@ -491,16 +484,11 @@
               (get-in (upload! u (xmin) [foreign]) [:rejected 0 "reason"]))))
       (db/archive-study-schedule! u id)
       (is (= 1 (:applied (download!))))
-      (is (= #{[:topic id]} (visible desktop)))
       (with-redefs [db/ds desktop] (db/restore-study-schedule! u id))
       (dotimes [_ 2] (is (= 1 (:applied (upload-plan!)))))
-      (is (= #{[:topic id] item} (visible server)))
-      (with-redefs [db/ds desktop]
-        (db/advance-chapter! u (db/current-learn-item u item)))
+      (one desktop "UPDATE study_schedules SET chapter_interval_days=2 WHERE id=?" id)
       (dotimes [_ 2] (is (= 1 (:applied (upload-plan!)))))
-      (is (= 1 (count (db/chapter-history u id))))
       (is (== 2.0 (get-in (read-plan server) ["r" "chapter_interval_days"])))
-      (is (= #{[:topic id]} (visible server)))
       (db/archive-study-schedule! u id)
       (is (= 1 (:applied (download!))))
       (is (some? (get-in (read-plan desktop) ["r" "archived_at"])))
@@ -511,5 +499,4 @@
       (is (= (snapshot server) (snapshot desktop)))
       (doseq [[conn peer] [[server :server] [desktop :desktop]]]
         (is (= 1 (:deleted (delete! conn peer u))))
-        (is (= 0 (:deleted (delete! conn peer u))))
-        (is (= #{[:topic id]} (visible conn)))))))
+        (is (= 0 (:deleted (delete! conn peer u))))))))

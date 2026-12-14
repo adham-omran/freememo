@@ -23,7 +23,6 @@
    [freememo.input-check :as input]
    [freememo.kg-predicate :as kg-predicate]
    [freememo.largeobj :as lo]
-   [freememo.learn-queue :as learn-queue]
    [freememo.quota :as quota]
    [freememo.config :as config]
    [freememo.fsrs :as fsrs]
@@ -9623,19 +9622,15 @@
    See plans/topic-interval-upper-bound.md."
   36500.0)
 
-(declare due-topic)
-
 (defn advance-topic!
   "Advance a topic's review schedule using A-Factor algorithm.
    Logs 'advance' event with pre-mutation snapshot. Owner-gated by `user-id`
    (the topic's root carries the owner); a non-owner call is a no-op.
    Post: interval_days <= max-topic-interval-days, and next_review_at is
          NOW() plus that same interval."
-  ([user-id id] (advance-topic! user-id id false))
-  ([user-id id learn?]
-   (jdbc/with-transaction [tx ds]
-    (when (and (= user-id (subtree-owner tx id))
-               (or (not learn?) (due-topic tx user-id id true)))
+  [user-id id]
+  (jdbc/with-transaction [tx ds]
+    (when (= user-id (subtree-owner tx id))
      (when-let [before (snapshot-topic-row tx id)]
       (insert-repetition! tx id "advance" before)
       ;; Floor the interval to >= 1 day before multiplying. COALESCE guards NULL
@@ -9651,7 +9646,7 @@
               next_review_at = NOW() + LEAST(GREATEST(COALESCE(interval_days, 1.0), 1.0) * COALESCE(a_factor, 2.0), ?) * INTERVAL '1 day',
               last_review_at = NOW()
           WHERE id = ?"
-         max-topic-interval-days max-topic-interval-days id]))))))
+         max-topic-interval-days max-topic-interval-days id])))))
 
 (defn update-topic-priority!
   "Update a topic's priority (0=highest … 100=lowest, three decimal places).
@@ -9690,11 +9685,9 @@
    `user-id`. Logs 'postpone' event with pre-mutation snapshot.
    `days` is typed by the user and the Postpone input's max is advisory, so
    LEAST caps it at max-topic-interval-days before it reaches the timestamp."
-  ([user-id id days] (postpone-topic! user-id id days false))
-  ([user-id id days learn?]
-   (jdbc/with-transaction [tx ds]
-    (when (and (= user-id (subtree-owner tx id))
-               (or (not learn?) (due-topic tx user-id id true)))
+  [user-id id days]
+  (jdbc/with-transaction [tx ds]
+    (when (= user-id (subtree-owner tx id))
      (when-let [before (snapshot-topic-row tx id)]
       (insert-repetition! tx id "postpone" before)
       (jdbc/execute-one! tx
@@ -9702,7 +9695,7 @@
           SET next_review_at = NOW() + LEAST(?, ?) * INTERVAL '1 day',
               last_review_at = NOW()
           WHERE id = ?"
-         (double days) max-topic-interval-days id]))))))
+         (double days) max-topic-interval-days id])))))
 
 (defn done-topic!
   "Mark a topic as done. Owner-gated by `user-id`. Logs 'done' event with
@@ -9814,119 +9807,21 @@
    Sorted, so the rendered SQL is stable across JVM runs."
   (str "(" (str/join ", " (map #(str "'" % "'") (sort structural-kinds))) ")"))
 
-(def ^:private topic-filter
-  (str " WHERE t.user_id=? AND t.kind NOT IN " structural-kinds-sql "
-         AND t.staged_delete_id IS NULL AND NOT t.dismissed
-         AND (t.status='active' OR t.status IS NULL)"))
+(def ^:private learning-queue-where-sql
+  "The LRN-002 membership filter on `topics t`. The full read, the lean id read
+   and the count all rest on this one rule, so they cannot disagree."
+  (str "WHERE t.user_id = ?
+                AND t.kind NOT IN " structural-kinds-sql "
+                AND t.staged_delete_id IS NULL
+                AND (t.next_review_at::date <= CURRENT_DATE OR t.next_review_at IS NULL)
+                AND (t.status = 'active' OR t.status IS NULL)
+                AND NOT t.dismissed"))
 
-(def ^:private topic-eligible (str " FROM topics t " topic-filter))
-(def ^:private topic-due " AND (t.next_review_at IS NULL OR t.next_review_at::date<=CURRENT_DATE)")
-
-(defn- chapter-selection [date-condition]
-  (str " FROM study_schedules c JOIN topics t ON t.id=c.root_topic_id AND t.user_id=c.user_id
-         JOIN topic_files f ON f.topic_id=t.id AND f.role='main'
-         WHERE c.user_id=? AND c.chapter_name IS NOT NULL
-           AND c.first_page>0 AND c.last_page>=c.first_page
-           AND t.kind='pdf' AND t.parent_id IS NULL AND "
-    (str/join " AND "
-      (learn-queue/chapter-conditions
-        {:unarchived "c.archived_at IS NULL"
-         :visible "t.status IS DISTINCT FROM 'hidden'"
-         :undismissed "NOT t.dismissed"
-         :unstaged "t.staged_delete_id IS NULL"
-         :pdf-present "octet_length(f.file_data)>0"
-         :in-window date-condition}))))
-
-(def ^:private chapter-eligible (chapter-selection "c.chapter_next_review_at IS NOT NULL"))
-(def ^:private chapter-due (chapter-selection "c.chapter_next_review_at::date<=CURRENT_DATE"))
-
-(def ^:private learn-items
-  ;; A book's own review date and completion never gate its chapters.
-  (str "(SELECT t.id AS root, t.kind, NULL::int AS chapter, t.priority, t.sm_rank,
-                t.next_review_at AS due " topic-eligible "
-         UNION ALL
-         SELECT t.id, t.kind, c.id, c.chapter_priority, NULL, c.chapter_next_review_at "
-    chapter-eligible ") q"))
-
-(def ^:private due-today "(due IS NULL OR due::date <= CURRENT_DATE)")
-
-(defn- due-rows [user-id]
-  (mapv (fn [{:keys [chapter root kind] :as row}]
-          (assoc row :topics/id root :topics/kind kind
-            :item (if chapter [:chapter chapter] [:topic root])))
-    (jdbc/execute! ds
-      [(str "SELECT q.*, md5(coalesce(chapter,root)::text || CURRENT_DATE::text) AS daily
-             FROM " learn-items " WHERE " due-today)
-       user-id user-id] {:builder-fn rs/as-unqualified-maps})))
-
-(defn- chapter-row [{:keys [id root_topic_id title chapter_name first_page last_page
-                            chapter_next_review_at chapter_interval_days chapter_a_factor page]}]
-  {:item [:chapter id] :topics/id root_topic_id :topics/kind "pdf"
-   :topics/title title :topics/next_review_at chapter_next_review_at
-   :bounds [first_page last_page] :chapter chapter_name :page (or page first_page)
-   :interval-days chapter_interval_days :a-factor chapter_a_factor})
-
-(defn- chapters [conn user-id ids lock?]
-  (when (seq ids)
-    (mapv chapter-row
-      (jdbc/execute! conn
-        [(str "SELECT c.id,c.root_topic_id,t.title,c.chapter_name,c.first_page,c.last_page,
-                      c.chapter_next_review_at,c.chapter_interval_days,c.chapter_a_factor,
-                      (SELECT min(p.page_number) FROM topics p
-                        WHERE p.parent_id=t.id AND p.user_id=t.user_id AND p.kind='page'
-                          AND p.staged_delete_id IS NULL AND p.status IS DISTINCT FROM 'done'
-                          AND p.page_number BETWEEN c.first_page AND c.last_page) AS page"
-           chapter-due " AND c.id=ANY(?)"
-           (when lock? " FOR UPDATE OF t,c,f"))
-         user-id (long-array ids)] {:builder-fn rs/as-unqualified-maps}))))
-
-(defn- due-topic [conn user-id id lock?]
-  (jdbc/execute-one! conn
-    [(str "SELECT t.id,t.kind " topic-eligible
-       topic-due " AND t.id=?"
-       (when lock? " FOR UPDATE"))
-     user-id id]))
-
-(defn current-learn-item [user-id [kind id :as item]]
-  (case kind
-    :chapter (some-> (first (chapters ds user-id [id] false))
-               (dissoc :topics/next_review_at))
-    :topic (some-> (due-topic ds user-id id false) (assoc :item item))))
-
-(defn- review-chapter! [user-id shown decide]
-  ;; Lock the source and schedule through the write. A concurrent action
-  ;; sees the future due date and skips. Only Next counts as a review.
-  (jdbc/with-transaction [tx ds]
-    (let [id (second (:item shown))
-          current (first (chapters tx user-id [id] true))
-          {:keys [interval-days postpone-days] :as decision} (decide shown current)]
-      (when-let [days (or postpone-days interval-days)]
-        (jdbc/execute-one! tx
-          (cond-> [(str "UPDATE study_schedules SET
-              chapter_history=(coalesce(chapter_history,'[]')::jsonb ||
-                jsonb_build_object('event_type',?::text,'event_at',now()::timestamp,
-                  'interval_days_before',chapter_interval_days,'a_factor_before',chapter_a_factor,
-                  'next_review_at_before',chapter_next_review_at,
-                  'last_review_at_before',chapter_last_review_at,'priority_before',chapter_priority))::text,
-              chapter_next_review_at=now()+? * interval '1 day'"
-                    (when interval-days ", chapter_interval_days=?, chapter_last_review_at=now()")
-                    " WHERE id=? AND user_id=?")
-                   (if postpone-days "postpone" "advance") days]
-            interval-days (conj interval-days)
-            true (conj id user-id))))
-      decision)))
-
-(defn advance-chapter! [user-id shown]
-  (review-chapter! user-id shown #(learn-queue/chapter-next %1 %2 max-topic-interval-days)))
-
-(defn postpone-chapter! [user-id shown days]
-  (review-chapter! user-id shown #(learn-queue/chapter-postpone %1 %2 days)))
-
-(defn chapter-history [user-id id]
-  (some-> (jdbc/execute-one! ds
-            ["SELECT coalesce(chapter_history,'[]') AS history FROM study_schedules
-              WHERE user_id=? AND id=? AND chapter_name IS NOT NULL" user-id id])
-    :history (json/parse-string true)))
+(def ^:private learning-queue-order-sql
+  "The LRN-002 four-key order: priority, sm_rank (NULLS LAST), the daily hash
+   of the id, then the id."
+  "ORDER BY t.priority ASC, t.sm_rank ASC NULLS LAST,
+                       md5(t.id::text || CURRENT_DATE::text) ASC, t.id ASC")
 
 (def ^:private learning-queue-display-columns
   "t.id, t.parent_id, t.kind, t.title, t.priority,
@@ -9944,28 +9839,100 @@
   "LEFT JOIN sources s ON s.id = t.source_id
    LEFT JOIN topics src_doc ON src_doc.id = freememo_root_topic_id(t.id)")
 
-(defn get-learning-queue-ids
-  "Lean Learn identities in daily priority order. The viewed topic may repeat."
+(defn get-learning-queue
+  "Due topics for incremental reading, with every display column. The Learn
+   page and Start Learning read `get-learning-queue-ids` and
+   `get-queue-display-rows` instead; this full read stays as the reference that
+   the lean pair must equal (test/freememo/learn_queue_db_test.clj).
+   Single query, no UNION. The lean pair feeds BOTH the Start Learning session
+   and the Learn overview list, so the list IS the queue: the top row is the
+   topic the session opens.
+   Ordering (SuperMemo outstanding-queue model): date gates membership only;
+   priority orders the queue; a per-day hash of the id breaks ties within a
+   priority band, so equal-priority topics shuffle daily (stable within a day,
+   immune to mid-session :refresh) rather than ordering by due date.
+   `sm_rank` sits between the two: rounding a SuperMemo collection's priority
+   order into 0-100 collapses ~15 topics per band, and without this term the
+   daily hash would discard the order the import went to the trouble of
+   preserving. NULLS LAST keeps natively created topics on the hash.
+   Selects `t.content_preview`, the STORED generated column holding 400
+   characters of stripped text. learn-page/prepare-queue-row takes 80
+   characters from it, so the bound leaves 5x of headroom. It is a real column,
+   so pgjdbc QUALIFIES the key (`:topics/content_preview`).
+   NEVER take the prefix here with `left(t.content, n)`. A prefix over a TOASTed
+   column asks PostgreSQL for a byte slice that can end mid-character, and the
+   resulting `invalid byte sequence for encoding \"UTF8\"` aborts the whole
+   statement — which this fn then reports as an empty queue. That is the defect
+   this column exists to remove (plans/learn-queue-toast-slice-defect.md).
+   The content column is deliberately absent: the learn session reads only :id
+   and :kind off these rows, and shipping whole document bodies down the queue
+   cost one body per review step.
+   Joins `sources` to surface bibliography fields (source_url, source_title,
+   source_csl_type, source_container). NULL when the topic has no source_id.
+   Also joins the Source Document through freememo_root_topic_id, for the
+   `source_document_title` column (plans/learn-queue-source-lines.md).
+
+   Pre : `user-id` identifies an existing user.
+   Post: `{:rows [row …] :error nil}`, or `{:rows [] :error message}` when the
+         query fails. NEVER throws — an exception here would cross an `e/server`
+         boundary and close the WebSocket. The caller MUST render `:error`
+         rather than treat an empty `:rows` as an empty queue: reporting a
+         failed query as \"nothing due\" told three users they were caught up
+         while 2512 topics waited."
   [user-id]
   (try
-    {:rows (mapv #(select-keys % [:topics/id :topics/kind :item])
-             (learn-queue/order-due (due-rows user-id)))
+    {:rows (jdbc/execute! ds
+             [(str "SELECT " learning-queue-display-columns "
+              FROM topics t
+              " learning-queue-display-joins "
+              " learning-queue-where-sql " " learning-queue-order-sql)
+              user-id])
+     :error nil}
+    (catch Exception e
+      (tel/error! {:id ::get-learning-queue} e)
+      {:rows [] :error (ex-message e)})))
+
+(defn get-learning-queue-ids
+  "The Learn queue as ids only, in LRN-002 order: the same filter and the same
+   four-key order as `get-learning-queue`, with no text columns. The Learn
+   overview and the Start Learning session both read this, so the top row of the
+   list is the topic that the session opens. The list length is the row count.
+
+   Pre : `user-id` identifies an existing user.
+   Post: `{:rows [{:topics/id id :topics/kind kind} …] :error nil}`, or
+         `{:rows [] :error message}` when the query fails. NEVER throws. The
+         caller MUST render `:error` and not treat empty `:rows` as an empty
+         queue."
+  [user-id]
+  (try
+    {:rows (jdbc/execute! ds
+             [(str "SELECT t.id, t.kind FROM topics t "
+                learning-queue-where-sql " " learning-queue-order-sql)
+              user-id])
      :error nil}
     (catch Exception e
       (tel/error! {:id ::get-learning-queue-ids} e)
       {:rows [] :error (ex-message e)})))
 
 (defn- resume-learn-session [user-id session-id index]
-  ;; Recheck eligibility, but never rebuild or reorder the saved suffix.
+  ;; A changed priority, due date or status must not change a frozen queue.
+  ;; Read only topics this account still owns that have not been deleted.
   (if-let [saved (when (and (string? session-id) (nat-int? index))
                    (jdbc/execute-one! ds
                      ["SELECT topic_ids FROM learn_session_queues
                        WHERE user_id = ? AND session_id = ?"
                       user-id (parse-uuid session-id)]))]
-    (let [items (learn-queue/thaw (.getArray ^java.sql.Array (:learn_session_queues/topic_ids saved)))
-          rows (mapv #(select-keys % [:topics/id :topics/kind :item]) (due-rows user-id))]
-      {:session-id session-id :total (count items)
-       :rows (learn-queue/resolve-items items index rows)})
+    (let [ids (vec (.getArray ^java.sql.Array (:learn_session_queues/topic_ids saved)))
+          rows (jdbc/execute! ds
+                 ["SELECT id, kind FROM topics
+                   WHERE user_id = ? AND staged_delete_id IS NULL AND id = ANY(?::bigint[])"
+                  user-id (long-array (drop index ids))])
+          by-id (into {} (map (juxt :topics/id identity)) rows)]
+      {:session-id session-id :total (count ids)
+       :rows (into [] (keep (fn [i]
+                              (when-let [row (by-id (ids i))]
+                                (assoc row :index i))))
+               (range index (count ids)))})
     {:error "This Learn Session is no longer available." :missing? true}))
 
 (defn open-learn-session!
@@ -9979,13 +9946,11 @@
           error {:error "Could not load the Learn queue."}
           (empty? rows) {:rows [] :total 0}
           :else
-          (let [id (random-uuid)
-                items (mapv learn-queue/item-key rows)]
+          (let [id (random-uuid)]
             (jdbc/execute-one! ds
               ["INSERT INTO learn_session_queues (user_id, session_id, topic_ids)
-                VALUES (?, ?, ?)" user-id id (learn-queue/freeze items)])
-            {:session-id (str id) :total (count items)
-             :rows (mapv #(assoc %1 :index %2 :item %3) rows (range) items)}))))
+                VALUES (?, ?, ?)" user-id id (long-array (map :topics/id rows))])
+            {:session-id (str id) :total (count rows) :rows rows}))))
     (catch Exception e
       (tel/error! {:id ::open-learn-session} e)
       {:error "Could not open the Learn Session. Try again."})))
@@ -10000,37 +9965,58 @@
       (tel/error! {:id ::finish-learn-session} e))))
 
 (defn get-queue-display-rows
-  "Batch the visible window by kind. Legacy numeric keys still mean topics."
+  "Display rows for some queue topics, in one query by primary key. Each row has
+   the columns of `get-learning-queue`, and rows come in the order of `ids`. An
+   id that no longer matches (the topic was deleted or left the queue) gives no
+   row. It does not apply the queue filter: the ids come from a queue read.
+   The `user_id` check keeps one user from reading another user's topic.
+
+   Pre : `ids` is a seq of topic ids.
+   Post: `{:rows [row …] :error nil}`, or `{:rows [] :error message}`. NEVER
+         throws."
   [user-id ids]
   (try
-    (let [items (mapv #(if (vector? %) % [:topic %]) ids)
-          groups (group-by first items)
-          topic-ids (map second (:topic groups))
-          topics (when (seq topic-ids)
-                   (jdbc/execute! ds
-                     [(str "SELECT " learning-queue-display-columns "
-                            FROM topics t " learning-queue-display-joins "
-                            " topic-filter topic-due " AND t.id=ANY(?)")
-                      user-id (long-array topic-ids)]))
-          rows (concat topics (chapters ds user-id (map second (:chapter groups)) false))
-          by-item (into {} (map (juxt learn-queue/item-key identity)) rows)]
-      {:rows (into [] (keep by-item) items) :error nil})
+    (if (empty? ids)
+      {:rows [] :error nil}
+      (let [by-id (into {}
+                    (map (juxt :topics/id identity))
+                    (jdbc/execute! ds
+                      [(str "SELECT " learning-queue-display-columns "
+                              FROM topics t
+                              " learning-queue-display-joins "
+                              WHERE t.user_id = ? AND t.id = ANY(?)")
+                       user-id (int-array ids)]))]
+        {:rows (into [] (keep by-id) ids) :error nil}))
     (catch Exception e
       (tel/error! {:id ::get-queue-display-rows} e)
       {:rows [] :error (ex-message e)})))
 
-(defn get-learning-queue [user-id]
-  (let [{:keys [rows error] :as result} (get-learning-queue-ids user-id)]
-    (if error result (get-queue-display-rows user-id (map :item rows)))))
+(defn get-learning-queue-count
+  "Count of due topics."
+  [user-id]
+  (let [result (jdbc/execute-one! ds
+                 [(str "SELECT COUNT(*) AS total FROM topics
+                   WHERE user_id = ?
+                     AND kind NOT IN " structural-kinds-sql "
+                     AND staged_delete_id IS NULL
+                     AND (next_review_at::date <= CURRENT_DATE OR next_review_at IS NULL)
+                     AND (status = 'active' OR status IS NULL)
+                     AND NOT dismissed")
+                  user-id])]
+    (or (:total result) 0)))
 
-(defn get-learning-queue-count [user-id]
-  (:total (jdbc/execute-one! ds
-            [(str "SELECT count(*) AS total FROM " learn-items " WHERE " due-today)
-             user-id user-id])))
-
-(defn get-total-topic-count [user-id]
-  (:total (jdbc/execute-one! ds
-            [(str "SELECT count(*) AS total FROM " learn-items) user-id user-id])))
+(defn get-total-topic-count
+  "Count ALL topics (due and not due, excluding done and pages)."
+  [user-id]
+  (let [result (jdbc/execute-one! ds
+                 [(str "SELECT COUNT(*) AS total FROM topics
+                   WHERE user_id = ?
+                     AND kind NOT IN " structural-kinds-sql "
+                     AND staged_delete_id IS NULL
+                     AND (status = 'active' OR status IS NULL)
+                     AND NOT dismissed")
+                  user-id])]
+    (or (:total result) 0)))
 
 ;; ── Getting-started checklist (plans/getting-started-checklist.md §4) ──────
 
@@ -10113,55 +10099,82 @@
      :pdf-id (:pdf_id row)
      :carded-root-id (:carded_root_id row)}))
 
-(defn get-queue-summary [user-id]
-  (let [r (jdbc/execute-one! ds
-            [(str "SELECT count(*) FILTER (WHERE " due-today ") AS today,
-                     count(*) FILTER (WHERE due IS NULL OR due::date<=CURRENT_DATE+7) AS week,
-                     count(chapter) FILTER (WHERE " due-today ") AS chapters,
-                     count(chapter) AS plans FROM " learn-items) user-id user-id])
-        topics (jdbc/execute-one! ds
-                 [(str "SELECT count(*) AS total,
-                          count(*) FILTER (WHERE status='done' AND NOT dismissed) AS inactive
-                        FROM topics WHERE user_id=? AND kind NOT IN " structural-kinds-sql "
-                          AND staged_delete_id IS NULL") user-id])]
-    {:total (+ (:total topics) (:plans r)) :inactive (:inactive topics)
-     :due-today (:today r) :due-week (:week r) :chapters (:chapters r)}))
+(defn get-queue-summary
+  "Aggregate queue stats in a single SQL query."
+  [user-id]
+  (try
+    (let [result (jdbc/execute-one! ds
+                   [(str "SELECT COUNT(*) AS total,
+                           COUNT(*) FILTER (WHERE status = 'done' AND NOT dismissed) AS inactive,
+                           COUNT(*) FILTER (WHERE (status = 'active' OR status IS NULL)
+                                             AND NOT dismissed
+                                             AND (next_review_at IS NULL
+                                                  OR next_review_at <= CURRENT_TIMESTAMP)) AS due_today,
+                           COUNT(*) FILTER (WHERE (status = 'active' OR status IS NULL)
+                                             AND NOT dismissed
+                                             AND (next_review_at IS NULL
+                                                  OR next_review_at <= CURRENT_TIMESTAMP + INTERVAL '7 days')) AS due_week
+                    FROM topics
+                    WHERE user_id = ? AND kind NOT IN " structural-kinds-sql
+                      " AND staged_delete_id IS NULL")
+                    user-id])]
+      {:total (or (:total result) 0)
+       :inactive (or (:inactive result) 0)
+       :due-today (or (:due_today result) 0)
+       :due-week (or (:due_week result) 0)})
+    (catch Exception e
+      (tel/error! {:id ::get-queue-summary} e)
+      {:total 0 :inactive 0 :due-today 0 :due-week 0})))
 
-(defn get-review-calendar [user-id days]
+(defn get-review-calendar
+  "Topic counts per calendar day from today (inclusive) through +N days.
+   Date-bucketed (not timestamp), so today's already-past items count at day 0
+   rather than leaking into the overdue backlog (see get-overdue-count)."
+  [user-id days]
   (jdbc/execute! ds
-    [(str "SELECT due::date AS review_date, count(*) AS count FROM " learn-items "
-           WHERE due::date BETWEEN CURRENT_DATE AND CURRENT_DATE+?::int
-           GROUP BY due::date ORDER BY review_date")
-     user-id user-id days]))
+    [(str "SELECT DATE(next_review_at) AS review_date, COUNT(*) AS count
+      FROM topics
+      WHERE user_id = ?
+        AND kind NOT IN " structural-kinds-sql "
+        AND staged_delete_id IS NULL
+        AND next_review_at::date BETWEEN CURRENT_DATE AND CURRENT_DATE + ?::int
+        AND (status = 'active' OR status IS NULL)
+        AND NOT dismissed
+      GROUP BY DATE(next_review_at)
+      ORDER BY review_date")
+     user-id days]))
 
-(defn get-overdue-count [user-id]
-  (:n (jdbc/execute-one! ds
-        [(str "SELECT count(*) AS n FROM " learn-items " WHERE due::date<CURRENT_DATE")
-         user-id user-id])))
-
-(def ^:private reviews-sql
-  "WITH RECURSIVE reviews AS NOT MATERIALIZED (
-     SELECT user_id,topic_id,event_type,event_at FROM topic_repetitions
-     UNION ALL
-     SELECT user_id,-id,event->>'event_type',(event->>'event_at')::timestamp
-     FROM study_schedules CROSS JOIN LATERAL jsonb_array_elements(chapter_history::jsonb) event
-     WHERE user_id=? AND chapter_history IS NOT NULL) ")
+(defn get-overdue-count
+  "Backlog: active topics whose review date is before today (overdue).
+   Charted as the single backlog bar in the Future Due chart."
+  [user-id]
+  (let [r (jdbc/execute-one! ds
+            [(str "SELECT COUNT(*) AS n
+              FROM topics
+              WHERE user_id = ?
+                AND kind NOT IN " structural-kinds-sql "
+                AND staged_delete_id IS NULL
+                AND next_review_at::date < CURRENT_DATE
+                AND (status = 'active' OR status IS NULL)
+                AND NOT dismissed")
+             user-id])]
+    (or (:n r) 0)))
 
 (defn get-study-calendar
-  "Distinct review items advanced per day over the last 14 days (incl. today).
-   Keys: :d (YYYY-MM-DD string, server zone), :c (distinct item count)."
+  "Distinct topics advanced per day over the last 14 days (incl. today).
+   Keys: :d (YYYY-MM-DD string, server zone), :c (distinct topic count)."
   [user-id]
   (try
     (jdbc/execute! ds
-      [(str reviews-sql "SELECT TO_CHAR(DATE(event_at), 'YYYY-MM-DD') AS d,
+      ["SELECT TO_CHAR(DATE(event_at), 'YYYY-MM-DD') AS d,
                COUNT(DISTINCT topic_id) AS c
-        FROM reviews
+        FROM topic_repetitions
         WHERE user_id = ?
           AND event_type = 'advance'
           AND event_at >= CURRENT_DATE - INTERVAL '13 days'
         GROUP BY DATE(event_at)
-        ORDER BY d")
-       user-id user-id])
+        ORDER BY d"
+       user-id])
     (catch Exception e
       (tel/error! {:id ::get-study-calendar} e)
       [])))
@@ -10173,19 +10186,19 @@
 
    Pre : topic_repetitions has idx_topic_repetitions_user_event_day.
    Post: returns one non-negative count.
-   Topic probes use the user/event/day index."
+   Invariant: work is proportional to the current streak, not all-time history."
   [user-id]
   (try
     (let [row (jdbc/execute-one! ds
-                [(str reviews-sql ", streak(day, length) AS (
+                ["WITH RECURSIVE streak(day, length) AS (
                     SELECT CASE
                              WHEN EXISTS (
-                               SELECT 1 FROM reviews
+                               SELECT 1 FROM topic_repetitions
                                WHERE user_id = ? AND event_type = 'advance'
                                  AND DATE(event_at) = CURRENT_DATE
                              ) THEN CURRENT_DATE
                              WHEN EXISTS (
-                               SELECT 1 FROM reviews
+                               SELECT 1 FROM topic_repetitions
                                WHERE user_id = ? AND event_type = 'advance'
                                  AND DATE(event_at) = CURRENT_DATE - 1
                              ) THEN CURRENT_DATE - 1
@@ -10196,14 +10209,14 @@
                     FROM streak
                     WHERE day IS NOT NULL
                       AND EXISTS (
-                        SELECT 1 FROM reviews
+                        SELECT 1 FROM topic_repetitions
                         WHERE user_id = ? AND event_type = 'advance'
                           AND DATE(event_at) = streak.day - 1
                       )
                   )
                   SELECT COALESCE(MAX(length) FILTER (WHERE day IS NOT NULL), 0) AS streak
-                  FROM streak")
-                 user-id user-id user-id user-id])]
+                  FROM streak"
+                 user-id user-id user-id])]
       (long (or (:streak row) 0)))
     (catch Exception e
       (tel/error! {:id ::get-study-streak} e)
@@ -10214,10 +10227,10 @@
   [user-id]
   (try
     (let [r (jdbc/execute-one! ds
-              [(str reviews-sql "SELECT COUNT(*) AS all_time,
+              ["SELECT COUNT(*) AS all_time,
                        COUNT(*) FILTER (WHERE event_at >= NOW() - INTERVAL '7 days') AS this_week
-                FROM reviews
-                WHERE user_id = ? AND event_type = 'advance'") user-id user-id])]
+                FROM topic_repetitions
+                WHERE user_id = ? AND event_type = 'advance'" user-id])]
       {:all-time (or (:all_time r) 0)
        :this-week (or (:this_week r) 0)})
     (catch Exception e
@@ -10230,14 +10243,13 @@
   (try
     (let [r (jdbc/execute-one! ds
               [(str "SELECT COUNT(*) FILTER (WHERE (status = 'active' OR status IS NULL) AND NOT dismissed) AS active,
-                       (SELECT count(*) " chapter-eligible ") AS chapters,
                        COUNT(*) FILTER (WHERE status = 'done' AND NOT dismissed) AS done,
                        COUNT(*) FILTER (WHERE dismissed) AS dismissed
                 FROM topics
                 WHERE user_id = ? AND kind NOT IN " structural-kinds-sql
                   " AND staged_delete_id IS NULL")
-                user-id user-id])]
-      {:active (+ (:active r) (:chapters r))
+                user-id])]
+      {:active (or (:active r) 0)
        :done (or (:done r) 0)
        :dismissed (or (:dismissed r) 0)})
     (catch Exception e
@@ -16538,6 +16550,16 @@
                                  [:is :t/staged_delete_id nil]]}))
     schedule-row->map))
 
+(def ^:private chapter-eligible
+  " FROM study_schedules c JOIN topics t ON t.id=c.root_topic_id AND t.user_id=c.user_id
+    JOIN topic_files f ON f.topic_id=t.id AND f.role='main'
+    WHERE c.user_id=? AND c.chapter_name IS NOT NULL
+      AND c.first_page>0 AND c.last_page>=c.first_page
+      AND t.kind='pdf' AND t.parent_id IS NULL
+      AND c.archived_at IS NULL AND t.status IS DISTINCT FROM 'hidden'
+      AND NOT t.dismissed AND t.staged_delete_id IS NULL
+      AND octet_length(f.file_data)>0 AND c.chapter_next_review_at IS NOT NULL")
+
 (defn editable-chapter
   "An active chapter on an available PDF, including chapters due in the future."
   [conn user-id id lock?]
@@ -16587,7 +16609,7 @@
          (I2), theta (I4), excluded_pages (I5) — plus the page range. Any other
          key is ignored rather than written, so a caller cannot reach
          `user_id`, `root_topic_id` or `start_known` through this path.
-   Post: only ordinary schedules. Chapter writes must measure the edited range."
+   Post: the updated row, or nil when the id is not the user's."
   [user-id schedule-id fields]
   (let [allowed (select-keys fields [:target_date :first_page :last_page
                                      :daily_capacity :theta :excluded_pages])
@@ -16600,8 +16622,7 @@
       (some-> (jdbc/execute-one! ds
                 (sql/format {:update :study_schedules
                              :set set-map
-                             :where [:and [:= :id schedule-id] [:= :user_id user-id]
-                                     [:is :chapter_name nil]]
+                             :where [:and [:= :id schedule-id] [:= :user_id user-id]]
                              :returning [:*]})
                 {:return-keys true})
         schedule-row->map))))
