@@ -9,6 +9,38 @@ Format contract (see freememo.changelog):
   `### Technical` never leaves the repo — put developer-facing notes there.
 -->
 
+## v20261214-4effe850
+
+### For users
+
+- **Split a PDF into chapters.** Open a PDF and choose **Split into
+  chapters…**. Choose how to split, check the chapters on the page sheet
+  and choose **Split**. Each chapter becomes its own PDF in Library and
+  in Learn. The original PDF moves to dismissed. Your cards and extracts
+  stay on it, and each new PDF links to them. Choose **Undo split** to
+  delete the new PDFs and restore the original.
+- **Old chapter schedules.** The schedule-based split is gone. The
+  chapter schedules that you made stay as ordinary schedules. A saved
+  Learn session drops chapter items when it resumes.
+
+### Known issues
+
+- **Storage.** Each new PDF holds a copy of its pages, so a split uses
+  more of your storage. Undo split gives it back.
+
+### Technical
+
+- **Split.** `freememo.pdf-split/split!` makes every chapter PDF in one
+  transaction. It checks the source version and the quota first. The
+  columns `pdf_split_source_id` and `pdf_split_first_page` link a chapter
+  PDF to its original.
+- **Undo.** The undo action `split-pdf` deletes the chapter PDFs and
+  undismisses the original only if the split dismissed it.
+- **Removed.** The chapter dialog, `chapter_store`, the chapter items in
+  Learn and `:inspect-chapter` are gone. The chapter columns and the
+  confirmations table stay in the schema, unread.
+- **Decision.** ADR-0016 supersedes ADR-0015.
+
 ## v20261213-88ad54a0
 
 ### For users
