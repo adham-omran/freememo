@@ -205,6 +205,31 @@
                :s json/parse-string (get-in ["messages" 0 "content"])))
         "the run snapshot names the server's media row, and its text part is unchanged"))))
 
+;; A chapter PDF (plans/pdf-chapter-split-wizard.md, story 70) syncs like
+;; any topic: its two split columns travel in the payload, and the source id
+;; follows a remap like any other topic foreign key.
+(deftest a-chapter-pdf-carries-its-split-columns-and-remaps-its-source-id
+  (when (db-up?)
+    (let [{u :user start :block-start} (account!)
+          original (topic! u :title "Book")
+          chapter (+ start 1)
+          row {"t" "topics" "k" {"id" chapter}
+               "r" {"id" chapter "user_id" u "title" "Book: pages 5-9" "kind" "pdf"
+                    "pdf_split_source_id" original "pdf_split_first_page" 5
+                    "mtime" (at 0) "usn" -1}}]
+      (upload! u (xmin) [row])
+      (is (= {:pdf_split_source_id original :pdf_split_first_page 5}
+             (one db/ds "SELECT pdf_split_source_id, pdf_split_first_page FROM topics WHERE id = ?" chapter))
+        "the upload stores both columns")
+      (is (= {"pdf_split_source_id" original "pdf_split_first_page" 5}
+             (select-keys (get (wire :topics {"id" chapter}) "r")
+               ["pdf_split_source_id" "pdf_split_first_page"]))
+        "the wire row sends both columns")
+      (is (= {"pdf_split_source_id" 99 "pdf_split_first_page" 5}
+             (select-keys (#'apply/rewrite-payload (get row "r") :topics {:topics {original 99}})
+               ["pdf_split_source_id" "pdf_split_first_page"]))
+        "the source id is rewritten through the fk map"))))
+
 ;; ── Class 5 ────────────────────────────────────────────────────────
 
 (deftest class-5-a-colliding-mask-ordinal-is-reminted
