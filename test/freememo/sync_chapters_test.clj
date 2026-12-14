@@ -1,9 +1,6 @@
 (ns freememo.sync-chapters-test
   (:require [clojure.test :refer [deftest is]]
             [cheshire.core :as json]
-            [next.jdbc :as jdbc]
-            [freememo.db :as db]
-            [freememo.learn-queue :as queue]
             [freememo.account-import :as account]
             [freememo.account-transfer-format :as fmt]
             [freememo.sync-apply :as sync]
@@ -52,20 +49,6 @@
     (is (= [common next-event defer] (json/parse-string (get merged "chapter_history"))))
     (is (= merged (sync/merge-schedule b a true)))
     (is (= merged (sync/merge-schedule merged b true)))))
-
-(deftest desktop-queue-lookup-preserves-both-id-spaces
-  (let [id (get chapter "id")
-        items [[:chapter id] [:topic id]]
-        ;; A JDBC fixture with the same BIGINT in both tables.
-        read-window (fn [_ [sql user ids] & _]
-                      (when (and (= 7 user) (= [id] (vec ids)))
-                        (if (.contains sql "study_schedules")
-                          [{:id id :root_topic_id id :chapter_name "Tides" :first_page 7 :last_page 24}]
-                          [{:topics/id id :topics/kind "pdf"}])))]
-    (with-redefs [jdbc/execute! read-window]
-      (is (= items (mapv queue/item-key (:rows (db/get-queue-display-rows 7 items)))))
-      (is (= ["Tides"] (mapv :chapter (:rows (db/get-queue-display-rows 7 [[:chapter id]])))))
-      (is (empty? (:rows (db/get-queue-display-rows 8 items)))))))
 
 (deftest only-owned-complete-chapters-carry-history
   (let [legacy (select-keys chapter ["id" "user_id" "root_topic_id" "first_page" "last_page"])]

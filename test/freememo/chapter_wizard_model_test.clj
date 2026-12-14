@@ -82,6 +82,49 @@
           (w/work-note {:extracts 1 :cards 1})))
     (is (nil? (w/work-note (w/work-on-original counts [{:from 1 :to 2}]))))))
 
+(deftest the-preview-opens-on-the-first-break
+  (is (= 7 (w/first-break (opened "7 25"))) "the first real start after front matter")
+  (is (= 50 (w/first-break (opened "1 50"))))
+  (is (= 1 (w/first-break w/initial)) "no parts: page 1")
+  (is (= 12 (w/open-focus (-> (opened "7 25") (assoc :focus 12)))) "an earlier selection stays")
+  (is (= 7 (w/open-focus (opened "7 25")))))
+
+(deftest a-page-belongs-to-one-part
+  (let [rs (w/rows (opened "7 25") book)]
+    (is (= "Book: front matter" (:name (w/part-of rs 6))))
+    (is (= "Book: pages 7-24" (:name (w/part-of rs 7))))
+    (is (= "Book: pages 25-100" (:name (w/part-of rs 100))))))
+
+(deftest only-a-later-part-can-be-joined
+  (let [rs (w/rows (opened "7 25") book)]
+    (is (not (w/joinable? rs 1)) "page 1 starts the first part")
+    (is (not (w/joinable? rs 8)) "not a start")
+    (is (w/joinable? rs 7))
+    (is (w/joinable? rs 25))))
+
+(deftest stepping-stays-inside-the-book
+  (is (= 2 (:focus (w/step-focus (assoc (opened "7") :focus 1) 1 100))))
+  (is (= 1 (:focus (w/step-focus (assoc (opened "7") :focus 1) -1 100))))
+  (is (= 100 (:focus (w/step-focus (assoc (opened "7") :focus 100) 1 100))))
+  (is (= 7 (:focus (w/step-focus (opened "7") 0 100))) "no focus yet: the first break"))
+
+(deftest folding-is-per-part-and-toggles
+  (let [st (opened "7 25")
+        folded (w/toggle-fold st 1)]
+    (is (w/folded? folded 1))
+    (is (not (w/folded? folded 2)))
+    (is (not (w/folded? (w/toggle-fold folded 1) 1)))))
+
+(deftest a-new-step-1-choice-drops-selection-and-folds
+  (let [st (-> (opened "7 25") (w/toggle-fold 1) (assoc :focus 30) (w/choose :starts "9"))]
+    (is (nil? (:focus st)))
+    (is (not (w/folded? st 1)))))
+
+(deftest a-break-keeps-the-focus-on-its-page
+  (let [st (-> (opened "7 25") (assoc :focus 40) (w/toggle-break 40))]
+    (is (= 40 (:focus st)))
+    (is (= "Book: pages 40-100" (:name (w/part-of (w/rows st book) 40))))))
+
 (def outline
   {:levels [{:depth 1 :entries [{:page 7 :title "Intro"} {:page 25 :title "Methods"} {:page 60 :title "End"}]}
             {:depth 2 :entries [{:page 7 :title "A"} {:page 9 :title "B"} {:page 25 :title "C"} {:page 40 :title "D"}]}
