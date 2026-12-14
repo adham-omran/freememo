@@ -169,14 +169,19 @@ async function download (urls, file) {
       try {
         res = await fetch(url)
         why = `HTTP ${res.status}`
+        if (res.ok) {
+          // The body is read here, inside the try: a connection that closes in
+          // the middle of the file ("terminated", the caches run of 2026-12-14)
+          // is a network error, and it gets another try.
+          const body = Buffer.from(await res.arrayBuffer())
+          fs.mkdirSync(path.dirname(file), { recursive: true })
+          fs.writeFileSync(file + '.part', body)
+          fs.renameSync(file + '.part', file)
+          return file
+        }
       } catch (err) {
         why = err.cause?.code || err.message
-      }
-      if (res?.ok) {
-        fs.mkdirSync(path.dirname(file), { recursive: true })
-        fs.writeFileSync(file + '.part', Buffer.from(await res.arrayBuffer()))
-        fs.renameSync(file + '.part', file)
-        return file
+        res = undefined
       }
       if (!res || res.status === 429 || res.status >= 500) {
         again = true

@@ -60,9 +60,11 @@
    so the installer that it makes does not change.
    2026-12-14, kept at 2: build.mjs falls back to Google's mirror of Maven
    Central, and --fetch-only fills the download cache. Both are build-only.
-   The SHA-256 pins still decide every file, so the installer does not change."
+   The SHA-256 pins still decide every file, so the installer does not change.
+   Later the same day, kept at 2: a download that closes in the middle of the
+   file gets another try. It is build-only too."
   {:runtime 2
-   :sha256 "6d3cfd390a5c277b00263e19afa19f2da35f7458c600cfc1870e6c2778b9703b"})
+   :sha256 "fffe4692f14fae1c63d171ed99cf31657a435589eff5c125a4764458f3c237fd"})
 
 (deftest each-installer-change-has-a-runtime-decision
   (let [now {:runtime desktop-version/runtime :sha256 (installer-digest)}]
