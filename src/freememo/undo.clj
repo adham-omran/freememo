@@ -17,6 +17,7 @@
    [freememo.activity :as activity]
    [freememo.db :as db]
    [freememo.chapter-store :as chapters]
+   [freememo.pdf-split :as pdf-split]
    [freememo.article-split :as article-split]
    [freememo.commands :as commands]
    [freememo.curriculum :as curriculum]
@@ -115,9 +116,17 @@
                            :entity :document :entity-id entry-id})
               {:ok? true :success true})))
 
-        ;; Ticket 03 of plans/pdf-chapter-split-wizard.md writes Undo split.
+        ;; Undo split locks and consumes its own log row, as split-chapters does.
         (= "split-pdf" (:action_type entry))
-        (fail "Undo split is not available yet.")
+        (let [{:keys [ok error nothing? deleted-topic-ids]} (pdf-split/undo! user-id entry-id)]
+          (cond
+            (not ok) (fail error)
+            nothing? {:ok? true :success true :nothing? true}
+            :else
+            (do
+              (log/audit! {:id ::undo :user-id user-id :action :restore
+                           :entity :document :entity-id entry-id})
+              {:ok? true :success true :deleted-topic-ids deleted-topic-ids})))
 
         (not (db/undo-entry-within-window? entry-id))
         (fail "The 12-hour recovery window has ended.")
