@@ -8,6 +8,7 @@
    visible button, so the browser's menu stays."
   (:require [hyperfiddle.electric3 :as e]
             [hyperfiddle.electric-dom3 :as dom]
+            [hyperfiddle.electric-forms5 :as forms]
             [freememo.command-bus :as bus]
             [freememo.command-palette :as palette]
             [freememo.chapter-wizard-model :as w]
@@ -384,3 +385,11 @@
       (e/on-unmount #(bus/retract-invoker! :split-chapters))
       (when (= root open-root)
         (Wizard user-id root #(reset! !open nil))))))
+
+(e/defn SplitChaptersButton
+  "The Viewer toolbar button. It runs the same command as the palette."
+  []
+  (e/client
+    (e/for [[t _] (forms/Button! ::open :class "btn btn-sm btn-secondary chapter-opener"
+                    :label "Split into chapters…")]
+      (case (bus/dispatch! :split-chapters) (t)))))
