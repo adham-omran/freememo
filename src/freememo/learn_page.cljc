@@ -19,7 +19,6 @@
    [freememo.viewport :as viewport]
    #?(:clj [freememo.user-state :as us])
    [freememo.util :as util]
-   #?(:clj [freememo.learn-queue :as queue])
    #?(:clj [freememo.db :as db])))
 
 ;; Queue data helpers
@@ -54,7 +53,7 @@
                  :else (.format due (java.time.format.DateTimeFormatter/ofPattern "MMM d")))))))
 
 (defn prepare-queue-ids
-  "The Learn queue as item keys in LRN-002 order, with no text.
+  "The Learn queue as topic ids in LRN-002 order, with no text.
 
    Pre : `user-id` identifies an existing user.
    Post: `{:rows [id …] :error nil}`, or `{:rows [] :error message}`, carrying
@@ -64,7 +63,7 @@
   [_refresh user-id]
   #?(:clj
      (let [{:keys [rows error]} (db/get-learning-queue-ids user-id)]
-       {:error error :rows (mapv :item rows)})
+       {:error error :rows (mapv :topics/id rows)})
      :cljs {:rows [] :error nil}))
 
 #?(:clj
@@ -84,18 +83,14 @@
                            (let [preview (util/extract-preview content 80)]
                              (if (seq preview) preview title)))]
        {:id (:topics/id row)
-        :page (:page row)
-        :chapter (:chapter row)
         :kind kind
         :title title
         :root? is-root
-        :display-title (if-let [chapter (:chapter row)]
-                         (str chapter ", pages " (first (:bounds row)) "–" (second (:bounds row)))
-                         display-title)
+        :display-title display-title
         ;; Line 1 of the row (plans/learn-queue-source-lines.md). nil for a
         ;; Source Document, whose own title fills the row.
-        :source-document (if (:chapter row) title
-                           (when-not is-root (not-empty (:topics/source_document_title row))))
+        :source-document (when-not is-root
+                           (not-empty (:topics/source_document_title row)))
         :due-label (format-due (:topics/next_review_at row) (or (:topics/status row) "active"))
         :due-date (format-due-date (:topics/next_review_at row))
         :status (or (:topics/status row) "active")
@@ -103,7 +98,7 @@
         :source-title (:sources/title row)})))
 
 (defn queue-window-rows
-  "Display rows for the visible window of the queue, batched by item kind.
+  "Display rows for the visible window of the queue, in one query by primary key.
 
    Pre : `ids` is the vector that `prepare-queue-ids` returned. `offset` and
          `limit` come from Scroll-window. `_refresh` is the refresh value of the
@@ -120,12 +115,11 @@
            from (max 0 (min n (long offset)))
            to (max from (min n (+ from (long limit))))
            {:keys [rows]} (db/get-queue-display-rows user-id (subvec ids from to))
-           by-item (into {} (map (juxt queue/item-key identity)) rows)]
+           by-id (into {} (map (juxt :topics/id identity)) rows)]
        (into {}
          (keep (fn [i]
-                 (let [id (nth ids i)]
-                   (when-let [row (by-item (if (vector? id) id [:topic id]))]
-                     [i (prepare-queue-row row)]))))
+                 (when-let [row (by-id (nth ids i))]
+                   [i (prepare-queue-row row)])))
          (range from to)))
      :cljs {}))
 
@@ -536,8 +530,6 @@
         (e/fn [summary phase error]
           (let [due-today (:due-today summary)
                 session-active? (= :learn-session (:type viewer-nav))]
-            (when (pos? (or (:chapters summary) 0))
-              (dom/p (dom/text "The whole PDF can also appear for review alongside its chapters.")))
             (when (pos? due-today)
               (dom/button
                 (dom/props {:class "btn btn-primary learn-start-button"})
@@ -585,7 +577,7 @@
           source-document (:source-document item)
           source-container (:source-container item)
           [badge-text badge-color] (bibform/topic-badge kind source-container)
-          open! (fn [_] (navigate! :viewer (nav/nav-topic id :learn (:page item))))
+          open! (fn [_] (navigate! :viewer (nav/nav-topic id :learn)))
           ;; Context menu (plans/custom-context-menu.md 4.2.1). Rename starts
           ;; from the title, not from the preview a non-root row displays.
           target (menu-surface/topic-row-target
@@ -598,7 +590,7 @@
                     :role "row"
                     :style {:opacity (if inactive? "0.6" "1")
                             :--order i}})
-        (when-not (:chapter item) (menu-surface/RowMenu target))
+        (menu-surface/RowMenu target)
         (dom/On "click" open! nil)
         (dom/td
           (dom/props {:role "cell" :class "learn-queue-document"})
@@ -681,7 +673,7 @@
                                       :position "relative" :scrollbar-gutter "stable"}})
                   (let [[offset limit] (Scroll-window row-height item-count dom/node
                                          {:overquery-factor 2 :reset-key user-id})
-                        ;; Batched lookups for the window, as a plain
+                        ;; One primary-key query for the window, as a plain
                         ;; call and not an `e/Offload`. An Offload read goes
                         ;; empty while its next thunk runs, so every row would
                         ;; unmount at each scroll step (docs/electric-patterns.md,
