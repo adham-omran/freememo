@@ -80,7 +80,39 @@
 (defn choose
   "A new step-1 choice drops the step-2 edits."
   [st k v]
-  (-> st (assoc k v) (dissoc :custom :selected :folded)))
+  (-> st (assoc k v) (dissoc :custom :focus :folded)))
+
+(defn part-of
+  "The row of `rows` that holds `page`."
+  [rows page]
+  (some #(when (<= (:from %) page (:to %)) %) rows))
+
+(defn joinable?
+  "True when `page` starts a part other than the first. Only then can the
+   reader join it with the part before."
+  [rows page]
+  (boolean (some #(and (pos? (:i %)) (= page (:from %))) rows)))
+
+(defn first-break
+  "The page where the preview opens: the first start after the first part
+   (page 1 when there is none). Front matter counts as a part."
+  [st]
+  (or (:from (second (:custom st))) 1))
+
+(defn open-focus
+  "The page the preview shows: the reader's pick, else the first break."
+  [st]
+  (or (:focus st) (first-break st)))
+
+(defn step-focus
+  "Move the preview by `delta` pages, inside 1..total."
+  [st delta total]
+  (assoc st :focus (-> (+ (open-focus st) delta) (max 1) (min total))))
+
+(defn folded? [st id] (contains? (:folded st) id))
+
+(defn toggle-fold [st id]
+  (update st :folded #(let [f (or % #{})] (if (contains? f id) (disj f id) (conj f id)))))
 
 (defn to-chapters
   "Leave step 1. Keep earlier edits when the reader comes back unchanged."
