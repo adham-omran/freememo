@@ -102,15 +102,19 @@
     {:error "This PDF is unavailable."}))
 
 (defn part-bytes
-  "The bytes of a PDF made from pages `from`..`to` (1-based, inclusive)."
-  ^bytes [^bytes bytes from to]
-  (with-open [src (Loader/loadPDF bytes)
-              out (PDDocument.)
+  "The bytes of a PDF made from pages `from`..`to` (1-based, inclusive) of the
+   open document `src`. The caller loads the source once for all its parts."
+  ^bytes [^PDDocument src from to]
+  (with-open [out (PDDocument.)
               baos (ByteArrayOutputStream.)]
     (doseq [i (range (dec from) to)]
       (.importPage out (.getPage src (int i))))
     (.save out baos)
     (.toByteArray baos)))
+
+(def ^:private split-channels #{:tree-mutations :queue-mutations :undo-mutations})
+
+(def ^:private split-failed "Could not split the PDF. Nothing was created.")
 
 (defn- invalid [msg] (throw (ex-info msg {:invalid? true})))
 
@@ -131,9 +135,9 @@
 
 (defn- build-part!
   "Make one chapter PDF inside `tx`. Returns its topic id."
-  [tx user-id pdf {:keys [from to name]}]
+  [tx user-id pdf ^PDDocument src {:keys [from to name]}]
   (let [title (part-title name)
-        bytes (part-bytes (:file_data pdf) from to)
+        bytes (part-bytes src from to)
         id (:topics/id (db/create-pdf-topic-tx! tx user-id title bytes (alength bytes) (inc (- to from))))]
     ;; The import made a bare bibliography row. Replace it with a copy of the
     ;; original's. This is not a harvest, and nothing marks it for the prompt.
@@ -166,7 +170,8 @@
         {:ok false :stale? true
          :error "The PDF changed since you opened the wizard. Open it again."}
         (let [_ (check-parts! parts (count pages))
-              created (mapv #(build-part! tx user-id pdf %) (sort-by :from parts))
+              created (with-open [src (Loader/loadPDF ^bytes (:file_data pdf))]
+                        (mapv #(build-part! tx user-id pdf src %) (sort-by :from parts)))
               was-dismissed? (boolean (:dismissed pdf))]
           (when-not was-dismissed?
             (db/dismiss-topic-only-tx! tx user-id root))
@@ -184,7 +189,7 @@
         (try (db/prune-undo-log! db/ds user-id)
              (catch Exception e
                (log/log-error (str "PDF split undo cleanup failed: " (.getMessage e)))))
-        (commands/bump-channels! user-id #{:tree-mutations :queue-mutations :undo-mutations}))
+        (commands/bump-channels! user-id split-channels))
       result)
     (catch clojure.lang.ExceptionInfo e
       (let [data (ex-data e)]
@@ -196,10 +201,10 @@
                     "A chapter is larger than your per-file limit."
                     "Storage quota exceeded. Delete documents to free space, then split again.")}
           :else (do (log/log-error (str "PDF split failed: " (.getMessage e)))
-                    {:ok false :error "Could not split the PDF. Nothing was created."}))))
+                    {:ok false :error split-failed}))))
     (catch Exception e
       (log/log-error (str "PDF split failed: " (.getMessage e)))
-      {:ok false :error "Could not split the PDF. Nothing was created."})))
+      {:ok false :error split-failed})))
 
 (defn- publish! [user-id run-id entry]
   (swap! (us/get-atom user-id :pdf-split-runs) assoc run-id entry)
@@ -252,15 +257,18 @@
       (not (:live entry)) {:ok false :error "The 12-hour recovery window has ended."}
       :else
       (let [{:keys [source-topic-id created-ids was-dismissed?]} (:snapshot entry)
-            ids (vec (map :id (jdbc/execute! tx
-                                ["SELECT id FROM topics WHERE id = ANY(?) AND user_id = ?
-                                  ORDER BY id FOR UPDATE"
-                                 (long-array created-ids) user-id] row-options)))]
+            rows (jdbc/execute! tx
+                   ["SELECT id, staged_delete_id FROM topics WHERE id = ANY(?) AND user_id = ?
+                     ORDER BY id FOR UPDATE"
+                    (long-array created-ids) user-id] row-options)
+            ids (mapv :id rows)
+            ;; Staging a delete already gave back that chapter's bytes.
+            live-ids (mapv :id (remove :staged_delete_id rows))]
         (if-let [title (new-work-title tx ids)]
           {:ok false
            :error (str "Undo split stopped. \"" title "\" has cards or extracts that you made after the split. "
                     "Delete them first, or keep the chapter PDFs.")}
-          (let [bytes (reduce + 0 (map #(db/subtree-file-bytes tx %) ids))]
+          (let [bytes (reduce + 0 (map #(db/subtree-file-bytes tx %) live-ids))]
             (when (seq ids)
               (let [cards (jdbc/execute! tx
                             ["SELECT * FROM flashcards WHERE topic_id = ANY(?) OR root_topic_id = ANY(?)"
@@ -295,5 +303,5 @@
   (let [result (jdbc/with-transaction [tx db/ds]
                  (undo-tx! tx user-id entry-id))]
     (when (and (:ok result) (not (:nothing? result)))
-      (commands/bump-channels! user-id #{:tree-mutations :queue-mutations :undo-mutations}))
+      (commands/bump-channels! user-id split-channels))
     result))

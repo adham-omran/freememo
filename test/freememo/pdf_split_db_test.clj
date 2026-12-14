@@ -158,7 +158,7 @@
   (with-book
     (fn [user {:keys [root bytes request]}]
       ;; Room for the first part's bytes, not for both.
-      (let [first-part (alength ^bytes (split/part-bytes bytes 1 5))
+      (let [first-part (alength ^bytes (with-open [src (Loader/loadPDF ^bytes bytes)] (split/part-bytes src 1 5)))
             used (usage user)]
         (one "UPDATE users SET quota_bytes=? WHERE id=?" (+ used first-part 10) user)
         (let [result (split/split! user (request [1 5 "A"] [6 10 "B"]))]
@@ -237,6 +237,18 @@
         (is (some? (:undone_at (db/get-undo-entry (:undo-id result)))))
         (testing "a second undo is a no-op"
           (is (:nothing? (undo/undo-entry! user (:undo-id result)))))))))
+
+(deftest undo-split-does-not-free-the-bytes-of-a-staged-chapter-twice
+  (with-book
+    (fn [user {:keys [request]}]
+      (let [before (usage user)
+            result (split/split! user (request [3 5 "Tides"] [8 10 "Dunes"]))
+            [a _] (:created result)]
+        (is (some? (db/stage-topic-for-deletion! user a)) "staging frees the chapter's bytes")
+        (let [r (undo/undo-entry! user (:undo-id result))]
+          (is (:ok? r) (pr-str r))
+          (is (= before (usage user))
+            "the undo frees only the chapter that was not already freed"))))))
 
 (deftest undo-split-keeps-an-original-that-was-dismissed-before
   (with-book
