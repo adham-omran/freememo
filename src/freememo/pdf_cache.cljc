@@ -84,3 +84,26 @@
                               (fn [e] (reject (-> e .-target .-error)))))))))
              (.catch (fn [err]
                        (js/console.warn "[PDF-CACHE] cache-delete failed:" err))))))
+
+(defn cache-delete-topic
+  "Delete every cached version of a topic's PDF. Returns a Promise<void>.
+   The viewer keys the cache `\"<id>?v=<n>\"` (pdf_viewer `pdf-url->doc-id`), and an
+   unversioned url keys on the bare id. A delete by the bare id misses the
+   versioned keys, so this deletes the bare key and the whole `<id>?v=` range."
+  [topic-id]
+  #?(:clj nil
+     :cljs (let [id (str topic-id)
+                 prefix (str id "?v=")]
+             (-> (open-db)
+               (.then (fn [^js db]
+                        (js/Promise.
+                          (fn [resolve reject]
+                            (let [tx (.transaction db store-name "readwrite")
+                                  st (.objectStore tx store-name)]
+                              (.delete st id)
+                              (.delete st (js/IDBKeyRange.bound prefix (str prefix "\uffff")))
+                              (set! (.-oncomplete tx) (fn [_] (resolve)))
+                              (set! (.-onerror tx)
+                                (fn [e] (reject (-> e .-target .-error)))))))))
+               (.catch (fn [err]
+                         (js/console.warn "[PDF-CACHE] cache-delete-topic failed:" err)))))))

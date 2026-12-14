@@ -45,6 +45,7 @@
    "card-export"          {:member "cards"}
    "url-import"           {:member "url-run" :entry {:phase "Fetching"}}
    "html-import"          {:member "html-run" :entry {:phase "Uploading"}}
+   "split-pdf"            {:member "split-run" :entry {:phase "Splitting"}}
    "repo-import"          {:member "github.com/owner/name" :entry "downloading"}
    "walkthrough-prepare"  {:member 42 :entry "reading diffs"}
    ;; A live lease: a fresh heartbeat, so the reader does not mark it stale.

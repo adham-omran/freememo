@@ -25,7 +25,6 @@
    [freememo.navigation :as nav]
    [freememo.page-title :refer [PageTitle]]
    [freememo.tooltip :as tooltip]
-   [freememo.chapter-dialog :refer [ScheduleChapterButton]]
    [freememo.document-picker :as picker]
    [clojure.string :as str]
    #?(:clj [freememo.curriculum :as curriculum])
@@ -226,8 +225,6 @@
                                    :excluded-pages []}])))
                     :type :command
                     :show-buttons false)]
-      ;; Keep preview controls outside the single-range form.
-      (ScheduleChapterButton user-id (e/watch !doc-id))
       ;; `e/for` straight over the commits amb — the skill's service shape.
       ;; `(e/diff-by first (e/as-vec commits))` said the same thing through
       ;; `e/as-vec`, which is a debugging tool: it materializes the very
@@ -255,38 +252,6 @@
                   (token)))
               (token (e/server (:error res))))))))))
 
-(defn- chapter-number [s]
-  (when (re-matches #"[0-9]+" (str s))
-    (parse-long (str s))))
-
-(defn- progress-line [label {:keys [total covered known]}]
-  (str label " • " total (if (= total 1) " page" " pages")
-    ", " covered " covered, " known " known"))
-
-(e/defn ChapterEditCommand [user-id schedule-id fields]
-  (e/client
-    (let [changes {:chapter_name (str/trim (:chapter-name fields))
-                   :first_page (chapter-number (:first-page fields))
-                   :last_page (chapter-number (:last-page fields))
-                   :daily_capacity (chapter-number (:capacity fields))
-                   :target_date (:target-date fields)}
-          preview (peek (e/as-vec (e/server (e/Offload #(sched/preview-chapter-edit user-id schedule-id changes)))))]
-      ;; Offload keeps its previous value while the new measurement runs.
-      ;; Only enable Save for the exact draft whose counts are on screen.
-      (if (and (:ok preview) (= changes (:plan preview)))
-        (do
-          (dom/div
-            (dom/props {:class "chapter-progress" :role "status"})
-            (dom/div (dom/text (progress-line "Before" (:before preview))))
-            (dom/div (dom/text (progress-line "After" (:after preview))))
-            (dom/p
-              (dom/text (if (:baseline preview)
-                          "Pace will start from the new counts. "
-                          "Your pace baseline stays the same. ")
-                "Learn keeps your review history, interval and next review date.")))
-          [`UpdateSchedule changes])
-        (ex-info (or (:error preview) "Checking chapter progress…") {})))))
-
 ;; ---------------------------------------------------------------------------
 ;; Edit form — the levers of §6.6 that have a control
 ;; ---------------------------------------------------------------------------
@@ -308,14 +273,8 @@
   (e/client
     (let [commits (forms/Form!
                     seed
-                    (e/fn Fields [{:keys [chapter-name target-date first-page last-page capacity]}]
+                    (e/fn Fields [{:keys [target-date first-page last-page capacity]}]
                       (e/amb
-                        (e/When (some? chapter-name)
-                          (e/amb
-                            (FieldLabel "Chapter name")
-                            (forms/Input! :chapter-name chapter-name :aria-label "Chapter name"
-                              :dir "auto" :class "input input-full"
-                              :style {:margin-bottom "var(--sp-3)"})))
                         (FieldLabel "Target date")
                         (forms/Input! :target-date (or target-date "") :aria-label "Target date" :type "date"
                           :class "input input-full"
@@ -326,7 +285,7 @@
                           :class "input input-full"
                           :style {:margin-bottom "var(--sp-3)"})
 
-                        (FieldLabel (if chapter-name "Last page" "Last page (blank = to the end)"))
+                        (FieldLabel "Last page (blank = to the end)")
                         (forms/Input! :last-page (or last-page "") :aria-label "Last page" :type "number"
                           :class "input input-full"
                           :style {:margin-bottom "var(--sp-3)"})
@@ -354,7 +313,6 @@
                     :Parse (e/fn [fields _tempid]
                              (let [target (str (:target-date fields))]
                                (cond
-                                 (some? (:chapter-name seed)) (ChapterEditCommand user-id schedule-id fields)
                                  (str/blank? target) (ex-info "Pick a target date." {})
                                  :else
                                  [`UpdateSchedule
@@ -485,7 +443,7 @@
           ;; looked due today on the one surface a user scans to triage.
           (dom/text (str (:target-date s) ", "
                       (fc/deadline-token (:days-to-target s))
-                      (when (and (:first-page s) (not (:chapter-name s)))
+                      (when (:first-page s)
                         (str ", pages " (:first-page s) "–"
                           (or (:last-page s) "end"))))))))))
 
@@ -651,8 +609,7 @@
         ;; row carries an array column and a page-range that mean nothing here.
         (e/for-by identity [_k [schedule-id]]
           (EditScheduleForm user-id schedule-id
-            {:chapter-name (e/server (get-in forecast [:schedule :study_schedules/chapter_name]))
-             :target-date (e/server (str (get-in forecast [:schedule :study_schedules/target_date])))
+            {:target-date (e/server (str (get-in forecast [:schedule :study_schedules/target_date])))
              :first-page (e/server (str (or (get-in forecast [:schedule :study_schedules/first_page]) 1)))
              :last-page (e/server (str (or (get-in forecast [:schedule :study_schedules/last_page]) "")))
              :capacity (e/server (str (get-in forecast [:schedule :study_schedules/daily_capacity])))}

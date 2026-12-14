@@ -8,6 +8,7 @@
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
    [freememo.doc-context :as dctx]
+   [freememo.chapter-origin-note :refer [ChapterOriginNote]]
    [freememo.hierarchy-side-panel :refer [HierarchySidePanel]]
    [freememo.right-side-panel :refer [RightSidePanel]]
    [freememo.pdf-pane :refer [PdfPane]]
@@ -64,11 +65,7 @@
           ;; later flip must not re-navigate the viewer, which owns the cursor
           ;; from then on. On a first mount the two agree, because
           ;; DocumentViewState seeds !current-page from initial-page.
-          review-key (select-keys dctx/queue-ctx [:item :bounds])
-          mounted-item (e/snapshot review-key)
-          mounted-page (e/snapshot (or dctx/current-page dctx/initial-page 1))
-          resume-page (if (= mounted-item review-key)
-                        mounted-page dctx/initial-page)
+          resume-page (e/snapshot (or dctx/current-page dctx/initial-page 1))
           pdf-style (if top-bottom?
                       {:height (str top-split-pct "%")
                        :min-height "0" :overflow "hidden"}
@@ -445,6 +442,8 @@
           (binding [dctx/page-number current-page
                     dctx/on-layout-toggle! toggle-layout!]
             (PdfToolbar)))
+        (when (and is-pdf? pdf-root?)
+          (ChapterOriginNote user-id pdf-root-id))
 
         ;; THIRD BAR (Score only): pending-selection status + Add-card
         ;; dropdown; also hosts the notation-rect snapshot modal.
