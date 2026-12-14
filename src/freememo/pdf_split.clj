@@ -44,14 +44,15 @@
      root] row-options))
 
 (defn source
-  "What the wizard needs to open on a PDF: {:root :title :total :source-version},
+  "What the wizard needs to open on a PDF: {:root :title :total :source-version :digest},
    or {:error msg}. Read only."
   [user-id root]
   (if-let [pdf (jdbc/execute-one! db/ds [source-sql root user-id] row-options)]
     (let [pages (page-rows db/ds root false)]
       (if (and (seq pages) (= (count pages) (apply max (map :page_number pages))))
         {:root root :title (:title pdf) :total (count pages)
-         :source-version (version-of (:digest pdf) pages)}
+         :source-version (version-of (:digest pdf) pages)
+         :digest (:digest pdf)}
         {:error "This PDF has no pages to split."}))
     {:error "This PDF is unavailable."}))
 
