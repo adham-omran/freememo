@@ -6,6 +6,7 @@
    plans/pdf-chapter-split-wizard.md (W6)."
   (:require [hyperfiddle.electric3 :as e]
             [hyperfiddle.electric-dom3 :as dom]
+            [freememo.logging :as log]
             #?(:clj [freememo.pdf-split :as split])
             #?(:clj [freememo.user-state :as us])))
 
@@ -13,7 +14,9 @@
   "Server only. {:original-id :from :to :extracts :cards}, or nil."
   [_rev user-id topic-id]
   #?(:clj (try (split/chapter-note user-id topic-id)
-               (catch Exception _ nil))
+               (catch Exception e
+                 (log/log-error (str "Chapter origin note failed for topic " topic-id ": " (.getMessage e)))
+                 nil))
      :cljs nil))
 
 (defn- plural [n word] (str n " " word (when (not= 1 n) "s")))
