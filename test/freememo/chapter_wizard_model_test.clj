@@ -184,3 +184,13 @@
     (is (= [1 2] (mapv :depth (:levels o))))
     (is (= 1 (:suggested o)))
     (is (= "Chapter 2" (:title (second (:entries (first (:levels o)))))))))
+
+(deftest an-added-break-in-an-outline-split-is-numbered
+  (let [st (-> (with-outline outline) (w/to-chapters 100) (w/toggle-break 40))]
+    (is (= ["Book: front matter" "Book: 01 Intro" "Book: 02 Methods" "Book: 03 pages 40-59" "Book: 04 End"]
+          (mapv :name (w/rows st book)))
+      "the added part is numbered in book order, so it sorts with the rest")
+    (is (= "Mine" (:name (nth (w/rows (w/set-field st "cut40" :name "Mine") book) 3))))))
+
+(deftest a-page-split-has-no-numbers
+  (is (= "Book: pages 40-100" (:name (nth (w/rows (w/toggle-break (opened "7 25") 40) book) 3)))))
