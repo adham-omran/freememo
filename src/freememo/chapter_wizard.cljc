@@ -21,13 +21,16 @@
             #?(:cljs [freememo.pdf-viewer :as viewer])
             [freememo.undo-history-modal :as history]
             #?(:clj [freememo.undo :as undo])
+            [freememo.logging :as log]
             #?(:clj [freememo.pdf-split :as split])))
 
 (defn source*
   "What the wizard opens on, or {:error msg}. Server only."
   [user-id root]
   #?(:clj (try (split/source user-id root)
-               (catch Exception _ {:error "This PDF is unavailable."}))
+               (catch Exception e
+                 (log/log-error (str "Chapter wizard could not read PDF " root ": " (.getMessage e)))
+                 {:error "This PDF is unavailable."}))
      :cljs nil))
 
 (defn split*
@@ -82,6 +85,15 @@
       (dom/text label)
       (dom/On "click" (fn [_] (f)) nil))))
 
+(e/defn IconBtn
+  "A secondary button whose visible text is a symbol. `name` is its accessible name."
+  [label name disabled? f]
+  (e/client
+    (dom/button
+      (dom/props {:type "button" :disabled disabled? :class "btn btn-secondary" :aria-label name})
+      (dom/text label)
+      (dom/On "click" (fn [_] (f)) nil))))
+
 (e/defn Header [!st st n chosen busy? close!]
   (e/client
     (dom/header
@@ -103,7 +115,7 @@
           3 (Btn (if busy? "Splitting…" (str "Split into " (w/plural-pdfs (count chosen))))
               :primary busy? (:split! st))
           nil)
-        (when (< (:step st) 4) (Btn "Cancel" :quiet false close!))))))
+        (when (< (:step st) 4) (Btn "Cancel" :quiet busy? close!))))))
 
 (def choice-labels {:outline "the book's chapters" :pages "these pages" :every "every N pages"})
 
@@ -240,9 +252,9 @@
         (dom/props {:class "wz-c-preview" :aria-label "Page preview"})
         (dom/div
           (dom/props {:class "wz-c-prevnav"})
-          (Btn "←" :secondary (= p 1) #(swap! !st w/step-focus -1 total))
+          (IconBtn "←" "Previous page" (= p 1) #(swap! !st w/step-focus -1 total))
           (dom/span (dom/props {:role "status"}) (dom/text (str "Page " p " of " total)))
-          (Btn "→" :secondary (= p total) #(swap! !st w/step-focus 1 total)))
+          (IconBtn "→" "Next page" (= p total) #(swap! !st w/step-focus 1 total)))
         (Page doc p 46 (if start? "wz-first" ""))
         (when row
           (dom/p
@@ -334,7 +346,7 @@
           req (e/watch !req)]
       (dom/div
         (dom/props {:class "modal-backdrop"})
-        (modal/ModalEscape close! "Split into chapters")
+        (modal/ModalEscape #(when-not @!req (close!)) "Split into chapters")
         (dom/div
           (dom/props {:class (str "modal-content wz wz-s" (:step st))})
           (cond
@@ -350,7 +362,7 @@
                   st (assoc st :split!
                        #(reset! !req {:root root :source-version (:source-version book)
                                       :parts (w/request-parts st book)}))]
-              (e/on-unmount (open-pdf! root (subs (:source-version book) 0 64) !doc))
+              (e/on-unmount (open-pdf! root (:digest book) !doc))
               (e/for-by identity [_k [root]]
                 (e/on-unmount (read-outline! root book !st)))
               (dom/h3 (dom/text "Split into chapters"))
