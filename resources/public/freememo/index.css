@@ -11077,3 +11077,13 @@ body[data-theme="dark"] .ql-editor td a[style*="background-color"] { color: #111
 .wz-c-preview p { margin: 0; }
 .wz-c-preview .wz-page { max-width: 100%; }
 .wz-c-prevnav { display: flex; align-items: center; justify-content: space-between; }
+
+/* Tablet and phone: the preview stacks below the sheet, and the band head wraps. */
+@media (max-width: 900px) {
+  .wz-c-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  .wz-c-sheet { padding-right: 0; padding-bottom: 12px; }
+  .wz-c-preview { border-left: 0; border-top: 1px solid var(--color-border); padding: 10px 12px; max-height: 38dvh; }
+  .wz-c-bandhead { display: flex; flex-wrap: wrap; }
+  .wz-c-bandhead .wz-name { flex: 1 1 160px; min-width: 0; }
+  .wz-c-pages { padding-left: 20px; }
+}
