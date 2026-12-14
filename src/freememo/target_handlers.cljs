@@ -103,7 +103,7 @@
     (when (:ok? result)
       (card-components/try-delete-anki-notes! (:anki-note-ids result))
       (doseq [id (:deleted-topic-ids result)]
-        (pdf-cache/cache-delete id))
+        (pdf-cache/cache-delete-topic id))
       (reset! (cs/get-atom :topic-acks)
         {:type :delete-topic :ids (vec (:deleted-topic-ids result))}))))
 

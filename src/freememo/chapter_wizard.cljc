@@ -9,7 +9,10 @@
             [freememo.command-bus :as bus]
             [freememo.command-palette :as palette]
             [freememo.chapter-wizard-model :as w]
+            [freememo.inline-error :as inline-error]
             [freememo.modal-shell :as modal]
+            [freememo.undo-history-modal :as history]
+            #?(:clj [freememo.undo :as undo])
             #?(:clj [freememo.pdf-split :as split])))
 
 (defn source*
@@ -23,6 +26,12 @@
   "Run the split. Server only. Returns the receipt or the error map."
   [user-id request]
   #?(:clj (split/split! user-id request)
+     :cljs nil))
+
+(defn undo*
+  "Undo the split. Server only. Returns {:ok? bool :error str? :deleted-topic-ids ids}."
+  [user-id entry-id]
+  #?(:clj (select-keys (undo/undo-entry! user-id entry-id) [:ok? :error :deleted-topic-ids])
      :cljs nil))
 
 (def steps [[1 "How to split"] [2 "Chapters"] [3 "Confirm"]])
@@ -112,22 +121,48 @@
             (dom/span (dom/props {:class "wz-muted"}) (dom/text (str " (" (w/page-count-label r) ")"))))))
       (dom/p (dom/text (str (:title book) " moves to dismissed."))))))
 
-(e/defn Done [st chosen close!]
+(e/defn UndoSplit
+  "Undo split on the done step. A refusal shows beside the button, and nothing
+   changes. Success marks the step undone, so the links and the button go."
+  [user-id !st undo-id]
   (e/client
-    (let [ids (get-in st [:receipt :created])]
+    (let [[t ?error] (e/Token
+                       (dom/button
+                         (dom/props {:type "button" :class "btn btn-secondary"})
+                         (dom/text "Undo split")
+                         (dom/On "click" identity nil)))]
+      (inline-error/InlineError ?error)
+      (when t
+        (let [r (e/server (e/Offload #(undo* user-id undo-id)))]
+          (when (some? r)
+            (if (:ok? r)
+              (do (history/evict-cached-pdfs! (:deleted-topic-ids r))
+                  (swap! !st assoc :undone? true)
+                  (t))
+              (t (:error r)))))))))
+
+(e/defn Done [user-id !st st chosen close!]
+  (e/client
+    (let [ids (get-in st [:receipt :created])
+          undo-id (get-in st [:receipt :undo-id])]
       (dom/div
         (dom/p
           (dom/props {:role "status" :tabindex -1})
           (e/snapshot (modal/focus-on-mount! dom/node))
-          (dom/strong (dom/text (str "Created " (w/plural-pdfs (count ids)) "."))))
-        (dom/ul
-          (dom/props {:class "wz-plain"})
-          (e/for-by first [[id r] (mapv vector ids chosen)]
-            (dom/li
-              (dom/a (dom/props {:href (str "/viewer/topic/" id) :target "_blank" :rel "noopener"})
-                (dom/text (:name r))))))
+          (dom/strong (dom/text (if (:undone? st)
+                                  "Split undone. The chapter PDFs are deleted."
+                                  (str "Created " (w/plural-pdfs (count ids)) ".")))))
+        (when-not (:undone? st)
+          (dom/ul
+            (dom/props {:class "wz-plain"})
+            (e/for-by first [[id r] (mapv vector ids chosen)]
+              (dom/li
+                (dom/a (dom/props {:href (str "/viewer/topic/" id) :target "_blank" :rel "noopener"})
+                  (dom/text (:name r)))))))
         (dom/div
           (dom/props {:class "wz-actions"})
+          (when (and undo-id (not (:undone? st)))
+            (UndoSplit user-id !st undo-id))
           (Btn "Close" :primary false close!))))))
 
 (e/defn Wizard [user-id root close!]
@@ -165,7 +200,7 @@
                       (dom/props {:class "wz-plain"})
                       (e/for-by :id [row (w/rows st book)] (PartRow !st row)))
                   3 (Confirm st book chosen)
-                  (Done st chosen close!)))
+                  (Done user-id !st st chosen close!)))
               (let [[t _] (e/Token req)]
                 (when t
                   (let [result (e/server (e/Offload #(split* user-id req)))]
