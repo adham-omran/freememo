@@ -9,6 +9,29 @@ Format contract (see freememo.changelog):
   `### Technical` never leaves the repo — put developer-facing notes there.
 -->
 
+## v20261220-7494476f
+
+### For users
+
+- **Local copies.** An interrupted save keeps your text. Compare it, then put it back. After an interrupted save, open FreeMemo again. Select Review a local copy at the top of the page to read your text, then choose Open topic to compare it with the saved version. Choose Delete local copy when you are done.
+- **Help explains local copies.** Open Help and read the section "Recover
+  an edit that did not save".
+
+### Known issues
+
+- **A local copy is only in the browser that made it.** Another browser or
+  device does not show it, and clearing the site data of the browser
+  removes it.
+
+### Technical
+
+- **Help.** `help_content.cljc` has the new section `local-copy`. No
+  registry command opens the panel of `freememo.edit-recovery`, so the
+  section lists no command.
+- **Campaign video.** A campaign with `"video": false` in its JSON
+  publishes its announcement image only. `publishedFiles` in `copy.mjs`
+  decides the files, for the Discord post and for `stage`.
+
 ## v20261220-3080d4b5
 
 ### For users
