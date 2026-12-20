@@ -9,6 +9,35 @@ Format contract (see freememo.changelog):
   `### Technical` never leaves the repo — put developer-facing notes there.
 -->
 
+## v20261220-3080d4b5
+
+### For users
+
+- Bug fix: **the desktop app stopped at every start on a computer with a
+  Persian or Arabic regional format**, with a database syntax error. The
+  app now writes numbers the same way on every computer.
+
+### Known issues
+
+- **A desktop app with this fault cannot update itself**, because it checks
+  for updates after it starts. Download the new installer from the FreeMemo
+  GitHub releases page.
+- **Nobody has checked this fix on Windows yet.** The tests set a Persian and
+  a Turkish format on Linux. If the app still stops at start, contact me.
+
+### Technical
+
+- **Locale pin.** Each `-main` calls `freememo.jvm-locale/pin!` first, which
+  sets the JVM default locale to en-US. The server image has that locale
+  already. `jvm-locale-test` checks each entry point.
+- **Numbers in SQL.** The sequence cap in `sync_schema.clj` and two
+  conditions in `sync_apply.clj` wrote a number with `%d`, which prints the
+  digits of the default locale. They now use `str`.
+- **Installer builds.** The dependency fetch prepares both classpaths, and
+  it uses Google's mirror when Maven Central refuses. A download that closes
+  mid-file gets another try. A caches workflow fills the Clojure and
+  installer caches, and the installers workflow only restores them.
+
 ## v20261214-4effe850
 
 ### For users
