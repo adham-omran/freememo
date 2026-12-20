@@ -272,11 +272,22 @@
    Server: the client had seen the stored row (t.usn < base), or the incoming
    write is newer. Desktop: the stored row is not a pending local edit, or the
    incoming write is newer. Judging \"seen\" by usn first keeps a sequential
-   edit from losing to a device clock that runs behind."
+   edit from losing to a device clock that runs behind.
+   `str` writes the usn, not `%d`, which writes the digits of the JVM default
+   locale (plans/jvm-locale-pin.md)."
   [peer base-usn]
   (case peer
-    :server (format "(t.usn < %d OR EXCLUDED.mtime > t.mtime)" (long base-usn))
+    :server (str "(t.usn < " (long base-usn) " OR EXCLUDED.mtime > t.mtime)")
     :desktop "(t.usn <> -1 OR EXCLUDED.mtime > t.mtime)"))
+
+(defn- concurrent-sql
+  "Whether the stored row changed concurrently with this payload.
+   Server: its usn is at or past the client's checkpoint. Desktop: it is a
+   pending local edit. `str` writes the usn, as in `incoming-wins-sql`."
+  [peer base-usn]
+  (case peer
+    :server (str "(t.usn >= " (long base-usn) ")")
+    :desktop "(t.usn = -1)"))
 
 (defn schedule-refusal
   "Check a schedule snapshot on either peer before it can replace Learn state.
@@ -375,7 +386,7 @@
                             %s::text AS r%s%s
                      FROM %s t WHERE %s FOR UPDATE"
               (if server? (format "freememo_sync_owner('%s', ?::jsonb)" name) "NULL::bigint")
-              (if server? (format "(t.usn >= %d)" (long (:base-usn ctx))) "(t.usn = -1)")
+              (concurrent-sql peer (:base-usn ctx))
               (row-json sent-cols)
               (if lo-col (str ", t." lo-col " AS old_oid") "")
               (if size-col (str ", t." size-col " AS old_size") "")

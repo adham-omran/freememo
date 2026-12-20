@@ -7,6 +7,7 @@
    ;; CLJS-only, and a `.cljs` file, so the CLJ side never loads it either.
    #?(:cljs [freememo.client-boot :as client-boot])
    [freememo.logging :as logging]
+   #?(:clj [freememo.jvm-locale :as jvm-locale])
    #?(:clj dev-stack)
 
    #?(:clj [shadow.cljs.devtools.api :as shadow-cljs-compiler])
@@ -167,6 +168,7 @@
 
 #?(:clj ; server entrypoint
    (defn -main [& args]
+     (jvm-locale/pin!)
      (logging/init!)
      (assert-vendor-assets!) ; before the expensive Electric compile
      (log/info "Starting Electric compiler and server...")

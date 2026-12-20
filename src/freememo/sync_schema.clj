@@ -240,6 +240,14 @@
 
 ;; ── 1.2.2 Sequence caps ────────────────────────────────────────────
 
+(defn- cap-sequence-sql
+  "Post: the statement that caps `seq` at 2^40 − 1.
+   `str` writes the number, not `format` with `%d`: `%d` writes the digits of
+   the JVM default locale (۱۰۹۹۵۱۱۶۲۷۷۷۵ under fa-IR), and PostgreSQL then
+   refuses the statement (plans/jvm-locale-pin.md)."
+  [seq]
+  (str "ALTER SEQUENCE " seq " AS bigint MAXVALUE " (dec client-id-floor)))
+
 (defn- cap-sequences!
   "Every sequence except the block counter stops at 2^40 − 1, so a server id
    can never enter the range desktop blocks are cut from.
@@ -253,8 +261,7 @@
     (when (and last_value (>= last_value client-id-floor))
       (throw (ex-info (str "sequence " seq " is already in the client id range")
                {:type ::sequence-in-client-range :sequence seq :last-value last_value})))
-    (jdbc/execute! conn [(format "ALTER SEQUENCE %s AS bigint MAXVALUE %d" seq
-                           (dec client-id-floor))])))
+    (jdbc/execute! conn [(cap-sequence-sql seq)])))
 
 ;; ── SQL functions ──────────────────────────────────────────────────
 

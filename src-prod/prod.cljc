@@ -45,6 +45,7 @@
    #?(:clj [freememo.curriculum-exam :as curriculum-exam])
    #?(:clj [freememo.desktop :as desktop])
    #?(:clj [freememo.launch-env :as launch-env])
+   #?(:clj [freememo.jvm-locale :as jvm-locale])
    #?(:clj [freememo.peer :as peer])))
 
 ;; Prod default card model — a freememo.card-models registry :id, used as the
@@ -289,6 +290,7 @@
 
 #?(:clj ; server entrypoint
    (defn -main [& {:strs [] :as args}] ; clojure.main entrypoint, args are strings
+     (jvm-locale/pin!)
      (logging/init!)
      ;; Desktop (plans/electron-local-db-sync.md 3.4): Electron writes the launch
      ;; configuration on stdin, before anything else can read it.

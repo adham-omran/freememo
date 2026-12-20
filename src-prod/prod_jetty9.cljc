@@ -16,6 +16,7 @@
    #?(:clj clojure.edn)
    #?(:clj clojure.java.io)
    #?(:clj [clojure.tools.logging :as log])
+   #?(:clj [freememo.jvm-locale :as jvm-locale])
    #?(:clj [freememo.shell :as shell])))
 
 (defmacro comptime-resource [filename] (some-> filename clojure.java.io/resource slurp clojure.edn/read-string))
@@ -24,6 +25,7 @@
 
 #?(:clj ; server entrypoint
    (defn -main [& {:strs [http-port] :as args}] ; clojure.main entrypoint, args are strings
+     (jvm-locale/pin!)
      (let [config
            ;; Client and server versions must match in prod (dev is not concerned)
            ;; `src-build/build.clj` will compute the common version and store it in `resources/electric-manifest.edn`

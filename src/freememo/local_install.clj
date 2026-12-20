@@ -43,6 +43,7 @@
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [freememo.jvm-locale :as jvm-locale]
             [freememo.launch-env :as launch-env]
             [freememo.local-files :as files]
             [freememo.local-gate :as gate]
@@ -386,6 +387,7 @@
         (throw t)))))
 
 (defn -main [& args]
+  (jvm-locale/pin!)
   (try
     ;; Jetty's threads are not daemons, so the JVM stays up until Quit.
     (start! (parse-args args))

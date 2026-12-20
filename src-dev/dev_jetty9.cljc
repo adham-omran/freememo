@@ -6,6 +6,7 @@
    #?(:clj [shadow.cljs.devtools.api :as shadow-cljs-compiler])
    #?(:clj [shadow.cljs.devtools.server :as shadow-cljs-compiler-server])
    #?(:clj [clojure.tools.logging :as log])
+   #?(:clj [freememo.jvm-locale :as jvm-locale])
 
    #?(:clj [ring.adapter.jetty :as ring])
    #?(:clj [ring.util.response :as ring-response])
@@ -17,6 +18,7 @@
 
 #?(:clj ; server entrypoint
    (defn -main [& args]
+     (jvm-locale/pin!)
      (log/info "Starting Electric compiler and server...")
 
      (shadow-cljs-compiler-server/start!)
