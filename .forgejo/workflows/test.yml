@@ -24,14 +24,16 @@ concurrency:
 
 jobs:
   test:
-    # This job uses the same runner label as the deploy job. Its job container
-    # has git, node and the docker socket. The repo does not say that it has a
+    # The runner fedora-dev-build (label build) runs this job, so the JVM of the
+    # suites uses fedora-dev and not TrueNAS. A test JVM on TrueNAS stalled the
+    # apps there on 2026-12-20. Its job container has git, node and the docker
+    # socket of fedora-dev. The repo does not say that it has a
     # JDK. So the suites run in a Clojure image, the trixie variant of the
     # Dockerfile build stage. The bookworm image has git 2.39, and
     # walkthrough_range_test needs `git check-attr --source` (git 2.40). The
     # release suites run tools/installer/asset-names.mjs and the tools/release
     # scripts, so the job installs nodejs, jq and curl.
-    runs-on: ci
+    runs-on: build
     steps:
       - uses: actions/checkout@v4
 
