@@ -27,7 +27,8 @@ also for a new feature's marketing obligation. Honor narrower requests above.
    `web-capture.json` (extension) as a schema example. Write original `feature`,
    two-line `headline`, `description` lines, `howTo` with actual UI labels and
    `screenshotAlt` for the chosen result. Use `target: "extension"` only for
-   extension UI. The runner derives both drafts from this JSON; fix the source,
+   extension UI. Set `"video": false` only when the user asks for a post with no
+   video. The runner derives both drafts from this JSON; fix the source,
    not the generated files. Preserve supplied wording and unrelated campaigns.
 3. **Write the demo.** In the sibling `<slug>.mjs` export `async function
    demo(page, pause)`. Start from the isolated signed-in fixture or real unpacked
