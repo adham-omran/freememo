@@ -746,6 +746,26 @@
             {:label "Split an article into topics"
              :detail "In the Viewer, open Split article from the command palette. Choose how to find the sections: headings, horizontal lines, a custom splitmark, or groups of four blocks. Choose Preview sections, tick the ones you want, and create them as child topics. Undo removes the batch."
              :commands #{:split-article}}]}
+   ;; freememo.edit-recovery. No registry command opens the panel: it shows
+   ;; by itself when this browser holds an unconfirmed edit.
+   {:slug "local-copy"
+    :title "Recover an edit that did not save"
+    :intro "FreeMemo keeps each edit in your browser until the server confirms the save. An edit whose save did not finish waits there for you."
+    :steps [{:label "When a local copy shows"
+             :detail "An edit to a topic or to a card saves while you type. If the tab closes or the connection drops before FreeMemo confirms the save, the text stays in this browser. The next time you open FreeMemo here, a line such as Review a local copy of topic 123 shows at the top of the page. Each topic or card with an unconfirmed edit gets its own line, with its number."
+             :commands #{}}
+            {:label "Read the local copy"
+             :detail "Select the line to open it. It shows the text of the local copy, and you cannot edit it there. Show HTML shows the markup, and Show text returns to the text. FreeMemo never applies a local copy by itself, because the saved version can be newer."
+             :commands #{}}
+            {:label "Put the text back"
+             :detail "Open topic, or Open card, opens the saved version. Compare it with the local copy. Copy the text that is missing from the local copy, and paste it into the editor."
+             :commands #{}}
+            {:label "Delete the local copy"
+             :detail "Delete local copy asks you to confirm, then removes the copy from this browser. The saved version does not change. A local copy stays until you delete it. If you deleted its topic or card, nothing is left to compare, so delete the copy."
+             :commands #{}}
+            {:label "Where a local copy is kept"
+             :detail "A local copy is only in the browser that made it. Another browser or device does not show it, and clearing the site data of the browser removes it. If the browser cannot store a copy, FreeMemo tells you to keep the tab open until the save finishes."
+             :commands #{}}]}
    {:slug "right-click-menu"
     :title "Right-click menu"
     :intro "Right-click a row, an image, a PDF page or a place in the text to see what you can do there."
