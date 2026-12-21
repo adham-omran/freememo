@@ -26,6 +26,8 @@
    ;; Electric-free too: db, config, typst and postal.
    #?(:clj [freememo.receipt :as receipt])
    #?(:clj [freememo.credits :as credits])
+   ;; Electric-free: it requires only clojure.java.io and clojure.string.
+   #?(:clj [freememo.browser-app :as browser-app])
 
    #?(:clj [nrepl.server :as nrepl])
    #?(:clj [ring.adapter.jetty :as ring])
@@ -206,6 +208,7 @@
                      (wrap-resource "public") ; 5. serve assets from disk.
                      (wrap-content-type {:mime-types {"webmanifest" "application/manifest+json"}}) ; 4. boilerplate – to server assets with correct mime/type.
                      (wrap-no-store) ; 4b. dev: never cache static assets (so CSS/HTML edits show on reload)
+                     (browser-app/wrap-browser-app (System/getenv "BROWSER_APP_DIR")) ; 4c. the browser app at /app/, with its own cache headers
                      (electric-ring/wrap-electric-websocket ; 3. install Electric server.
                        (fn [ring-request] (electric-boot ring-request))) ; boot server-side Electric process
                      (wrap-api-routes) ; 2. API routes

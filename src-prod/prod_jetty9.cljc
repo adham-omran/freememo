@@ -17,7 +17,8 @@
    #?(:clj clojure.java.io)
    #?(:clj [clojure.tools.logging :as log])
    #?(:clj [freememo.jvm-locale :as jvm-locale])
-   #?(:clj [freememo.shell :as shell])))
+   #?(:clj [freememo.shell :as shell])
+   #?(:clj [freememo.browser-app :as browser-app])))
 
 (defmacro comptime-resource [filename] (some-> filename clojure.java.io/resource slurp clojure.edn/read-string))
 
@@ -44,6 +45,7 @@
          (-> (fn [ring-request] (-> (ring-response/not-found "Page not found") (ring-response/content-type "text/plain")))
            (shell/wrap-prod-index-page config)
            (wrap-resource (:resources-path config))
+           (browser-app/wrap-browser-app (System/getenv "BROWSER_APP_DIR")) ; the browser app at /app/, see prod.cljc
            (shell/wrap-hashed-bundle-cache-headers)
            (wrap-content-type {:mime-types shell/extra-mime-types})
            (wrap-not-modified)
