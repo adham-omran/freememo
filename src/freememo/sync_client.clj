@@ -338,13 +338,13 @@
     (:rejected result)))
 
 (defn settlement-channels
-  "Schedule changes settled during upload will be excluded from download.
-   A rejected row kept pending leaves the visible schedule unchanged."
+  "The channels for what the server decided about an upload. The next download
+   leaves these rows out, so an open window learns of them only here. An open
+   editor that keeps the lost text would write it over the newer one again.
+   A rejected row kept pending changes nothing that a window shows."
   [corrections rejected]
   (let [removed (remove #(kept-local (get % "reason")) rejected)]
-    (if (some #(= "study_schedules" (get % "t")) (concat corrections removed))
-      (apply/channels-for #{:study_schedules})
-      #{})))
+    (apply/channels-for (into #{} (keep #(apply/synced-table (get % "t"))) (concat corrections removed)))))
 
 (defn- settle-upload!
   "Take back what the server decided about one uploaded batch.
@@ -355,97 +355,119 @@
          the server's row (2.9.1). Corrections replace the local copies.
          With `wait-for-parents?`, a row refused only for a missing parent
          stays pending instead, because its parent may be in a later batch.
-         Returns the keys of those waiting rows."
+         Returns {:waiting :behind?}: the keys of those waiting rows, and whether
+         a correction did not apply here, as when it names a topic that this
+         desktop does not have yet."
   [user-id sent {:strs [xid rejected remaps corrections]} wait-for-parents?]
   (let [waiting (if wait-for-parents? (parent-missing-keys {:rejected rejected}) #{})
         rejected-keys (set (map (juxt #(get % "t") #(get % "k")) rejected))
         rejected (remove #(waiting [(get % "t") (get % "k")]) rejected)
         files (fetch-blobs corrections)]
     (try
-      (apply/with-apply-tx db/ds
-        (fn [tx]
-          (doseq [{:strs [t k r]} sent
-                  :when (not (rejected-keys [t k]))
-                  :let [meta (apply/table-meta tx (apply/synced-table t))]]
-            (jdbc/execute! tx [(format "UPDATE %s t SET usn = ? WHERE (%s) =
-                                          (SELECT %s FROM jsonb_populate_record(null::%s, ?::jsonb) k)
-                                        AND t.usn = -1 AND t.mtime = ?::timestamptz"
-                                 t (str/join ", " (map #(str "t." %) (:key meta)))
-                                 (str/join ", " (map #(str "k." %) (:key meta))) t)
-                               xid (json/generate-string k) (get r "mtime")]))
-          (doseq [{:strs [t k r reason]} rejected]
-            (jdbc/execute! tx ["INSERT INTO sync_conflicts (table_name, row_key, row_data, reason)
-                                VALUES (?, ?::jsonb, ?::jsonb, ?)"
-                               t (json/generate-string k) (json/generate-string r) reason])
-            (when-not (kept-local reason)
-              (let [meta (apply/table-meta tx (apply/synced-table t))
-                    match (format "(%s) = (SELECT %s FROM jsonb_populate_record(null::%s, ?::jsonb) k)"
-                            (str/join ", " (map #(str "t." %) (:key meta)))
-                            (str/join ", " (map #(str "k." %) (:key meta))) t)]
-                ;; usn 0 first, so the grave trigger does not report it twice.
-                (jdbc/execute! tx [(format "UPDATE %s t SET usn = 0 WHERE %s" t match) (json/generate-string k)])
-                (jdbc/execute! tx [(format "DELETE FROM %s t WHERE %s" t match) (json/generate-string k)]))))
-          (doseq [[t m] remaps [from to] m]
-            (apply/rewrite-local-references! tx (apply/synced-table t) (parse-long from) to))
-          (apply/apply-rows! tx {:peer :desktop :user-id user-id :blob-file (blob-lookup files)}
-            corrections)))
-      (let [channels (settlement-channels corrections rejected)]
+      (let [result
+            (apply/with-apply-tx db/ds
+              (fn [tx]
+                (doseq [{:strs [t k r]} sent
+                        :when (not (rejected-keys [t k]))
+                        :let [meta (apply/table-meta tx (apply/synced-table t))]]
+                  (jdbc/execute! tx [(format "UPDATE %s t SET usn = ? WHERE (%s) =
+                                                (SELECT %s FROM jsonb_populate_record(null::%s, ?::jsonb) k)
+                                              AND t.usn = -1 AND t.mtime = ?::timestamptz"
+                                       t (str/join ", " (map #(str "t." %) (:key meta)))
+                                       (str/join ", " (map #(str "k." %) (:key meta))) t)
+                                     xid (json/generate-string k) (get r "mtime")]))
+                (doseq [{:strs [t k r reason]} rejected]
+                  (jdbc/execute! tx ["INSERT INTO sync_conflicts (table_name, row_key, row_data, reason)
+                                      VALUES (?, ?::jsonb, ?::jsonb, ?)"
+                                     t (json/generate-string k) (json/generate-string r) reason])
+                  (when-not (kept-local reason)
+                    (let [meta (apply/table-meta tx (apply/synced-table t))
+                          match (format "(%s) = (SELECT %s FROM jsonb_populate_record(null::%s, ?::jsonb) k)"
+                                  (str/join ", " (map #(str "t." %) (:key meta)))
+                                  (str/join ", " (map #(str "k." %) (:key meta))) t)]
+                      ;; usn 0 first, so the grave trigger does not report it twice.
+                      (jdbc/execute! tx [(format "UPDATE %s t SET usn = 0 WHERE %s" t match) (json/generate-string k)])
+                      (jdbc/execute! tx [(format "DELETE FROM %s t WHERE %s" t match) (json/generate-string k)]))))
+                (doseq [[t m] remaps [from to] m]
+                  (apply/rewrite-local-references! tx (apply/synced-table t) (parse-long from) to))
+                (apply/apply-rows! tx {:peer :desktop :user-id user-id :blob-file (blob-lookup files)}
+                  corrections)))
+            channels (settlement-channels corrections rejected)]
         (when (seq channels)
-          (commands/bump-channels! user-id channels)))
-      waiting
+          (commands/bump-channels! user-id channels))
+        {:waiting waiting :behind? (boolean (seq (:rejected result)))})
       (finally (delete-files! files)))))
 
 (defn- upload-round!
-  "Upload `rows` in batches. Returns {:xids :waiting}, where `waiting` holds
-   the keys of rows refused only for a missing parent, left pending when
+  "Upload `rows` in batches, with `seen` in each request (`upload-step!`).
+   Returns {:xids :waiting}. `xids` are the uploads that the download can leave
+   out. An upload whose corrections did not all apply here is not one of them, so
+   the download brings those rows again, after their parents. `waiting` holds the
+   keys of rows refused only for a missing parent, left pending when
    `wait-for-parents?`."
-  [user-id base rows wait-for-parents?]
+  [user-id seen rows wait-for-parents?]
   (reduce (fn [acc batch]
             (let [batch (upload-blobs! batch)
                   answer (ok-body! (call! :post "/api/sync/upload"
-                                     :json-body {:base base :rows batch})
+                                     :json-body (assoc seen :rows batch))
                            :upload)
-                  waiting (settle-upload! user-id batch answer wait-for-parents?)]
+                  {:keys [waiting behind?]} (settle-upload! user-id batch answer wait-for-parents?)]
               (swap! !status update-in [:progress :uploaded] (fnil + 0) (count batch))
-              (-> acc (update :xids conj (get answer "xid")) (update :waiting into waiting))))
+              (cond-> (update acc :waiting into waiting)
+                (not behind?) (update :xids conj (get answer "xid")))))
     {:xids [] :waiting #{}}
     (batches rows)))
 
-(defn- upload-step!
-  "Upload every pending row in FK order. Returns this sync's upload xids.
+(defn- upload-tables!
+  "Upload every pending row of `tables` in FK order. Returns the xids of
+   `upload-round!`.
    A child whose parent is in a later batch is refused the first time, since
    the server applies one batch per transaction. It waits, pending, and goes
    again in the next round, when its parent is there. A round that applies
    none of the waiting rows is the last: what it still refuses goes to the
    conflict report."
-  [user-id base]
-  (loop [rows (into [] (mapcat #(pending-rows db/ds %)) fmt/synced-tables)
+  [user-id seen tables]
+  (loop [rows (into [] (mapcat #(pending-rows db/ds %)) tables)
          xids []]
-    (let [{round-xids :xids waiting :waiting} (upload-round! user-id base rows true)
+    (let [{round-xids :xids waiting :waiting} (upload-round! user-id seen rows true)
           xids (into xids round-xids)
           again (into [] (keep (fn [[t k]] (apply/read-row db/ds (apply/synced-table t) k))) waiting)]
       (cond
         (empty? again) xids
         (< (count again) (count rows)) (recur again xids)
-        :else (into xids (:xids (upload-round! user-id base again false)))))))
+        :else (into xids (:xids (upload-round! user-id seen again false)))))))
+
+(defn- upload-step!
+  "Upload every pending row. Returns the xids that the download can leave out.
+   The topics are all in their place before the first card goes, because the
+   server points each card at the document that its topic is in then.
+   Pre: `seen` says what this desktop has of the server (2.4.2). `:base` is the
+        checkpoint, for rows. `:graves_to` is the `to` of the last graves
+        exchange, for deletes."
+  [user-id seen]
+  (let [[before-topics [topics & others]] (split-with #(not= :topics %) fmt/synced-tables)]
+    (into (upload-tables! user-id seen (concat before-topics [topics]))
+      (upload-tables! user-id seen others))))
 
 ;; ── 2. Graves (2.3): the moves go before the graves of topics ──────
 ;; This is here because `send-moves!` uploads with the functions of step 3.
 
 (defn- send-moves!
-  "Tell the server where the pending topics, cards and versions are now.
+  "The early upload (2.3, step 2): tell the server where the pending topics, cards
+   and versions are now.
    `sources` go too, because a topic can name a new one. A row whose parent is in a
-   later batch goes again, as in `upload-step!`.
-   Pre:  `base` is the `to` of a graves exchange in this sync. So this desktop
-         already has each earlier delete, and the server refuses a row that it
-         deleted later. Both ways, the delete wins (6.2). With the checkpoint as the
-         base, a newer edit on the web would keep the topic in its old document.
+   later batch goes again, as in `upload-tables!`.
+   Pre:  `seen` is as in `upload-step!`. `deleting` holds the ids of the topics that
+         this desktop deletes next. With them, the server takes only the place of a
+         row that changed there. So this cannot overwrite a newer text.
    Post: nothing changed here. The rows stay pending, `upload-step!` sends them
-         again, and only that upload decides about a refusal. So a sync that stops
-         here loses nothing."
-  [base]
+         again, and only that upload decides about a text or a refusal. So a sync
+         that stops here loses nothing."
+  [seen deleting]
   (loop [rows (into [] (mapcat #(pending-rows db/ds %)) [:sources :topics :flashcards :card_versions])]
-    (let [send! #(ok-body! (call! :post "/api/sync/upload" :json-body {:base base :rows %}) :moves)
+    (let [send! #(ok-body! (call! :post "/api/sync/upload"
+                               :json-body (assoc seen :deleting deleting :rows %))
+                     :moves)
           waiting (into #{} (mapcat #(parent-missing-keys {:rejected (get (send! %) "rejected")})) (batches rows))
           again (filterv #(waiting [(get % "t") (get % "k")]) rows)]
       (when (< 0 (count again) (count rows))
@@ -457,13 +479,14 @@
    before the graves of topics go, the server must know what moved out of them
    (plans/moved-topic-data-loss). The graves of cards go before that, because a
    pending card can need the text of a deleted one: it is unique in a topic.
-   Post: returns {:to :touched}, where `:to` is the base of the upload."
+   Post: returns {:to :touched}. The download starts its graves at `:to`."
   [user-id checkpoint]
   (let [graves (pending-graves)
-        of? (fn [table] #(= table (get % "t")))]
-    (if (some (of? "topics") graves)
+        of? (fn [table] #(= table (get % "t")))
+        deleting (into [] (comp (filter (of? "topics")) (map #(get-in % ["k" "id"]))) graves)]
+    (if (seq deleting)
       (let [{:keys [to touched]} (exchange-graves! user-id checkpoint (filterv (of? "flashcards") graves))]
-        (send-moves! to)
+        (send-moves! {:base checkpoint :graves_to to} deleting)
         (update (exchange-graves! user-id checkpoint (into [] (remove (of? "flashcards")) graves))
           :touched into touched))
       (exchange-graves! user-id checkpoint graves))))
@@ -622,7 +645,7 @@
         (doseq [table fmt/synced-tables]
           (jdbc/execute! tx [(str "UPDATE " (name table) " SET usn = -1")]))
         (jdbc/execute! tx ["DELETE FROM sync_graves"])))
-    (let [xids (upload-step! user-id base)
+    (let [xids (upload-step! user-id {:base base :graves_to base})
           {:keys [to]} (download-step! user-id base {:exclude xids})]
       (record! {:checkpoint to :scm scm :full_sync_required false :last_error nil
                 :last_sync_at (java.sql.Timestamp/from (java.time.Instant/now))}))))
@@ -634,7 +657,9 @@
   (let [checkpoint (:checkpoint (sync-row))
         full? (= "full" sync)
         {graves-to :to graves-touched :touched} (if full? (graves-step! user-id checkpoint) {:to checkpoint})
-        xids (if full? (upload-step! user-id graves-to) [])
+        ;; With the later `graves-to` as the base, an old edit here would win over
+        ;; each newer edit on the web (6.1).
+        xids (if full? (upload-step! user-id {:base checkpoint :graves_to graves-to}) [])
         {:keys [to touched]} (download-step! user-id checkpoint {:exclude xids :graves-from graves-to})
         touched (into (set graves-touched) touched)]
     (record! {:checkpoint to})

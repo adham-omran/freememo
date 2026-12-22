@@ -78,6 +78,12 @@
   (db/reparent-topic! u moved nil)
   (one db/ds "DELETE FROM topics WHERE id = ? RETURNING id" document))
 
+(defn- edit-both!
+  "Edit one topic on this desktop, and then on the web."
+  [topic]
+  (one db/ds "UPDATE topics SET content = 'desktop, older' WHERE id = ? RETURNING id" topic)
+  (one @server-ds "UPDATE topics SET content = 'web, newer' WHERE id = ? RETURNING id" topic))
+
 (defn- work!
   "Changes on both peers, so every step of the next sync has something to do.
    It leaves the topics `library` as they are."
@@ -115,7 +121,8 @@
    [:after-moves #'client/exchange-graves! 2]
    [:inside-graves-apply #'apply/apply-graves! 1]
    [:inside-topic-graves-apply #'apply/apply-graves! 2]
-   [:after-upload-commit #'client/settle-upload! 1]
+   [:after-topic-upload-commit #'client/settle-upload! 1]
+   [:after-card-upload-commit #'client/settle-upload! 2]
    [:inside-settle #'apply/apply-rows! 1]
    [:inside-download #'apply/apply-rows! 2]
    [:before-checkpoint #'client/record! 2]
@@ -131,6 +138,7 @@
                 _ (is (= :idle (:state (client/sync-now!))) "both peers have the document")
                 _ (work! u round library)
                 _ (move-out! u library)
+                _ (edit-both! child)
                 stopped (with-redefs-fn {v (stop-on-call @v n)} client/sync-now!)
                 _ (one db/ds "UPDATE flashcards SET answer = 'edited after the stop' WHERE topic_id = ? RETURNING id" moved)
                 resumed (client/sync-now!)
@@ -146,7 +154,13 @@
             (is (zero? (:n (one db/ds "SELECT count(*) AS n FROM topics WHERE usn = -1"))) "nothing left pending")
             (is (zero? (:n (one db/ds "SELECT count(*) AS n FROM sync_conflicts"))) "no row was refused")
             (is (= (count (:cards serv)) (count (set (vals (:cards serv))))) "no card duplicated")
-            (is (= [0 0] (for [ds [db/ds @server-ds]]
-                           (:n (one ds "SELECT count(*) AS n FROM card_versions WHERE scope_id IN
-                                         (SELECT id FROM flashcards WHERE topic_id = ?)" moved))))
-              "the desktop is not in conflict with itself")))))))
+            (doseq [[peer ds] [["desktop" db/ds] ["web" @server-ds]]]
+              (is (= "web, newer" (:content (one ds "SELECT content FROM topics WHERE id = ?" child))) peer)
+              (is (= ["desktop, older"] (mapv :content (all ds "SELECT content FROM topic_versions WHERE topic_id = ?" child)))
+                (str peer ": the older edit is in the history once"))
+              ;; The server cannot tell an upload of the stopped sync from an edit
+              ;; elsewhere. So the text of before the stop can be in the history.
+              (is (contains? #{[] ["a"]}
+                    (mapv :answer (all ds "SELECT answer FROM card_versions WHERE scope_id IN
+                                           (SELECT id FROM flashcards WHERE topic_id = ?)" moved)))
+                (str peer ": the card has no other lost text")))))))))

@@ -114,11 +114,15 @@
   ["chapter_priority" "chapter_interval_days" "chapter_a_factor"
    "chapter_next_review_at" "chapter_last_review_at" "chapter_history"])
 
-(def moved-columns
-  "The class 1 columns that change after the insert. A version names the document
-   of its card. When the card moves to another document, the version must follow,
-   or it goes when the old document goes (plans/moved-topic-data-loss)."
-  {:card_versions #{"root_topic_id"}})
+(def place-columns
+  "The columns that say where a row is. A move changes them, and the early upload
+   of a sync carries only these (2.3, step 2).
+   They are also the only columns of a class 1 table that change after the insert:
+   a version follows its card to another document, or it goes when the old
+   document goes (plans/moved-topic-data-loss)."
+  {:topics #{"parent_id"}
+   :flashcards #{"topic_id" "root_topic_id"}
+   :card_versions #{"root_topic_id"}})
 
 (def watermark-columns
   "Class 5 counters (1.6). They take the maximum of both peers."

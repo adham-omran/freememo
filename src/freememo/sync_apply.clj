@@ -10,6 +10,10 @@
    | :peer      | :server                         | :desktop                 |
    | :user-id   | the token's account             | the signed-in account    |
    | :base-usn  | the client's checkpoint (2.4.2) | unused                   |
+   | :graves-to | the `to` of its last graves     | unused                   |
+   |            | exchange (2.4.2)                |                          |
+   | :deleting  | early upload: the topics that   | unused                   |
+   |            | the client deletes next (2.3)   |                          |
    | :blob-file | the uploaded blob for a row     | the downloaded blob      |
 
    A wire row is `{\"t\" table \"k\" key \"r\" row \"b\" blobs}`. `r` holds
@@ -84,7 +88,7 @@
                   :blob blob
                   :schedule (when group {:clock (:clock group) :columns schedule-cols})
                   :watermark (set (schema/watermark-columns table))
-                  :moved (schema/moved-columns table)}]
+                  :place (schema/place-columns table)}]
         (swap! !table-meta assoc table meta)
         meta)))
 
@@ -206,13 +210,15 @@
 
 (defn- server-refusal
   "Why the server must not apply this row, or nil (2.4.2, 2.10).
+   The client applied each grave before `:graves-to`. So a row that it still has
+   came back after that delete, as with an undo.
    Pre: `existing` is the row this key names on the server, or nil."
-  [tx {:keys [user-id base-usn]} meta key-map r existing]
+  [tx {:keys [user-id graves-to]} meta key-map r existing]
   (let [grave (grave-of tx (:table meta) key-map)
         id (get key-map "id")
         row-user (get r "user_id")]
     (cond
-      (and grave (>= (:usn grave) base-usn)) "deleted-elsewhere"
+      (and grave (>= (:usn grave) graves-to)) "deleted-elsewhere"
       (and existing (not= (long (:owner existing -1)) (long user-id))) "not-yours"
       (and row-user (not= (long row-user) (long user-id))) "not-yours"
       (and (nil? existing) (= ["id"] (:key meta)) (number? id)
@@ -381,12 +387,12 @@
   "INSERT … ON CONFLICT for one payload. Only the payload's columns are named
    (2.4.3), so a column this build does not send keeps the receiver's value."
   [meta cols blob-cols peer base-usn]
-  (let [{:keys [name key blob class moved]} meta
+  (let [{:keys [name key blob class place]} meta
         insert-cols (concat cols blob-cols)
         exprs (concat (map #(str "r." %) cols)
                 (map #(if (= :large-object (blob %)) "?::oid" "?::bytea") blob-cols))
         update-cols (if (= 1 class)
-                      (when moved (filter (into moved ["usn" "mtime"]) insert-cols))
+                      (when place (filter (into place ["usn" "mtime"]) insert-cols))
                       (remove (set key) insert-cols))
         lo-col (some (fn [[c kind]] (when (= kind :large-object) c)) blob)]
     (str "INSERT INTO " name " AS t (" (str/join ", " insert-cols) ") "
@@ -424,27 +430,46 @@
     (some-> (jdbc/execute-one! tx (into [sql] params) {:builder-fn rs/as-unqualified-lower-maps})
       (update :r json/parse-string))))
 
+(defn- incoming-wins?
+  "The answer of `incoming-wins-sql` for the row that `existing-row` read."
+  [existing]
+  (or (not (:concurrent existing)) (:incoming_newer existing)))
+
 ;; ── History (D4: the loser goes to history) ────────────────────────
 
 (def ^:private history
+  "How to write the loser of a merge to its history table. On a desktop the row is
+   a new local one, so it is pending (usn -1) and the next sync sends it. The
+   server stamps its own usn."
   {:flashcards {:columns ["question" "answer" "cloze" "overlapping" "io_fields"]
                 :table :card_versions
                 ;; The loser can name a document that the card is no longer in.
                 :sql "INSERT INTO card_versions (root_topic_id, scope_type, scope_id, kind, question,
-                                                 answer, cloze, overlapping, io_fields)
+                                                 answer, cloze, overlapping, io_fields, usn)
                       SELECT f.root_topic_id, 'card', r.id, r.kind, r.question, r.answer,
-                             r.cloze, r.overlapping, r.io_fields
+                             r.cloze, r.overlapping, r.io_fields, -1
                       FROM jsonb_populate_record(null::flashcards, ?::jsonb) r
-                      JOIN flashcards f ON f.id = r.id RETURNING id"}
+                      JOIN flashcards f ON f.id = r.id
+                      WHERE NOT EXISTS (
+                        SELECT 1 FROM card_versions v WHERE v.scope_type = 'card' AND v.scope_id = r.id
+                          AND (v.question, v.answer, v.cloze, v.overlapping, v.io_fields)
+                              IS NOT DISTINCT FROM (r.question, r.answer, r.cloze, r.overlapping, r.io_fields))
+                      RETURNING id"}
    :topics {:columns ["title" "content"]
             :table :topic_versions
-            :sql "INSERT INTO topic_versions (topic_id, title, content)
-                  SELECT r.id, r.title, r.content
-                  FROM jsonb_populate_record(null::topics, ?::jsonb) r RETURNING id"}})
+            :sql "INSERT INTO topic_versions (topic_id, title, content, usn)
+                  SELECT r.id, r.title, r.content, -1
+                  FROM jsonb_populate_record(null::topics, ?::jsonb) r
+                  WHERE NOT EXISTS (
+                    SELECT 1 FROM topic_versions v WHERE v.topic_id = r.id
+                      AND (v.title, v.content) IS NOT DISTINCT FROM (r.title, r.content))
+                  RETURNING id"}})
 
 (defn- save-loser!
   "When two peers edited the same row's content concurrently, write the losing
-   rendition to its history table. Returns the history row's key, or nil.
+   rendition to its history table. Returns the history row's key, or nil. A
+   rendition that is there already is not written again: a client that stopped
+   sends the same row again.
    Pre: `existing` was concurrent (its :concurrent flag is true)."
   [tx table existing incoming]
   (when-let [{:keys [columns sql] hist :table} (history table)]
@@ -480,10 +505,10 @@
 
 (defn- reserve-storage!
   "Server: charge the account's storage for bytes this row adds (CLAUDE.md,
-   usage_bytes counts topic_files, topic_videos and topic_epubs). Throws the
-   quota error when the account is full."
+   usage_bytes counts topic_files, topic_videos and topic_epubs). A row that loses
+   the merge adds none. Throws the quota error when the account is full."
   [tx user-id table r existing]
-  (when-let [col (size-columns table)]
+  (when-let [col (and (incoming-wins? existing) (size-columns table))]
     (let [new-size (or (get r col) 0)
           delta (- new-size (or (:old_size existing) 0))]
       (cond
@@ -516,6 +541,48 @@
         {:builder-fn rs/as-unqualified-lower-maps})))
 
 (declare apply-row! finish!)
+
+(defn- part-to-apply
+  "How much of an uploaded row the server takes: :all, :place or :nothing.
+   The ordinary upload is always :all. The early upload (2.3, step 2) comes before
+   the client's topic graves, and it has `:deleting`.
+   - A row that did not change here since the checkpoint goes whole. With only its
+     place, the ordinary upload that follows would find a row that changed.
+   - A row that changed here gives only its place. The ordinary upload decides
+     about its text.
+   - A row that is new here has no old place. Only a topic can be the new place of
+     another row, so it comes now, with its source."
+  [{:keys [deleting]} table existing]
+  (cond
+    (nil? deleting) :all
+    (nil? existing) (if (#{:sources :topics} table) :all :nothing)
+    (:concurrent existing) :place
+    :else :all))
+
+(defn- apply-place!
+  "Give the stored row `existing` the place that `r` names, and change nothing
+   else. The newer write wins, as for any column. The new place also wins when the
+   old one is a topic in `:deleting`, because the row would go with that topic.
+   Post: the next state, or ::retry as `apply-row!`. The row keeps its `mtime`, so
+         the ordinary upload that follows still finds the newer text."
+  [^Connection tx {:keys [deleting]} state row {:keys [table name place] :as meta} key-map r existing]
+  (let [cols (filter #(contains? r %) place)
+        stored (:r existing)
+        wins? (or (incoming-wins? existing) (some #(contains? deleting (get stored %)) cols))]
+    (if (or (not wins?) (= (select-keys stored cols) (select-keys r cols)))
+      state
+      (let [sp (.setSavepoint tx)]
+        (try
+          (jdbc/execute! tx [(format "UPDATE %s t SET %s FROM jsonb_populate_record(null::%s, ?::jsonb) p WHERE %s"
+                               name (str/join ", " (map #(str % " = p." %) cols)) name (key-match meta))
+                             (->json r) (->json key-map)])
+          (.releaseSavepoint tx sp)
+          (-> state (update :applied inc) (update :touched conj table))
+          (catch PSQLException e
+            (.rollback tx sp)
+            (if (= "23503" (.getSQLState e))
+              ::retry
+              (reject state row (str "invalid:" (.getSQLState e) ":" (.getMessage e))))))))))
 
 (defn- on-unique-violation
   "A unique constraint other than the key refused the row."
@@ -568,8 +635,11 @@
               refusal (or (when (= peer :server) (server-refusal tx ctx meta key-map r existing))
                           (when (= table :study_schedules)
                             (schedule-refusal user-id (:r existing) r)))]
-          (if refusal
-            (reject state row refusal)
+          (case (if refusal :refused (part-to-apply ctx table existing))
+            :refused (reject state row refusal)
+            :nothing state
+            :place (apply-place! tx ctx state row meta key-map r existing)
+            :all
             (let [sp (.setSavepoint tx)]
               (try
                 (let [;; existing-row holds FOR UPDATE through the upsert. Keep
@@ -579,7 +649,7 @@
                       meta (cond-> meta schedule? (assoc :merged-schedule? true))
                       r (if schedule?
                           (merge (merge-schedule (:r existing) r
-                                   (or (not (:concurrent existing)) (:incoming_newer existing)))
+                                   (incoming-wins? existing))
                             (select-keys r ["mtime" "usn"]))
                           r)
                       blobs (blob-values tx ctx meta row)]
@@ -648,16 +718,36 @@
             {:state state :retry []}
             pending)]
       (cond
-        (empty? retry) (finish! tx state)
+        (empty? retry) (finish! tx ctx state)
         (< (count retry) (count pending)) (recur retry state)
-        :else (finish! tx (reduce #(reject %1 %2 "parent-deleted") state retry))))))
+        :else (finish! tx ctx (reduce #(reject %1 %2 "parent-deleted") state retry))))))
+
+(defn- correct-roots!
+  "Point the uploaded cards at the document that their topic is in here. A card
+   names the document of its topic on the desktop. When the move of that topic lost
+   the merge, the topic is still in its old document.
+   Pre:  the topics of this upload are final, because the client sends them first.
+   Post: each card that changed is in `:corrections`."
+  [tx state]
+  (let [changed (jdbc/execute! tx
+                  ["UPDATE flashcards f SET root_topic_id = root.id
+                    FROM topics root
+                    WHERE f.id = ANY(?) AND root.id = freememo_root_topic_id(f.topic_id)
+                      AND root.user_id IS NOT NULL AND f.root_topic_id IS DISTINCT FROM root.id
+                    RETURNING f.id"
+                   (long-array (:restamp state))]
+                  {:builder-fn rs/as-unqualified-lower-maps})]
+    (update state :corrections into (map (fn [{:keys [id]}] [:flashcards {"id" id}])) changed)))
 
 (defn- finish!
   "Recompute class 6 columns for what the batch wrote (2.5)."
-  [tx state]
-  (when (seq (:restamp state))
-    (db/restamp-card-digests! tx (vec (:restamp state))))
-  state)
+  [tx {:keys [peer deleting]} state]
+  (if (empty? (:restamp state))
+    state
+    (do
+      (db/restamp-card-digests! tx (vec (:restamp state)))
+      ;; In the early upload, a topic can still wait for its new parent.
+      (cond->> state (and (= peer :server) (nil? deleting)) (correct-roots! tx)))))
 
 (def ^:private removed-cards
   "The cards `f` that go when the row `t` of a table is deleted. `:topics` is
@@ -682,6 +772,22 @@
                                   WHERE f.anki_note_id IS NOT NULL AND %s"
                            name removed (key-match meta))
                          (->json key-map)]))))
+
+(defn- keep-moved-cards!
+  "Point the cards that name the document `topic-id`, but are in another one, at
+   that one. The web can add a card to a topic that a desktop moved offline. The
+   desktop does not know that card, so its move does not carry it.
+   Pre:  `topic-id` is about to go, and each card that names it would go too.
+   Post: true when a card changed."
+  [tx topic-id]
+  (let [topics (jdbc/execute! tx
+                 ["SELECT topic_id FROM (SELECT DISTINCT topic_id FROM flashcards
+                                         WHERE root_topic_id = ? AND topic_id IS NOT NULL) c
+                   WHERE freememo_root_topic_id(topic_id) <> ?" topic-id topic-id]
+                 {:builder-fn rs/as-unqualified-lower-maps})]
+    (when (seq topics)
+      (db/reroot-cards! tx (map :topic_id topics))
+      true)))
 
 (defn apply-graves!
   "Delete the rows `graves` name (1.4). The server deletes only rows the
@@ -710,7 +816,8 @@
                           {:builder-fn rs/as-unqualified-lower-maps})]
             (if-not (and owned? present)
               acc
-              (do
+              (let [moved-cards? (and (= peer :server) (= :topics table)
+                                   (keep-moved-cards! tx (get key-map "id")))]
                 (when (= peer :server)
                   (let [bytes (case table
                                 :topics (when (:live present) (db/subtree-file-bytes tx (get key-map "id")))
@@ -726,7 +833,8 @@
                   (db/record-anki-tombstones! tx user-id (anki-cards-removed tx meta key-map)))
                 (jdbc/execute! tx [(format "DELETE FROM %s t WHERE %s" (:name meta) (key-match meta))
                                    (->json key-map)])
-                (-> acc (update :deleted inc) (update :touched conj table))))))))
+                (cond-> (-> acc (update :deleted inc) (update :touched conj table))
+                  moved-cards? (update :touched conj :flashcards))))))))
     {:deleted 0 :touched #{}}
     graves))
 

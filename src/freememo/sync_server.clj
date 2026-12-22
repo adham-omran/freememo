@@ -141,7 +141,7 @@
   "Step 2. Apply the desktop's deletions, then answer the server's deletions
    since `checkpoint`. Graves move before rows, so a delete wins over an edit
    made elsewhere (6.2).
-   Post: {:graves [...] :to xmin}. The desktop uploads with `base = to`."
+   Post: {:graves [...] :to xmin}. The graves of the download start at `to`."
   [request]
   (with-access request :graves
     (fn [{:keys [user-id]} body _]
@@ -210,6 +210,8 @@
 
 (defn upload-handler
   "Step 3. Apply the desktop's pending rows in one transaction (2.4).
+   With `deleting`, the ids of the topics that the desktop deletes next, this is
+   the early upload of step 2 (`sync-apply/part-to-apply`).
    Post: {:xid :rejected :remaps :corrections}. `xid` is this transaction,
          which the next download skips (2.3.1). `corrections` are the rows the
          desktop must take back because the server's state differs from what
@@ -220,6 +222,9 @@
     (fn [{:keys [user-id]} body _]
       (let [base (long (get body "base" 0))
             ctx {:peer :server :user-id user-id :base-usn base
+                 ;; An older client sends one base for both.
+                 :graves-to (long (get body "graves_to" base))
+                 :deleting (let [ids (get body "deleting")] (when (sequential? ids) (set ids)))
                  :blob-file (fn [row col] (let [f (blob-file user-id (get-in row ["b" col "sha256"]))]
                                             (when (and f (.exists f)) f)))}
             {:keys [xid result corrections]}

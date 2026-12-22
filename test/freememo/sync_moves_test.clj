@@ -4,119 +4,19 @@
 
    Each test works offline on this desktop, as the app does: it moves with
    `topic-move/move-topic!`, and deletes with the staged delete and the purge.
-   Then it runs one sync against a real server.
-
-   Opt-in, with the setup of `sync-crash-test`: a server JVM on
-   SYNC_E2E_ORIGIN over SERVER_DB_NAME, and this JVM as a desktop
-   (FREEMEMO_PEER=desktop) on a fresh DB_NAME."
+   Then it runs one sync against a real server. Opt-in: see `freememo.sync-e2e`."
   (:require [clojure.test :refer [deftest is testing]]
             [freememo.article-split :as article-split]
             [freememo.db :as db]
-            [freememo.desktop-auth :as auth]
-            [freememo.desktop-link :as link]
-            [freememo.peer :as peer]
-            [freememo.staged-delete :as staged-delete]
             [freememo.sync-client :as client]
+            [freememo.sync-e2e
+             :refer [card! delete-for-good! desktop-user e2e? on-both one roots server-ds sync!
+                     synced-library! take-conflicts! topic! tree version-roots]]
             [freememo.topic-move :as topic-move]
             [freememo.undo :as undo]
-            [next.jdbc :as jdbc]
-            [next.jdbc.result-set :as rs]))
-
-(def ^:private opts {:builder-fn rs/as-unqualified-lower-maps})
-(def ^:private origin (System/getenv "SYNC_E2E_ORIGIN"))
-
-(def ^:private server-ds
-  (delay (jdbc/get-datasource {:dbtype "postgresql" :host (or (System/getenv "DB_HOST") "localhost")
-                               :port (parse-long (or (System/getenv "DB_PORT") "5432"))
-                               :dbname (System/getenv "SERVER_DB_NAME")
-                               :user "cardmaker" :password (or (System/getenv "DB_PASSWORD") "dev")})))
-
-(defn- one [ds sql & ps] (jdbc/execute-one! ds (into [sql] ps) opts))
-(defn- all [ds sql & ps] (jdbc/execute! ds (into [sql] ps) opts))
-
-(def ^:private desktop-user
-  "The account of this desktop. One desktop holds one account, so the tests
-   share it, and each test makes its own documents."
-  (delay
-    (let [s @server-ds
-          u (:id (one s "INSERT INTO users (username) VALUES (?) RETURNING id" (str "moves-" (System/nanoTime))))
-          token (str "moves-token-" u)
-          tok (:id (one s "INSERT INTO desktop_tokens (user_id, token_hash) VALUES (?, ?) RETURNING id"
-                     u (auth/sha256-hex token)))
-          block (auth/allocate-block! s u tok)]
-      (one s "INSERT INTO desktop_accounts (user_id, scm) VALUES (?, md5(random()::text)) RETURNING user_id" u)
-      (db/setup-schema)
-      (one db/ds "INSERT INTO users (id, username) VALUES (?, 'moves') RETURNING id" u)
-      (one db/ds "INSERT INTO sync_state (singleton, user_id, server_origin) VALUES (true, ?, ?) RETURNING user_id" u origin)
-      (one db/ds "INSERT INTO local_id_blocks VALUES (?, ?, ?) RETURNING block_start" (:start block) (:end block) (:start block))
-      (link/configure! {:origin origin :token token :user-id u})
-      ;; The first sync needs an empty desktop.
-      (client/sync-now!)
-      u)))
-
-(defn- e2e? [] (and origin (peer/desktop?)))
-
-(defn- topic! [parent title]
-  (:topics/id (db/create-topic! {:user-id @desktop-user :parent-id parent :title title})))
-
-(defn- card!
-  "A card in `topic` with one earlier version."
-  [topic question]
-  (let [root (db/get-root-topic-id topic)
-        id (:id (one db/ds "INSERT INTO flashcards (topic_id, root_topic_id, question, answer, kind)
-                            VALUES (?, ?, ?, 'a', 'basic') RETURNING id" topic root question))]
-    (one db/ds "INSERT INTO card_versions (root_topic_id, scope_type, scope_id, kind, question, answer)
-                VALUES (?, 'card', ?, 'basic', ?, 'a') RETURNING id" root id (str "old " question))
-    id))
-
-(defn- synced-library!
-  "Document A with topic B, and B with topic G, each with one card, on both peers."
-  []
-  (let [a (topic! nil "A") b (topic! a "B") g (topic! b "G")
-        ids {:a a :b b :g g :in-a (card! a "in A") :in-b (card! b "in B") :in-g (card! g "in G")}]
-    (is (= :idle (:state (client/sync-now!))) "the library is on both peers")
-    ids))
+            [next.jdbc :as jdbc]))
 
 (def ^:private article "<p>Intro</p><h2>One</h2><p>First</p><h2>Two</h2><p>Second</p>")
-
-(defn- delete-for-good!
-  "Delete a topic as the user does, and let the undo window pass."
-  [topic]
-  (staged-delete/stage-deletion! @desktop-user topic true)
-  (jdbc/execute! db/ds ["UPDATE undo_log SET occurred_at = now() - interval '13 hours'
-                         WHERE action_type = 'delete-document'"])
-  (db/purge-staged-documents!))
-
-(defn- sync! []
-  (let [status (client/sync-now!)]
-    (is (= :idle (:state status)) (str "the sync completes: " (:error status)))
-    (is (not (:full-sync-required status)) "both peers hold the same rows")))
-
-(defn- take-conflicts!
-  "The rows of the conflict report, and clear it for the next test."
-  []
-  (let [rows (all db/ds "SELECT table_name, row_key->>'id' AS id FROM sync_conflicts ORDER BY 1, 2")]
-    (jdbc/execute! db/ds ["DELETE FROM sync_conflicts"])
-    (mapv (juxt :table_name (comp parse-long :id)) rows)))
-
-(defn- on-both
-  "What `f` reads on the desktop, when the server reads the same. Otherwise both."
-  [f]
-  (let [desktop (f db/ds) server (f @server-ds)]
-    (if (= desktop server) desktop {:desktop desktop :server server})))
-
-(defn- tree [& ids]
-  (on-both (fn [ds] (into {} (map (juxt :id :parent_id))
-                      (all ds "SELECT id, parent_id FROM topics WHERE id = ANY(?)" (long-array ids))))))
-
-(defn- roots [& ids]
-  (on-both (fn [ds] (into {} (map (juxt :id :root_topic_id))
-                      (all ds "SELECT id, root_topic_id FROM flashcards WHERE id = ANY(?)" (long-array ids))))))
-
-(defn- version-roots [& ids]
-  (on-both (fn [ds] (into {} (map (juxt :scope_id :root_topic_id))
-                      (all ds "SELECT scope_id, root_topic_id FROM card_versions
-                               WHERE scope_type = 'card' AND scope_id = ANY(?)" (long-array ids))))))
 
 (deftest a-topic-that-moved-out-of-a-deleted-document-stays-on-both-peers
   (when (e2e?)
@@ -180,6 +80,17 @@
       (is (= "in B" (on-both #(:question (one % "SELECT question FROM flashcards WHERE id = ?" y)))) "with its new text")
       (is (= [] (take-conflicts!)) "the conflict report is empty"))))
 
+(deftest a-card-that-the-web-added-to-a-moved-topic-stays
+  (when (e2e?)
+    (let [{:keys [a b g]} (synced-library!)
+          added (:id (one @server-ds "INSERT INTO flashcards (topic_id, root_topic_id, question, answer, kind)
+                                      VALUES (?, ?, 'from the web', 'a', 'basic') RETURNING id" b a))]
+      (topic-move/move-topic! @desktop-user b nil)
+      (delete-for-good! a)
+      (sync!)
+      (is (= {b nil g b} (tree a b g)))
+      (is (= {added b} (roots added)) "the card is in B on both peers"))))
+
 (deftest a-newer-edit-on-the-web-does-not-undo-the-move
   (when (e2e?)
     (let [{:keys [a b g in-a in-b in-g]} (synced-library!)]
@@ -205,9 +116,9 @@
           (one db/ds "UPDATE flashcards SET question = 'edited here' WHERE id = ? RETURNING id" in-b)
           ;; This desktop also deletes a document, so the sync sends its moves first.
           (delete-for-good! (:a other))
-          (with-redefs-fn {#'client/send-moves! (fn [base]
+          (with-redefs-fn {#'client/send-moves! (fn [& args]
                                                   (when (= moment "in the middle of this sync") (delete-there!))
-                                                  (send-moves! base))}
+                                                  (apply send-moves! args))}
             sync!)
           (is (= {} (tree a b g)) "the delete wins (6.2)")
           (is (= {} (roots in-b)))

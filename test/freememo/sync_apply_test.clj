@@ -48,9 +48,9 @@
 (defn- one-byte-file []
   (doto (java.io.File/createTempFile "blob" ".bin") (.deleteOnExit) (spit "x")))
 
-(defn- upload! [u base rows]
+(defn- upload! [u base rows & {:keys [deleting]}]
   (apply/with-apply-tx db/ds
-    #(apply/apply-rows! % {:peer :server :user-id u :base-usn base
+    #(apply/apply-rows! % {:peer :server :user-id u :base-usn base :graves-to base :deleting deleting
                            :blob-file (fn [row _] (when (seq (get row "b")) (one-byte-file)))}
        rows)))
 
@@ -146,6 +146,102 @@
       (is (= {:root_topic_id new :question "web edit"}
              (one db/ds "SELECT root_topic_id, question FROM card_versions WHERE scope_id = ?" c))
         "so it stays when the old document goes"))))
+
+(deftest a-lost-edit-that-comes-twice-is-in-the-history-once
+  (when (db-up?)
+    (let [{u :user} (account!)
+          t (topic! u) c (card! t "original")
+          base (xmin)
+          older (mapv #(assoc-in % ["r" "mtime"] (at -60000))
+                  [(assoc-in (wire :topics {"id" t}) ["r" "content"] "desktop edit")
+                   (assoc-in (wire :flashcards {"id" c}) ["r" "question"] "desktop edit")])]
+      (jdbc/execute! db/ds ["UPDATE topics SET content = 'web edit' WHERE id = ?" t])
+      (jdbc/execute! db/ds ["UPDATE flashcards SET question = 'web edit' WHERE id = ?" c])
+      (dotimes [_ 2] (upload! u base older))
+      (is (= [["desktop edit"] ["desktop edit"]]
+             [(mapv :content (jdbc/execute! db/ds ["SELECT content FROM topic_versions WHERE topic_id = ?" t] opts))
+              (mapv :question (jdbc/execute! db/ds ["SELECT question FROM card_versions WHERE scope_id = ?" c] opts))])))))
+
+(deftest a-card-follows-its-topic-when-the-move-lost-the-merge
+  (when (db-up?)
+    (let [{u :user} (account!)
+          old (topic! u) t (topic! u :parent old)
+          c (:id (one db/ds "INSERT INTO flashcards (topic_id, root_topic_id, question, answer, kind)
+                             VALUES (?, ?, 'q', 'a', 'basic') RETURNING id" t old))
+          base (xmin)
+          moved-topic (-> (wire :topics {"id" t}) (update "r" assoc "parent_id" nil "mtime" (at -60000)))
+          moved-card (-> (wire :flashcards {"id" c}) (update "r" assoc "root_topic_id" t "mtime" (at 60000)))]
+      (jdbc/execute! db/ds ["UPDATE topics SET content = 'web edit' WHERE id = ?" t])
+      (upload! u base [moved-topic])
+      (let [result (upload! u base [moved-card])]
+        (is (= old (:root_topic_id (one db/ds "SELECT root_topic_id FROM flashcards WHERE id = ?" c))))
+        (is (contains? (:corrections result) [:flashcards {"id" c}]) "and the sender hears of it")))))
+
+;; ── The early upload (2.3, step 2) ─────────────────────────────────
+
+(deftest an-early-upload-carries-the-place-of-a-row-and-nothing-else
+  (when (db-up?)
+    (let [{u :user start :block-start} (account!)
+          ;; The client has seen none of these rows, as after an edit on the web.
+          base (xmin)
+          old (topic! u) moved (topic! u :parent old) stays (topic! u)
+          c (card! old "original")
+          place (fn [id] (one db/ds "SELECT parent_id, content, mtime FROM topics WHERE id = ?" id))
+          send! (fn [deleting]
+                  (upload! u base
+                    [(-> (wire :topics {"id" moved})
+                       (update "r" assoc "parent_id" nil "content" "desktop edit" "mtime" (at -60000)))
+                     (-> (wire :topics {"id" stays})
+                       (update "r" assoc "parent_id" old "content" "desktop edit" "mtime" (at -60000)))
+                     (-> (wire :flashcards {"id" c})
+                       (update "r" assoc "topic_id" moved "root_topic_id" moved "question" "desktop edit"
+                         "mtime" (at -60000)))
+                     {"t" "flashcards" "k" {"id" (+ start 7)}
+                      "r" {"id" (+ start 7) "topic_id" moved "root_topic_id" moved "question" "new" "kind" "basic"
+                           "mtime" (at 0) "usn" -1}}]
+                    :deleting deleting))
+          before (place moved)]
+      (testing "an older move loses, as any older write"
+        (send! #{(+ start 9)})
+        (is (= before (place moved))))
+      (testing "but it wins when the client deletes the old place"
+        (is (= [] (:rejected (send! #{old}))))
+        (is (= (assoc before :parent_id nil) (place moved)) "the text and its time stay")
+        (is (= {:topic_id moved :root_topic_id moved :question "original"}
+               (one db/ds "SELECT topic_id, root_topic_id, question FROM flashcards WHERE id = ?" c)))
+        (is (nil? (:parent_id (place stays))) "a row in another place stays there"))
+      (is (nil? (one db/ds "SELECT id FROM flashcards WHERE id = ?" (+ start 7))) "a new card waits for the ordinary upload")
+      (is (nil? (one db/ds "SELECT id FROM card_versions WHERE scope_id = ?" c)) "nothing was lost, so the history is empty"))))
+
+(deftest an-early-upload-does-not-make-the-next-one-lose
+  (when (db-up?)
+    (let [{u :user} (account!)
+          old (topic! u) moved (topic! u :parent old)
+          base (xmin)
+          ;; The client has seen the row, and its clock runs behind.
+          row (-> (wire :topics {"id" moved})
+                (update "r" assoc "parent_id" nil "content" "desktop edit" "mtime" (at -60000)))]
+      (upload! u base [row] :deleting #{old})
+      (upload! u base [row])
+      (is (= {:parent_id nil :content "desktop edit"}
+             (one db/ds "SELECT parent_id, content FROM topics WHERE id = ?" moved)))
+      (is (nil? (one db/ds "SELECT id FROM topic_versions WHERE topic_id = ?" moved))
+        "nobody else wrote the row, so nothing was lost"))))
+
+(deftest a-file-that-lost-the-merge-costs-no-storage
+  (when (db-up?)
+    (let [{u :user} (account!)
+          t (topic! u)
+          base (xmin)
+          f (:id (one db/ds "INSERT INTO topic_files (topic_id, file_data, file_size, mime_type)
+                             VALUES (?, '\\x0102'::bytea, 2, 'application/pdf') RETURNING id" t))
+          used (fn [] (:usage_bytes (one db/ds "SELECT usage_bytes FROM users WHERE id = ?" u)))
+          before (used)]
+      (upload! u base [(-> (wire :topic_files {"id" f})
+                          (update "r" assoc "file_size" 5000 "mtime" (at -60000))
+                          (assoc "b" {"file_data" {"sha256" (sha64)}}))])
+      (is (= 2 (:file_size (one db/ds "SELECT file_size FROM topic_files WHERE id = ?" f))))
+      (is (= before (used))))))
 
 ;; ── Class 3 ────────────────────────────────────────────────────────
 
