@@ -5,18 +5,29 @@
    `index.html`, `version.json` and `sw.js` change under a fixed name, so they
    are `no-cache`. See ticket 01 of the browser app."
   (:require [clojure.java.io :as io]
-            [clojure.test :refer [deftest is testing]]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [freememo.browser-app :as browser-app]
             [ring.middleware.content-type :refer [wrap-content-type]]
             [ring.middleware.not-modified :refer [wrap-not-modified]]))
 
 (def ^:private immutable "public, max-age=31536000, immutable")
 
+(def ^:private folders (atom []))
+
+(use-fixtures :each
+  (fn [t]
+    (try (t)
+      (finally
+        (doseq [dir @folders, f (reverse (file-seq dir))] (io/delete-file f true))
+        (reset! folders [])))))
+
 (defn- folder
-  "A new folder that holds `files`, a map of file name to text."
+  "A new folder that holds `files`, a map of file name to text. The fixture
+   deletes it after the test."
   [files]
   (let [dir (.toFile (java.nio.file.Files/createTempDirectory "browser-app-test"
                        (make-array java.nio.file.attribute.FileAttribute 0)))]
+    (swap! folders conj dir)
     (doseq [[name text] files] (spit (io/file dir name) text))
     (.getPath dir)))
 
