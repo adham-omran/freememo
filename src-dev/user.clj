@@ -6,6 +6,5 @@
 ;; loads them on a big-stack thread. At a bare REPL, call `(dev/load-app-namespaces!)`.
 
 (print "[user] loading dev... ") (flush)
-(require 'dev) ; jetty 10+ – the default
-;; (require '[dev-jetty9 :as dev]) ; require :jetty9 alias
+(require 'dev)
 (println "Ready.")

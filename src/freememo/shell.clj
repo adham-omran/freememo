@@ -2,10 +2,7 @@
   "Serves the production HTML shell — `index.prod.html` with its per-request
    substitutions.
 
-   Both production entrypoints (`prod`, `prod-jetty9`) mount `wrap-prod-index-page`
-   from here. They used to carry byte-identical copies of it plus `template` and
-   the manifest reader, which meant a change to the shell had two homes and one of
-   them was routinely forgotten.
+   `prod` mounts `wrap-prod-index-page` from here.
 
    The shadow-cljs manifest supplies the JavaScript module paths. The Electric
    version keeps the script and stylesheet requests on the same release.

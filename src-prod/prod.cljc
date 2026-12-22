@@ -339,4 +339,4 @@
        (-> (next-handler ring-req)
          (ring-response/update-header "Cache-Control" (fn [cache-control] (or cache-control "public, max-age=0, must-revalidate")))))))
 
-;; wrap-prod-index-page lives in freememo.shell — prod-jetty9 mounts the same one.
+;; wrap-prod-index-page lives in freememo.shell.

@@ -3,7 +3,6 @@ set -e
 
 # Test script for wrap-reject-stale-client functionality
 # Tests that client version mismatch triggers rejection and reload
-# Runs on both Jetty 10+ and Jetty 9 sequentially
 #
 # Usage: ./test-reject-stale-client.sh [-- EXTRA_DEPS_ALIASES...]
 #
@@ -31,14 +30,12 @@ done
 
 # Build aliases
 BUILD_ALIASES="build:prod"
-RUN_ALIASES_JETTY10="prod"
-RUN_ALIASES_JETTY9="prod:jetty9"
+RUN_ALIASES="prod"
 if [[ -n "$EXTRA_ALIASES" ]]; then
     for alias in $EXTRA_ALIASES; do
         alias="${alias#:}"
         BUILD_ALIASES="${BUILD_ALIASES}:${alias}"
-        RUN_ALIASES_JETTY10="${RUN_ALIASES_JETTY10}:${alias}"
-        RUN_ALIASES_JETTY9="${RUN_ALIASES_JETTY9}:${alias}"
+        RUN_ALIASES="${RUN_ALIASES}:${alias}"
     done
 fi
 
@@ -205,24 +202,13 @@ echo "========================================"
 echo "wrap-reject-stale-client Test"
 echo "========================================"
 echo "Tests that stale clients are rejected and reload."
-echo "Runs on both Jetty 10+ and Jetty 9."
 echo ""
 
-JETTY10_RESULT=0
-JETTY9_RESULT=0
+RESULT=0
 
-# Test Jetty 10+
 OLD_VERSION=$VERSION
 NEW_VERSION=$((VERSION + 1))
-run_jetty_test "Jetty 10+" "$RUN_ALIASES_JETTY10" "prod" "$OLD_VERSION" "$NEW_VERSION" || JETTY10_RESULT=1
-VERSION=$NEW_VERSION
-stop_server
-
-# Test Jetty 9 (reuse client, just bump version)
-OLD_VERSION=$((VERSION + 1))
-NEW_VERSION=$((VERSION + 2))
-VERSION=$NEW_VERSION
-run_jetty_test "Jetty 9" "$RUN_ALIASES_JETTY9" "prod-jetty9" "$OLD_VERSION" "$NEW_VERSION" || JETTY9_RESULT=1
+run_jetty_test "Jetty" "$RUN_ALIASES" "prod" "$OLD_VERSION" "$NEW_VERSION" || RESULT=1
 stop_server
 
 # Summary
@@ -230,7 +216,6 @@ echo ""
 echo "========================================"
 echo "TEST SUMMARY"
 echo "========================================"
-echo "Jetty 10+: $([ $JETTY10_RESULT -eq 0 ] && echo 'PASS ✓' || echo 'FAIL ✗')"
-echo "Jetty 9:   $([ $JETTY9_RESULT -eq 0 ] && echo 'PASS ✓' || echo 'FAIL ✗')"
+echo "Stale client: $([ $RESULT -eq 0 ] && echo 'PASS ✓' || echo 'FAIL ✗')"
 
-exit $((JETTY10_RESULT + JETTY9_RESULT))
+exit $RESULT

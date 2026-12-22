@@ -68,8 +68,7 @@
 (defn shell-head
   "This deployment's markup contribution for one shell response.
 
-   Pre: `request` passed through `wrap-session`, or carries no `:session` at all
-   (the jetty9 entrypoint installs none).
+   Pre: `request` passed through `wrap-session`, or carries no `:session` at all.
    Post: {:html String :session (or map nil)}. `:html` is \"\" when no
    implementation is present, so the caller always has a value to substitute —
    `freememo.shell/template` leaves an unsupplied placeholder in the output
