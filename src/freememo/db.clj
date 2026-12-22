@@ -2796,9 +2796,9 @@
 
 (defn- setup-schema-new-in-delete!
   "Note in `topics.new_in_delete_id` that a topic is new in a deleted document. Then
-   `keep-moved-topics!` can find a topic that moved in: it has no such note, and no
+   `keep-topics-that-moved-in!` can find a topic that moved in: it has no such note, and no
    `staged_delete_id`. A topic of an import that was open during the delete has none of
-   them either. `keep-moved-topics!` finds the pages and the repository files by their kind.
+   them either. `keep-topics-that-moved-in!` finds the pages and the repository files by their kind.
 
    Pre:  `topics.parent_id` has its final type.
    Invariant: the topic does not get the `staged_delete_id` of its parent. With it, a topic
@@ -6479,33 +6479,31 @@
     ["UPDATE users SET usage_bytes = GREATEST(0, usage_bytes + ?) WHERE id = ?"
      (long delta) user-id]))
 
+(defn- topics-file-bytes
+  "Sum of stored bytes of the topics `ids` alone, without their child topics.
+
+   Counts EVERY storage table, matching the `usage_bytes` definition
+   (plans/incremental-video.md §4.2 2.1): `topic_files.file_size` plus
+   `topic_videos.byte_size` plus `topic_epubs.byte_size`. This is the deletion
+   decrement, so omitting the video term would free the wrong amount and leave the
+   counter permanently high by the size of every deleted video."
+  [connectable ids]
+  (let [ids (long-array ids)]
+    (:sum (jdbc/execute-one! connectable
+            ["SELECT CAST(
+                COALESCE((SELECT SUM(file_size) FROM topic_files WHERE topic_id = ANY(?)), 0)
+              + COALESCE((SELECT SUM(byte_size) FROM topic_videos WHERE topic_id = ANY(?)), 0)
+              + COALESCE((SELECT SUM(byte_size) FROM topic_epubs WHERE topic_id = ANY(?)), 0)
+                AS bigint) AS sum"
+             ids ids ids]))))
+
+(declare subtree-topic-ids)
+
 (defn subtree-file-bytes
   "Sum of stored bytes across the topic subtree rooted at id (including id).
-   Returns 0 when nothing is found.
-
-   Counts BOTH storage tables, matching the `usage_bytes` definition
-   (plans/incremental-video.md §4.2 2.1): `topic_files.file_size` plus
-   `topic_videos.byte_size`. This function is the deletion decrement, so
-   omitting the video term would free the wrong amount and leave the counter
-   permanently high by the size of every deleted video."
+   Returns 0 when nothing is found."
   [connectable id]
-  (or (:sum (jdbc/execute-one! connectable
-              ["WITH RECURSIVE subtree AS (
-                  SELECT id FROM topics WHERE id = ?
-                  UNION ALL
-                  SELECT c.id FROM topics c
-                  JOIN subtree s ON c.parent_id = s.id
-                )
-                SELECT CAST(
-                  COALESCE((SELECT SUM(tf.file_size) FROM topic_files tf
-                             JOIN subtree s ON tf.topic_id = s.id), 0)
-                + COALESCE((SELECT SUM(tv.byte_size) FROM topic_videos tv
-                             JOIN subtree s ON tv.topic_id = s.id), 0)
-                + COALESCE((SELECT SUM(te.byte_size) FROM topic_epubs te
-                             JOIN subtree s ON te.topic_id = s.id), 0)
-                  AS bigint) AS sum"
-               id]))
-    0))
+  (topics-file-bytes connectable (subtree-topic-ids connectable id)))
 
 (defn- subtree-large-object-oids
   "Large-object OIDs owned by the topic subtree rooted at id (including id).
@@ -11252,15 +11250,18 @@
   "Timestamp columns that arrive as ISO strings after a JSONB round-trip and
    must be CAST back to timestamp on restore. `mtime` is the desktop sync
    clock (freememo.sync-schema): uncast, its string failed every card undo
-   (measured 2026-10-23). The row trigger rewrites it on insert anyway."
-  #{:created_at :updated_at :anki_synced_at :mtime})
+   (measured 2026-10-23). The row trigger rewrites it on insert, but not with the
+   sync bypass on (`keep-topics-that-moved-out!`)."
+  #{:created_at :updated_at :anki_synced_at :anki_conflict_at :mtime})
 
 (defn- cast-timestamps
-  "Wrap present, non-nil timestamp values as CAST(? AS timestamp) for honeysql."
+  "Wrap present, non-nil timestamp values as CAST(? AS timestamp) for honeysql.
+   `mtime` is the one column with a time zone. As a plain timestamp, its UTC string
+   would move by the offset of the session."
   [row ts-cols]
   (reduce (fn [m k]
             (if (some? (get m k))
-              (update m k (fn [v] [:cast v :timestamp]))
+              (update m k (fn [v] [:cast v (if (= :mtime k) :timestamptz :timestamp)]))
               m))
     row ts-cols))
 
@@ -11423,6 +11424,24 @@
                   {:builder-fn rs/as-unqualified-maps}))]
     (mapv (fn [row] (update row :root_topic_id #(get roots (:topic_id row) %))) rows)))
 
+(def ^:private card-groups
+  "Each table of card groups, with the column of a card that names its group."
+  {"occlusion_groups" :occlusion_group_id, "score_groups" :score_group_id})
+
+(defn- without-lost-parents
+  "The deleted-card `rows`, without each card whose topic or group is gone. A sync can bring
+   the delete of these after the delete of the card. The card then stays deleted. Its
+   foreign key would refuse the restore of all the others."
+  [conn rows]
+  (reduce (fn [rows [table column]]
+            (let [ids (distinct (keep column rows))
+                  here (when (seq ids)
+                         (into #{} (map :id)
+                           (jdbc/execute! conn [(str "SELECT id FROM " table " WHERE id = ANY(?)") (long-array ids)]
+                             {:builder-fn rs/as-unqualified-maps})))]
+              (filterv #(or (nil? (column %)) (contains? here (column %))) rows)))
+    (vec rows) (assoc card-groups "topics" :topic_id)))
+
 (defn restore-flashcards-tx!
   "Re-insert deleted flashcards on the given connectable, preserving original
    ids. ON CONFLICT DO NOTHING — a card still present is left untouched, and so
@@ -11438,13 +11457,16 @@
 
    Clears each card's Anki association (anki_note_id, anki_synced_at): the delete
    path removed the Anki notes, so a restored card must come back UNSYNCED rather
-   than falsely rendering as pushed/synced."
-  [conn snapshot-rows]
+   than falsely rendering as pushed/synced.
+   `pending?` is as in `set-topic-parent!`."
+  [conn snapshot-rows & {:keys [pending?]}]
   (when (seq snapshot-rows)
     (let [rows (mapv #(as-> % row
                         (assoc row :anki_note_id nil :anki_synced_at nil)
                         (cast-timestamps row flashcard-ts-cols)
                         (cond-> row
+                          pending? (assoc :usn -1)
+                          (some? (:overlapping row)) (update :overlapping ->jsonb)
                           (some? (:io_fields row)) (update :io_fields ->jsonb)))
                  (with-current-roots conn snapshot-rows))
           result (into []
@@ -11453,7 +11475,7 @@
                                            :on-conflict [] :do-nothing true})))
                    (param-bounded-batches rows))]
       ;; The versions of a deleted card stay with the old document until now.
-      (reroot-cards! conn (distinct (keep :topic_id rows)))
+      (reroot-cards! conn (distinct (keep :topic_id rows)) :pending? pending?)
       result)))
 
 (defn restore-flashcards!
@@ -11744,6 +11766,9 @@
    snapshot holds every deleted card
    (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D3). Frees
    usage_bytes immediately.
+   A topic in the subtree can wait for a purge already, because the user deleted it itself.
+   It keeps that delete, with the undo of its own, and its files are free already.
+   A second delete of `topic-ids` themselves, from another tab, replaces the first one.
    Pre : `topic-ids` are distinct and none lies in another's subtree (the
          caller reduces a selection to its topmost topics); nonempty.
    Post: {:entry-id :card-count :note-ids :parent-ids :freed-bytes}, or nil
@@ -11766,7 +11791,10 @@
               note-ids (into [] (keep :flashcards/anki_note_id) deleted)
               entry-id (insert-undo-entry-raw! tx user-id "delete-document" "document"
                          topic-ids {:cards (mapv unqualify-row deleted)})
-              freed (reduce + 0 (map #(subtree-file-bytes tx %) topic-ids))]
+              live (mapv :id (jdbc/execute! tx ["SELECT id FROM topics WHERE id = ANY(?) AND staged_delete_id IS NULL"
+                                                (long-array ids)]
+                               {:builder-fn rs/as-unqualified-maps}))
+              freed (topics-file-bytes tx live)]
           ;; Staging DOES destroy the Anki notes — the caller hands `:note-ids`
           ;; straight to `try-delete-anki-notes!` (the :delete-topic outcome
           ;; handler in freememo.target-handlers), and
@@ -11776,9 +11804,11 @@
           ;; An undo does not resurrect the note, so the tombstone stays correct.
           (record-anki-tombstones! tx user-id deleted)
           (jdbc/execute! tx
-            (sql/format {:update :topics
-                         :set {:staged_delete_id entry-id}
-                         :where [:= :id [:any [:lift (long-array ids)]]]}))
+            ["UPDATE topics t SET staged_delete_id = ?
+              WHERE t.id = ANY(?) AND NOT EXISTS (
+                SELECT 1 FROM undo_log u, jsonb_array_elements(u.entity_refs) AS named
+                WHERE u.id = t.staged_delete_id AND named::bigint = ANY(?) AND NOT named::bigint = ANY(?))"
+             entry-id (long-array ids) (long-array ids) (long-array topic-ids)])
           (when (pos? freed) (bump-user-usage! tx user-id (- freed)))
           (prune-undo-log! tx user-id)
           {:entry-id entry-id :card-count (count deleted)
@@ -11795,24 +11825,143 @@
       (assoc :parent-id (first (:parent-ids r)))
       (dissoc :parent-ids))))
 
+(defn- in-another-delete?
+  "True when a topic above one of `topic-ids` waits for a purge, with a delete other than
+   `entry-id`."
+  [tx entry-id topic-ids]
+  (:found (jdbc/execute-one! tx
+            ["WITH RECURSIVE above AS (
+                SELECT parent_id FROM topics WHERE id = ANY(?)
+                UNION
+                SELECT t.parent_id FROM topics t JOIN above ON t.id = above.parent_id)
+              SELECT EXISTS (SELECT 1 FROM topics t JOIN above ON t.id = above.parent_id
+                             WHERE t.staged_delete_id <> ?) AS found"
+             (long-array topic-ids) entry-id]
+            {:builder-fn rs/as-unqualified-maps})))
+
 (defn restore-staged-document!
   "Reverse a staged deletion: re-insert the cards, clear staged_delete_id on
-   every subtree, re-add the freed usage_bytes of every document. `entry` is a
-   parsed undo_log row (:id, :entity_refs [topic-id …], :snapshot {:cards
-   [...]}); a bulk Delete lists several refs.
-   Returns {:over-quota? bool :card-count n}."
+   every subtree, re-add the usage_bytes that the delete freed. `entry` is a
+   parsed undo_log row (:id, :entity_refs [topic-id …], :snapshot {:cards [...]}).
+   Only the topics with the mark of this delete count for the storage. A sync can move
+   a topic into the document or out of it, and the files of such a topic count already.
+   Returns {:over-quota? bool :card-count n}, or {:in-deleted? true} with nothing written
+   when a topic of the delete is in another deleted document. Such a topic would not be
+   deleted any more, but no page would show it."
   [user-id entry]
   (jdbc/with-transaction [tx ds]
-    (let [cards (:cards (:snapshot entry))
-          topic-ids (:entity_refs entry)]
-      (restore-flashcards-tx! tx cards)
-      (jdbc/execute! tx
-        (sql/format {:update :topics
-                     :set {:staged_delete_id nil}
-                     :where [:= :staged_delete_id (:id entry)]}))
-      (let [bytes (reduce + 0 (map #(subtree-file-bytes tx %) topic-ids))]
-        (when (pos? bytes) (bump-user-usage! tx user-id bytes))
-        {:over-quota? (over-quota? tx user-id) :card-count (count cards)}))))
+    ;; A sync can take a topic out of this delete at the same moment.
+    (lock-topic-tree! tx user-id)
+    (if (in-another-delete? tx (:id entry) (:entity_refs entry))
+      {:in-deleted? true}
+      (let [cards (:cards (:snapshot entry))]
+        (restore-flashcards-tx! tx (without-lost-parents tx cards))
+        (let [topics (jdbc/execute! tx
+                       ["UPDATE topics SET staged_delete_id = NULL WHERE staged_delete_id = ? RETURNING id" (:id entry)]
+                       {:builder-fn rs/as-unqualified-maps})
+              bytes (topics-file-bytes tx (map :id topics))]
+          (when (pos? bytes) (bump-user-usage! tx user-id bytes))
+          {:over-quota? (over-quota? tx user-id) :card-count (count cards)})))))
+
+(defn- moved-out-of-deletes
+  "The topics of `topic-ids` that are in a delete of `user-id`, but that moved out of the
+   deleted document: [{:id :entry_id}]. The user did not delete such a topic itself, and
+   no topic above it has the mark of a delete."
+  [tx user-id topic-ids]
+  (jdbc/execute! tx
+    ["SELECT t.id, u.id AS entry_id
+      FROM topics t JOIN undo_log u ON u.id = t.staged_delete_id
+      WHERE t.id = ANY(?) AND u.user_id = ? AND NOT u.entity_refs @> to_jsonb(t.id)
+        AND NOT EXISTS (
+          WITH RECURSIVE above AS (
+            SELECT p.id, p.parent_id, p.staged_delete_id FROM topics p WHERE p.id = t.parent_id
+            UNION
+            SELECT p.id, p.parent_id, p.staged_delete_id FROM topics p JOIN above ON p.id = above.parent_id)
+          SELECT 1 FROM above WHERE staged_delete_id IS NOT NULL)
+      ORDER BY t.id"
+     (long-array topic-ids) user-id]
+    {:builder-fn rs/as-unqualified-maps}))
+
+(defn note-deleted-cards!
+  "Note in each delete of a document that waits for the purge which of its cards the user
+   also deleted on the sender of a sync. The delete of the document removed such a card here
+   already, so its grave finds no row.
+   Post: `take-out-of-delete!` leaves these cards out. The undo of the delete still brings
+         them back, because the sender can have deleted the document too."
+  [tx user-id card-ids]
+  (jdbc/execute-one! tx
+    ["UPDATE undo_log u
+      SET snapshot = jsonb_set(u.snapshot, '{deleted-cards}', COALESCE(u.snapshot->'deleted-cards', '[]') || found.ids)
+      FROM (SELECT e.id, jsonb_agg(card->'id') AS ids
+            FROM undo_log e, jsonb_array_elements(e.snapshot->'cards') AS card
+            WHERE e.user_id = ? AND e.action_type = 'delete-document' AND e.undone_at IS NULL
+              AND (card->>'id')::bigint = ANY(?)
+            GROUP BY e.id) found
+      WHERE u.id = found.id" user-id (long-array card-ids)]))
+
+(defn- take-out-of-delete!
+  "Take the topics `topic-ids`, with everything in them, out of the delete `entry-id`. A topic
+   in them that this delete names stays deleted, because the user deleted it itself.
+   Post: as in `keep-topics-that-moved-out!`."
+  [tx user-id entry-id topic-ids]
+  (let [topics (mapv :id
+                 (jdbc/execute! tx
+                   ["WITH RECURSIVE tree AS (
+                       SELECT id FROM topics WHERE id = ANY(?)
+                       UNION
+                       SELECT c.id FROM topics c JOIN tree ON c.parent_id = tree.id
+                       WHERE NOT (SELECT entity_refs FROM undo_log WHERE id = ?) @> to_jsonb(c.id))
+                     UPDATE topics t SET staged_delete_id = NULL FROM tree
+                     WHERE t.id = tree.id AND t.staged_delete_id = ?
+                     RETURNING t.id" (long-array topic-ids) entry-id entry-id]
+                   {:builder-fn rs/as-unqualified-maps}))
+        {:keys [snapshot]} (parse-undo-row
+                             (jdbc/execute-one! tx ["SELECT * FROM undo_log WHERE id = ? FOR UPDATE" entry-id]
+                               {:builder-fn rs/as-unqualified-maps}))
+        {moved true others false} (group-by (comp boolean (set topics) :topic_id) (:cards snapshot))
+        back (remove (comp (set (:deleted-cards snapshot)) :id) moved)
+        bytes (topics-file-bytes tx topics)]
+    (when (seq moved)
+      (restore-flashcards-tx! tx (without-lost-parents tx back) :pending? true)
+      ;; A sync counts a group only while a card names it. So a Local Install that counts
+      ;; the group of a pending card has one more than the server, and that asks for a full
+      ;; sync. A pending group does not count.
+      (doseq [[table column] card-groups
+              :let [groups (keep column back)]
+              :when (seq groups)]
+        (jdbc/execute-one! tx [(str "UPDATE " table " SET usn = -1 WHERE id = ANY(?)") (long-array groups)]))
+      (jdbc/execute-one! tx ["UPDATE undo_log SET snapshot = ? WHERE id = ?"
+                             (->jsonb (assoc snapshot :cards (vec others))) entry-id]))
+    (when (pos? bytes) (bump-user-usage! tx user-id bytes))
+    {:topics topics :cards (mapv :id back)}))
+
+(defn keep-topics-that-moved-out!
+  "Take each topic of `topic-ids` that moved out of a deleted document out of that delete
+   (plans/sync-correctness ticket 10). The other peer shows a deleted document for 12 hours,
+   so the user can move a topic out of it there. The mark of the delete stays on the topic,
+   and with it the purge deletes the topic at its new place.
+   The cards go out of the snapshot of the undo entry. With them in it, a later undo of the
+   delete can bring back a card that the user deleted since.
+   Pre:  the sync bypass is on in `tx`, because this is not an edit. `tx` has the lock of
+         `lock-topic-tree!`.
+   Post: these topics are not deleted any more, with everything in them. Their cards are
+         back, and their files count for the storage. On a Local Install the cards are
+         pending, because the server does not have them, and so are their groups.
+         Returns {:topics ids :cards ids}, empty when no topic moved out."
+  [tx user-id topic-ids]
+  (loop [kept {:topics [] :cards []}]
+    ;; A topic can have the mark of another delete than the topic above it. Its place is
+    ;; live only after the topic above it is out.
+    (if-let [moved (seq (moved-out-of-deletes tx user-id topic-ids))]
+      (recur (reduce (fn [kept [entry-id topics]]
+                       (merge-with into kept (take-out-of-delete! tx user-id entry-id (map :id topics))))
+               kept (group-by :entry_id moved)))
+      (do
+        (when (seq (:topics kept))
+          (tel/log! {:level :info :id ::keep-topics-that-moved-out
+                     :data {:user-id user-id :topics (:topics kept) :cards (count (:cards kept))}}
+            "Kept topics that moved out of a document after its delete"))
+        kept))))
 
 ;; ---------------------------------------------------------------------------
 ;; Topic re-parenting — custom nesting via drag-and-drop. A move is a single
@@ -11958,51 +12107,76 @@
   "SELECT id FROM undo_log
    WHERE action_type = 'delete-document' AND occurred_at < now() - interval '12 hours'")
 
-(defn- keep-moved-topics!
+(defn- keep-topics-that-moved-in!
   "Before the purge deletes a document, take out each topic that moved into it after the
    user deleted it. The other peer still shows such a document for 12 hours, so a sync can
    bring the move. The user who deleted the document never saw the topic in it, and the
    cascade would take it (plans/sync-correctness ticket 05).
    No peer knows the earlier place of the topic. So it goes to the top level, with
    everything in it.
-   Pre:  no lock on a topic in `tx` yet (`lock-topic-tree!`).
+   Such a topic can wait for a purge of its own. That delete then names it. So the topic
+   still goes (`keep-topics-that-moved-out!`), and the undo of that delete brings it back.
+   Pre:  `tx` has the lock of `lock-topic-tree!` for each user in `expiring-topics`.
    Post: these topics are still in the documents, and go with them: what the user deleted,
          and what is new there since the delete (`new_in_delete_id`). An import that was
          open during the delete leaves topics with no mark. So structural topics, which
          never move, and the files in a commit or a directory go too. This is not an edit,
          but a Local Install sends the new places to the server."
   [tx]
-  (let [expired (str "SELECT id, user_id FROM undo_log WHERE id IN (" expired-deletes-sql ")")]
-    (doseq [user-id (sort (into #{} (map :user_id) (jdbc/execute! tx [expired] {:builder-fn rs/as-unqualified-maps})))]
-      (lock-topic-tree! tx user-id))
-    (let [moved (jdbc/execute! tx
-                  [(str "WITH RECURSIVE expired AS (" expired "),
-                         going AS (
-                           SELECT t.id, t.kind, e.id AS entry_id, e.user_id
-                           FROM topics t JOIN expired e ON t.staged_delete_id = e.id
-                           UNION
-                           SELECT c.id, c.kind, g.entry_id, g.user_id
-                           FROM topics c JOIN going g ON c.parent_id = g.id
-                           WHERE c.staged_delete_id IS NULL
-                             AND (c.new_in_delete_id = g.entry_id OR c.kind IN " structural-kinds-sql "
-                                  OR (c.kind = 'code' AND g.kind IN ('commit', 'dir'))))
-                         SELECT c.id, g.user_id FROM topics c JOIN going g ON c.parent_id = g.id
-                         WHERE NOT EXISTS (SELECT 1 FROM going WHERE going.id = c.id)
-                         ORDER BY c.id")]
-                  {:builder-fn rs/as-unqualified-maps})
-          ids (mapv :id moved)]
-      (when (seq ids)
-        (not-as-an-edit! tx
-          (fn []
-            (doseq [{:keys [id user_id]} moved]
-              (set-topic-parent! tx user_id id nil :pending? true))))
-        (tel/log! {:level :info :id ::keep-moved-topics :data {:topics ids}}
-          "Kept topics that moved into a document after its delete")))))
+  (let [expired (str "SELECT id, user_id FROM undo_log WHERE id IN (" expired-deletes-sql ")")
+        moved (jdbc/execute! tx
+                [(str "WITH RECURSIVE expired AS (" expired "),
+                       going AS (
+                         SELECT t.id, t.kind, e.id AS entry_id, e.user_id
+                         FROM topics t JOIN expired e ON t.staged_delete_id = e.id
+                         UNION
+                         SELECT c.id, c.kind, g.entry_id, g.user_id
+                         FROM topics c JOIN going g ON c.parent_id = g.id
+                         WHERE c.staged_delete_id IS NULL
+                           AND (c.new_in_delete_id = g.entry_id OR c.kind IN " structural-kinds-sql "
+                                OR (c.kind = 'code' AND g.kind IN ('commit', 'dir'))))
+                       SELECT c.id, g.user_id, c.staged_delete_id FROM topics c JOIN going g ON c.parent_id = g.id
+                       WHERE NOT EXISTS (SELECT 1 FROM going WHERE going.id = c.id)
+                       ORDER BY c.id")]
+                {:builder-fn rs/as-unqualified-maps})
+        ids (mapv :id moved)]
+    (when (seq ids)
+      (not-as-an-edit! tx
+        (fn []
+          (doseq [{:keys [id user_id staged_delete_id]} moved]
+            (set-topic-parent! tx user_id id nil :pending? true)
+            (when staged_delete_id
+              (jdbc/execute-one! tx ["UPDATE undo_log SET entity_refs = entity_refs || to_jsonb(?::bigint)
+                                      WHERE id = ? AND NOT entity_refs @> to_jsonb(?::bigint)"
+                                     id staged_delete_id id])))))
+      (tel/log! {:level :info :id ::keep-topics-that-moved-in :data {:topics ids}}
+        "Kept topics that moved into a document after its delete"))))
+
+(defn- expiring-topics
+  "The topics that the purge is about to delete, as {user-id [topic-id …]}."
+  [tx]
+  (update-vals
+    (group-by :user_id
+      (jdbc/execute! tx [(str "SELECT t.id, u.user_id FROM topics t JOIN undo_log u ON u.id = t.staged_delete_id
+                               WHERE u.id IN (" expired-deletes-sql ")")]
+        {:builder-fn rs/as-unqualified-maps}))
+    #(mapv :id %)))
+
+(defn- keep-expiring-topics-that-moved-out!
+  "`keep-topics-that-moved-out!` for each topic that the purge is about to delete. The sync
+   that brought the move did not do it when the new place was in a deleted document too.
+   This finds the topic after the user takes that delete back."
+  [tx]
+  (not-as-an-edit! tx
+    (fn []
+      (doseq [[user-id topic-ids] (expiring-topics tx)]
+        (keep-topics-that-moved-out! tx user-id topic-ids)))))
 
 (defn purge-staged-documents!
   "Hard-delete topic subtrees whose staging entry has aged past the 12h window,
    then drop those entries. CASCADE clears the binary + remaining rows.
-   A topic that moved in after the delete stays (`keep-moved-topics!`).
+   A topic that moved in after the delete stays (`keep-topics-that-moved-in!`), and so does one
+   that moved out (`keep-topics-that-moved-out!`).
    usage_bytes is untouched (already freed at stage time). Returns topics deleted.
 
    §4.7 7.1 — this is where video large objects are unlinked, NOT at staging
@@ -12015,7 +12189,13 @@
   []
   (let [[n repo-ids]
         (jdbc/with-transaction [tx ds]
-    (keep-moved-topics! tx)
+    (doseq [user-id (sort (keys (expiring-topics tx)))]
+      (lock-topic-tree! tx user-id))
+    ;; First, because what is in a topic that moved out stays there. Again after it,
+    ;; because a topic can be in one that `keep-topics-that-moved-in!` takes out.
+    (keep-expiring-topics-that-moved-out! tx)
+    (keep-topics-that-moved-in! tx)
+    (keep-expiring-topics-that-moved-out! tx)
     ;; A card that names a deleted document must not go with it when its topic moved.
     (repair-card-roots! tx)
     (let [repo-ids (mapv :id (jdbc/execute! tx

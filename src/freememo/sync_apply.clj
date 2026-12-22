@@ -440,11 +440,15 @@
 
 ;; ── History (D4: the loser goes to history) ────────────────────────
 
+(def card-text-columns
+  "The columns of a card that hold what the user wrote."
+  ["question" "answer" "cloze" "overlapping" "io_fields"])
+
 (def ^:private history
   "How to write the loser of a merge to its history table. On a desktop the row is
    a new local one, so it is pending (usn -1) and the next sync sends it. The
    server stamps its own usn."
-  {:flashcards {:columns ["question" "answer" "cloze" "overlapping" "io_fields"]
+  {:flashcards {:columns card-text-columns
                 :table :card_versions
                 ;; The loser can name a document that the card is no longer in.
                 :sql "INSERT INTO card_versions (root_topic_id, scope_type, scope_id, kind, question,
@@ -483,6 +487,25 @@
         (let [loser (if (:incoming_newer existing) stored merged)
               id (:id (jdbc/execute-one! tx [sql (->json loser)] {:builder-fn rs/as-unqualified-lower-maps}))]
           [hist {"id" id}])))))
+
+(defn replace-card-text!
+  "Write the text of the card row `r` into the card that is here with its id. The text
+   that this card had goes to its history. A column that `r` does not have stays. This is
+   an edit of the user, so `tx` is not an apply transaction.
+   Post: true, or nil with nothing written when no such card is here."
+  [tx r]
+  (let [id (get r "id")
+        present (filterv #(contains? r %) card-text-columns)
+        text #(select-keys % present)
+        columns (str/join ", " present)]
+    (when-let [{stored "r"} (read-row tx :flashcards {"id" id})]
+      (when (not= (text stored) (text r))
+        (jdbc/execute-one! tx [(get-in history [:flashcards :sql]) (->json stored)])
+        (jdbc/execute-one! tx [(format "UPDATE flashcards SET (%s) = (SELECT %s FROM jsonb_populate_record(null::flashcards, ?::jsonb)),
+                                               updated_at = now() WHERE id = ?" columns columns)
+                               (->json (text r)) id])
+        (db/restamp-card-digests! tx [id]))
+      true)))
 
 ;; ── Blobs (2.7) ────────────────────────────────────────────────────
 
@@ -771,7 +794,7 @@
             {:state state :retry []}
             pending)]
       (cond
-        (empty? retry) (finish! tx ctx state)
+        (empty? retry) (finish! tx ctx state rows)
         (< (count retry) (count pending)) (recur (map first retry) state)
         ;; No row can move out of the way now, so this is a real loop.
         (and keep-place? (some inside? retry))
@@ -781,7 +804,7 @@
               "Topics kept their old place, because their new parent is inside them")
             (recur (map (fn [[row _ :as waiting]] (cond-> row (inside? waiting) (assoc ::keep-place true))) retry)
               (update state :kept into (map first) (filter inside? retry))))
-        :else (finish! tx ctx (reduce (fn [state [row reason]] (reject state row reason)) state retry))))))
+        :else (finish! tx ctx (reduce (fn [state [row reason]] (reject state row reason)) state retry) rows)))))
 
 (defn- correct-roots!
   "Point the uploaded cards, and the uploaded versions of cards, at the document that
@@ -813,13 +836,51 @@
              OR (v.scope_type = 'score_group' AND f.score_group_id = v.scope_id))
          RETURNING v.id"))))
 
+(defn- returned-keys
+  "The keys of the rows that `db/keep-topics-that-moved-out!` wrote: the topics, their
+   cards and the versions of those cards. The groups of the cards come too. No other peer
+   counts or downloads a group while no card names it."
+  [tx {:keys [topics cards]}]
+  (let [ids (long-array cards)
+        rows (jdbc/execute! tx
+               ["WITH cards AS (SELECT id, occlusion_group_id, score_group_id FROM flashcards WHERE id = ANY(?)),
+                      scopes AS (
+                        SELECT 'flashcards' AS t, 'card' AS scope_type, id AS scope_id FROM cards
+                        UNION SELECT 'occlusion_groups', 'occlusion_group', occlusion_group_id FROM cards
+                        UNION SELECT 'score_groups', 'score_group', score_group_id FROM cards)
+                 SELECT t, scope_id AS id FROM scopes WHERE scope_id IS NOT NULL
+                 UNION ALL
+                 SELECT 'card_versions', v.id FROM card_versions v JOIN scopes USING (scope_type, scope_id)" ids]
+               {:builder-fn rs/as-unqualified-lower-maps})]
+    (into (mapv (fn [id] [:topics {"id" id}]) topics)
+      (map (fn [{:keys [t id]}] [(keyword t) {"id" id}]))
+      rows)))
+
+(defn- keep-moved-out!
+  "Keep the topics of the batch `rows` that moved out of a deleted document (2.3).
+   Post: each row that this wrote is in `:returned`. On the server it is also in
+         `:corrections`. The next download of the sender leaves out what its own upload
+         wrote, so it gets them only there."
+  [tx {:keys [peer user-id]} state rows]
+  (let [topic-ids (into [] (comp (filter #(= "topics" (get % "t"))) (map #(get-in % ["r" "id"])) (filter int?)) rows)
+        kept (when (seq topic-ids) (db/keep-topics-that-moved-out! tx user-id topic-ids))]
+    (if (empty? (:topics kept))
+      state
+      (let [returned (returned-keys tx kept)]
+        (cond-> (-> state
+                  (assoc :returned (set returned))
+                  (update :touched conj :topics :flashcards :card_versions))
+          (= peer :server) (update :corrections into returned))))))
+
 (defn- finish!
-  "Recompute class 6 columns for what the batch wrote (2.5)."
-  [tx {:keys [peer deleting]} state]
+  "Recompute class 6 columns for what the batch `rows` wrote (2.5), and keep the topics that
+   it moved out of a deleted document."
+  [tx {:keys [peer deleting] :as ctx} state rows]
   (when (seq (:restamp state))
     (db/restamp-card-digests! tx (vec (:restamp state))))
-  ;; In the early upload, a topic can still wait for its new parent.
-  (cond->> state (and (= peer :server) (nil? deleting)) (correct-roots! tx)))
+  (let [state (keep-moved-out! tx ctx state rows)]
+    ;; In the early upload, a topic can still wait for its new parent.
+    (cond->> state (and (= peer :server) (nil? deleting)) (correct-roots! tx))))
 
 (def ^:private removed-cards
   "The cards `f` that go when the row `t` of a table is deleted. `:topics` is
@@ -874,12 +935,18 @@
    The server also records an Anki tombstone for each card in Anki that a grave
    removes, also through a cascade. The grave trigger must not do this: a full
    upload deletes every card, and then the Local Install sends them again.
+   On the server, a card can be gone already, with its deleted document. The delete of that
+   document then notes that the user deleted the card too (`db/note-deleted-cards!`).
    Pre:  `tx` is from `with-apply-tx`.
    Post: returns {:deleted n :touched #{table}}."
   [tx {:keys [peer user-id]} graves]
   ;; Before the first row lock, because `apply-rows!` can need it later in `tx`.
   (when (seq graves)
     (db/lock-topic-tree! tx user-id))
+  (when-let [cards (and (= peer :server)
+                     (seq (into [] (comp (filter #(= "flashcards" (get % "t"))) (map #(get-in % ["k" "id"])) (filter int?))
+                            graves)))]
+    (db/note-deleted-cards! tx user-id cards))
   (reduce
     (fn [acc grave]
       (let [table (synced-table (get grave "t"))

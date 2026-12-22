@@ -4,14 +4,16 @@
 
    The opposite direction of `freememo.sync-moves-test`. Each test deletes on a real
    server, as the web does, while this desktop is offline. The first tests move a
-   topic out of the document on the web, and the last ones move a topic into it on
-   this desktop. Then one sync runs. Opt-in: see `freememo.sync-e2e`."
+   topic out of the document on the web, and the next ones move a topic into it on
+   this desktop. In the last tests, this desktop moves a topic out of the document
+   before the purge (ticket 10). Opt-in: see `freememo.sync-e2e`."
   (:require [clojure.test :refer [deftest is testing]]
             [freememo.db :as db]
             [freememo.sync-client :as client]
             [freememo.sync-e2e
-             :refer [all card! delete! delete-for-good! desktop-user e2e? on-both on-the-web one purge!
-                     roots server-ds sync! synced-library! take-conflicts! topic! tree two-documents!
+             :refer [all card! delete! delete-for-good! desktop-user e2e? file! grouped-cards
+                     grouped-cards! is-kept! moved-to on-both on-the-web one purge! roots server-ds shown
+                     sync! synced-library! take-conflicts! topic! tree two-documents! used-bytes
                      version-roots]]
             [freememo.topic-move :as topic-move]
             [freememo.undo :as undo]
@@ -383,3 +385,153 @@
       (is (= "edited here" (content b)))
       (is (= "edited here" (question in-b)))
       (is (= {in-b b} (roots in-b))))))
+
+;; ── This desktop moves a topic out of a document that the web deleted, before the purge (ticket 10) ──
+
+(deftest a-topic-that-moves-out-during-the-undo-window-of-the-web-stays
+  (when (e2e?)
+    (doseq [sync-between? [false true]
+            place [:top-level :document :new-document]
+            other-deletes [#{} #{:here} #{:web} #{:here :web}]]
+      (testing (str (when sync-between? "a sync, then ") "a move to " place ", other documents deleted: " other-deletes)
+        (let [{:keys [a b g o in-b in-g] :as library} (two-documents!)
+              others (into {} (map (juxt identity (fn [_] (:a (synced-library!))))) other-deletes)]
+          (on-the-web #(delete! a))
+          (when sync-between? (sync!))
+          (let [place (case place :top-level nil :document o :new-document (topic! nil "N"))
+                root (or place b)]
+            (move! b place)
+            (doseq [[peer document] others]
+              (one (if (= :web peer) @server-ds db/ds) "DELETE FROM topics WHERE id = ? RETURNING id" document))
+            (sync!)
+            (is (= #{b g} (shown @server-ds a b g)) "the web shows B again before the purge")
+            (is (= {in-b root in-g root} (roots in-b in-g)))
+            (is (= [] (take-conflicts!)))
+            (on-the-web purge!)
+            (sync!)
+            (is-kept! library place)
+            (is (= [] (take-conflicts!)))))))))
+
+(deftest what-the-web-changed-before-its-delete-comes-with-the-moved-topic
+  ;; The mark goes in the transaction of the upload, and the next download leaves that out.
+  (when (e2e?)
+    (let [{:keys [a b g] :as library} (synced-library!)
+          section (:id (one @server-ds "INSERT INTO topics (user_id, parent_id, title) VALUES (?, ?, 'new on the web')
+                                        RETURNING id" @desktop-user b))
+          in-section (:id (one @server-ds "INSERT INTO flashcards (topic_id, root_topic_id, question, answer, kind)
+                                           VALUES (?, ?, 'in the section', 'a', 'basic') RETURNING id" section a))]
+      (edit-topic! @server-ds g "web")
+      (on-the-web #(delete! a))
+      (move! b nil)
+      (sync!)
+      (is (= {b nil g b section b} (tree b g section)))
+      (is (= {in-section b} (roots in-section)))
+      (is (= "web" (content g)))
+      (on-the-web purge!)
+      (sync!)
+      (is-kept! library nil)
+      (is (= [] (take-conflicts!))))))
+
+(deftest the-undo-on-the-web-brings-back-the-document-without-the-moved-topic
+  (when (e2e?)
+    (let [{:keys [a b g in-a in-b in-g]} (synced-library!)
+          _ (run! file! [a g])
+          _ (sync!)
+          used (used-bytes @server-ds)
+          entry (on-the-web #(delete! a))]
+      (is (= (- used 8) (used-bytes @server-ds)))
+      (move! b nil)
+      (sync!)
+      (is (= (- used 4) (used-bytes @server-ds)) "the file of G counts again")
+      (one @server-ds "DELETE FROM flashcards WHERE id = ? RETURNING id" in-g)
+      (is (:ok? (on-the-web #(undo/undo-entry! @desktop-user entry))))
+      (sync!)
+      (is (= {a nil b nil g b} (tree a b g)))
+      (is (= #{a b g} (shown @server-ds a b g)))
+      (is (= {in-a a in-b b} (roots in-a in-b in-g)) "a card that the user deleted since does not come back")
+      (is (= used (used-bytes @server-ds)) "each file counts once")
+      (is (= [] (take-conflicts!))))))
+
+(deftest a-topic-that-the-web-deleted-itself-goes-also-after-a-move
+  (when (e2e?)
+    (let [{:keys [a b g o]} (two-documents!)]
+      (on-the-web #(delete! b))
+      (move! b o)
+      (sync!)
+      (is (= #{a o} (shown @server-ds a b g o)))
+      (on-the-web purge!)
+      (sync!)
+      (is (= {a nil o nil} (tree a b g o)))
+      (take-conflicts!))))
+
+(deftest a-topic-that-moves-into-another-deleted-document-goes-unless-the-user-undoes-that-delete
+  (when (e2e?)
+    (doseq [undo? [false true]]
+      (testing (if undo? "with the undo" "with no undo")
+        (let [{:keys [a b g o in-b in-g]} (two-documents!)
+              _ (on-the-web #(delete! a))
+              entry (on-the-web #(delete! o))]
+          (move! b o)
+          (sync!)
+          (is (= #{} (shown @server-ds a b g o)))
+          (when undo? (is (:ok? (on-the-web #(undo/undo-entry! @desktop-user entry)))))
+          (on-the-web purge!)
+          (sync!)
+          (is (= (if undo? {o nil b o g b} {}) (tree a b g o)))
+          (is (= (if undo? {in-b o in-g o} {}) (roots in-b in-g)))
+          (is (= (if undo? {in-b o in-g o} {}) (version-roots in-b in-g)))
+          (when undo? (is (= [] (take-conflicts!))))
+          (take-conflicts!))))))
+
+(deftest a-card-that-the-user-deleted-does-not-come-back-with-the-moved-topic
+  (when (e2e?)
+    (let [{:keys [a b g in-b in-g]} (synced-library!)
+          more (card! b "also in B")]
+      (sync!)
+      (on-the-web #(delete! a))
+      (one db/ds "DELETE FROM flashcards WHERE id = ? RETURNING id" in-b)
+      (move! b nil)
+      (sync!)
+      (is (= {b nil g b} (tree b g)))
+      (is (= {more b in-g b} (roots in-b more in-g)))
+      (on-the-web purge!)
+      (sync!)
+      (is (= {more b in-g b} (roots in-b more in-g)))
+      (take-conflicts!))))
+
+(deftest an-edited-card-of-the-moved-topic-stays-in-the-report-and-restore-works
+  (when (e2e?)
+    (let [{:keys [a b g in-b in-g] :as library} (synced-library!)]
+      (on-the-web #(delete! a))
+      (edit-card! in-b "edited here")
+      (move! b nil)
+      (sync!)
+      (is (= {in-b b in-g b} (roots in-b in-g)))
+      (is (= "in B" (question in-b)))
+      (let [[{:keys [id]} & more] (client/open-conflicts)]
+        (is (nil? more) "the other card is not in the report")
+        (is (= {:ok true} (client/restore-conflict! id nil)) "the card has a place, so the user chooses none"))
+      (is (= [] (take-conflicts!)))
+      (sync!)
+      (is (= "edited here" (question in-b)))
+      (is (= #{"old in B" "in B"} (old-questions in-b)))
+      (on-the-web purge!)
+      (sync!)
+      (is-kept! library nil)
+      (is (= "edited here" (question in-b))))))
+
+(deftest grouped-cards-of-the-moved-topic-come-back-with-their-group
+  (when (e2e?)
+    (let [{:keys [a b] :as library} (synced-library!)
+          cards (grouped-cards! b)
+          _ (sync!)
+          before (grouped-cards cards)]
+      (on-the-web #(delete! a))
+      (move! b nil)
+      (sync!)
+      (is (= [] (take-conflicts!)))
+      (on-the-web purge!)
+      (sync!)
+      (is-kept! library nil)
+      (is (= 4 (count (:cards before))))
+      (is (= (moved-to before b) (grouped-cards cards))))))

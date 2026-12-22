@@ -10,9 +10,11 @@
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
             [freememo.db :as db]
+            [freememo.staged-delete :as staged-delete]
             [freememo.statement-limit :refer [limited with-statement-limit]]
             [freememo.sync-apply :as apply]
-            [freememo.sync-schema :as schema]))
+            [freememo.sync-schema :as schema]
+            [freememo.undo :as undo]))
 
 (def ^:private opts {:builder-fn rs/as-unqualified-lower-maps})
 
@@ -299,6 +301,98 @@
         #(apply/apply-graves! % {:peer :server :user-id u} [{"t" "topics" "k" {"id" old}}]))
       (is (= {in-a a in-b b in-c c} (roots "flashcards" [in-a in-b in-c in-old])))
       (is (= {of-a a of-b b of-c c} (roots "card_versions" versions))))))
+
+;; ── A topic that moved out of a deleted document (ticket 10) ───────
+
+(defn- mark-of [topic] (:staged_delete_id (one db/ds "SELECT staged_delete_id FROM topics WHERE id = ?" topic)))
+
+(deftest an-upload-that-takes-a-topic-out-of-a-deleted-document-returns-all-its-rows
+  ;; The next download of the sender leaves out what its own upload wrote.
+  (when (db-up?)
+    (let [{u :user} (account!)
+          a (topic! u) b (topic! u :parent a) g (topic! u :parent b)
+          image (:id (one db/ds "INSERT INTO media (user_id, kind, sha256, mime_type, byte_size, bytes)
+                                 VALUES (?, 'image', ?, 'image/png', 1, '\\x00') RETURNING id" u (sha64)))
+          group (:id (one db/ds "INSERT INTO occlusion_groups (anki_key, image_media_id, mode, geometry)
+                                 VALUES (?, ?, 'hide-all', '[]'::jsonb) RETURNING id" (str (random-uuid)) image))
+          card! (fn [topic group]
+                  (:id (one db/ds "INSERT INTO flashcards (topic_id, root_topic_id, question, answer, kind, occlusion_group_id)
+                                   VALUES (?, ?, ?, 'a', 'basic', ?) RETURNING id" topic a (str (random-uuid)) group)))
+          version! (fn [scope id]
+                     (:id (one db/ds "INSERT INTO card_versions (root_topic_id, scope_type, scope_id, kind, question)
+                                      VALUES (?, ?, ?, 'basic', 'before') RETURNING id" a scope id)))
+          in-a (card! a nil) in-b (card! b nil) in-g (card! g group)
+          _ (version! "card" in-a)
+          of-b (version! "card" in-b) of-group (version! "occlusion_group" group)
+          moved (-> (wire :topics {"id" b}) (update "r" assoc "parent_id" nil "mtime" (at 60000)))
+          base (xmin)
+          _ (staged-delete/stage-deletion! u a true)
+          result (upload! u base [moved])]
+      (is (= [] (:rejected result)))
+      (is (= #{[:topics {"id" b}] [:topics {"id" g}] [:flashcards {"id" in-b}] [:flashcards {"id" in-g}]
+               [:occlusion_groups {"id" group}] [:card_versions {"id" of-b}] [:card_versions {"id" of-group}]}
+             (:corrections result)))
+      (is (every? some? (for [[table k] (:corrections result)] (wire table k))) "and each of them is here")
+      (is (= [nil nil] (map mark-of [b g])))
+      (is (some? (mark-of a)))
+      (is (nil? (wire :flashcards {"id" in-a})) "a card that stays in the deleted document does not come back"))))
+
+(defn- graves! [u graves]
+  (apply/with-apply-tx db/ds #(apply/apply-graves! % {:peer :server :user-id u} graves)))
+
+(deftest what-the-sender-deleted-does-not-come-back-with-a-moved-topic
+  ;; The delete of A already removed these cards here, so the graves find no row.
+  (when (db-up?)
+    (doseq [undo? [false true]]
+      (testing (if undo? "the undo brings back the document as it was here" "the upload takes the topic out")
+        (let [{u :user} (account!)
+              a (topic! u) b (topic! u :parent a)
+              image (:id (one db/ds "INSERT INTO media (user_id, kind, sha256, mime_type, byte_size, bytes)
+                                     VALUES (?, 'image', ?, 'image/png', 1, '\\x00') RETURNING id" u (sha64)))
+              group (:id (one db/ds "INSERT INTO occlusion_groups (anki_key, image_media_id, mode, geometry)
+                                     VALUES (?, ?, 'hide-all', '[]'::jsonb) RETURNING id" (str (random-uuid)) image))
+              stays (card! b "stays") deleted (card! b "deleted") grouped (card! b "its group is deleted")
+              _ (one db/ds "UPDATE flashcards SET occlusion_group_id = ? WHERE id = ? RETURNING id" group grouped)
+              moved (-> (wire :topics {"id" b}) (update "r" assoc "parent_id" nil "mtime" (at 60000)))
+              base (xmin)
+              {:keys [entry-id]} (staged-delete/stage-deletion! u a true)
+              here #(mapv :id (jdbc/execute! db/ds ["SELECT id FROM flashcards WHERE topic_id = ? ORDER BY id" b] opts))]
+          (graves! u [{"t" "flashcards" "k" {"id" deleted}} {"t" "occlusion_groups" "k" {"id" group}}])
+          (when-not undo?
+            (is (= [] (:rejected (upload! u base [moved]))))
+            (is (nil? (mark-of b)))
+            (is (= [stays] (here))))
+          (is (= {:ok? true :success true :over-quota? false} (undo/undo-entry! u entry-id)))
+          ;; With the undo, the user says that the delete here did not happen.
+          (is (= (if undo? [stays deleted] [stays]) (here))))))))
+
+(deftest an-upload-does-not-take-out-a-topic-of-another-account
+  (when (db-up?)
+    (let [{u :user} (account!) {other :user} (account!)
+          a (topic! other) b (topic! other :parent a)
+          row (-> (wire :topics {"id" b}) (update "r" assoc "parent_id" nil "mtime" (at 60000)))]
+      (staged-delete/stage-deletion! other a true)
+      (one db/ds "UPDATE topics SET parent_id = NULL WHERE id = ? RETURNING id" b)
+      (is (= 1 (count (:rejected (upload! u (xmin) [row])))))
+      (is (some? (mark-of b))))))
+
+(deftest a-restored-text-replaces-the-text-of-the-card-that-is-here
+  (when (db-up?)
+    (let [{u :user} (account!)
+          c (card! (topic! u) "here")
+          _ (one db/ds "UPDATE flashcards SET io_fields = '{\"header\": \"h\"}' WHERE id = ? RETURNING id" c)
+          replace! (fn [r] (jdbc/with-transaction [tx db/ds] (apply/replace-card-text! tx r)))
+          card #(one db/ds "SELECT question, answer, io_fields::text FROM flashcards WHERE id = ?" c)
+          history #(mapv :question (jdbc/execute! db/ds ["SELECT question FROM card_versions WHERE scope_type = 'card'
+                                                          AND scope_id = ? ORDER BY id" c] opts))
+          row {"id" c "question" "from the report" "answer" "b"}]
+      (is (true? (replace! row)))
+      (is (= {:question "from the report" :answer "b" :io_fields "{\"header\": \"h\"}"} (card))
+        "a column that the row does not have stays")
+      (is (= ["here"] (history)))
+      (is (true? (replace! row)))
+      (is (= ["here"] (history)) "the same text again is no edit")
+      (is (nil? (replace! (assoc row "id" -1))) "no such card"))))
 
 (deftest a-file-that-lost-the-merge-costs-no-storage
   (when (db-up?)

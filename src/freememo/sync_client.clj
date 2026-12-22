@@ -289,8 +289,10 @@
    The request has no upper limit. A long transaction can hold back the move of a
    topic, but not the grave of its old document (2.2).
    Pre:  `tx` is from `with-apply-tx`.
-   Post: returns the tables that changed. The normal download brings the same rows
-         again, and it decides about every row that did not apply here."
+   Post: returns {:touched :returned}: the tables that changed, and the rows that came back
+         with a topic that moved out of a document that the user deleted here. The normal
+         download brings the same rows again, and it decides about every row that did not
+         apply here."
   [tx user-id from deleting]
   (let [place-table? (into #{} (map name) place-tables)
         ;; An insert takes back the grave of its row, and this delete would be lost.
@@ -298,7 +300,7 @@
         ;; An older server ignores `tables`.
         wanted? #(and (place-table? (get % "t")) (not (deleted-here (row-key %))))
         ctx {:peer :desktop :user-id user-id :deleting deleting :blob-file (constantly nil)}]
-    (loop [cursor nil waiting [] touched #{}]
+    (loop [cursor nil waiting [] touched #{} returned #{}]
       (let [{:strs [rows] next-cursor "cursor"}
             (ok-body! (call! :post "/api/sync/download"
                         :json-body {:from from :to Long/MAX_VALUE :tables place-tables :cursor cursor})
@@ -307,14 +309,15 @@
             result (apply/apply-rows! tx (assoc ctx :keep-place? (nil? next-cursor)) batch)
             waits? (if next-cursor (waiting-keys result) #{})
             refused (remove (comp waits? row-key) (:rejected result))
-            touched (into touched (:touched result))]
+            touched (into touched (:touched result))
+            returned (into returned (:returned result))]
         ;; Such a row keeps its old place, so the delete that follows can take it.
         (when (seq refused)
           (tel/log! {:level :warn :id ::early-download-rejected :data {:rejected (map #(dissoc % "r") refused)}}
             "Some rows of the early download did not apply"))
         (if next-cursor
-          (recur next-cursor (filterv (comp waits? row-key) batch) touched)
-          touched)))))
+          (recur next-cursor (filterv (comp waits? row-key) batch) touched returned)
+          {:touched touched :returned returned})))))
 
 (defn- topic-places
   "One page of the places that topics have on the server: {:places {id parent} :cursor c}.
@@ -425,17 +428,21 @@
     (db/lock-topic-tree! tx user-id))
   (let [deleting (grave-topic-ids graves)
         here? (jdbc/execute-one! tx ["SELECT 1 FROM topics WHERE id = ANY(?) LIMIT 1" (long-array deleting)])
-        moved (when here?
-                (into (take-moves! tx user-id from deleting)
-                  (put-back-moved-topics! tx user-id deleting)))]
-    (into (:touched (apply/apply-graves! tx {:peer :desktop :user-id user-id} graves)) moved)))
+        {:keys [touched returned]} (when here? (take-moves! tx user-id from deleting))
+        moved (when here? (put-back-moved-topics! tx user-id deleting))
+        ;; The delete of the document here made graves for its cards. The server sends them
+        ;; back, and they would delete the cards that just came back.
+        graves (remove (fn [{:strs [t k]}] (and (= "flashcards" t) (contains? returned [:flashcards k]))) graves)]
+    (-> (:touched (apply/apply-graves! tx {:peer :desktop :user-id user-id} graves))
+      (into touched)
+      (into moved))))
 
 (defn- exchange-graves!
-  "Send the local deletions `local`, apply the server's.
+  "Send the local deletions `local`, apply the server's since `graves-from`.
    Post: returns {:to :touched}, where `:to` is the server's `to`."
-  [user-id checkpoint local]
+  [user-id checkpoint graves-from local]
   (let [{:strs [graves to]} (ok-body! (call! :post "/api/sync/graves"
-                                        :json-body {:checkpoint checkpoint :graves local})
+                                        :json-body {:checkpoint graves-from :graves local})
                               :graves)
         touched (apply/with-apply-tx db/ds
                   (fn [tx]
@@ -501,6 +508,20 @@
    sound, only the server could not take it now."
   #(or (= "storage-quota" %) (str/starts-with? % "invalid:")))
 
+(defn- close-entries-of-returned-cards!
+  "Close each open entry of the conflict report whose card is here again with the same text.
+   The grave of a card puts a changed card into the report, and a move changes it. Then the
+   card can come back, as when its topic moved out of the deleted document (2.3).
+   An entry with another text stays, because it has the only copy of that text."
+  []
+  (let [columns (fn [alias] (str/join ", " (map #(str alias "." %) apply/card-text-columns)))]
+    (jdbc/execute! db/ds
+      [(format "UPDATE sync_conflicts c SET resolved_at = now(), resolution = 'came-back'
+                WHERE c.resolved_at IS NULL AND c.table_name = 'flashcards' AND c.reason = 'deleted-elsewhere'
+                  AND EXISTS (SELECT 1 FROM jsonb_populate_record(null::flashcards, c.row_data) r
+                              JOIN flashcards f ON f.id = r.id
+                              WHERE (%s) IS NOT DISTINCT FROM (%s))" (columns "f") (columns "r"))])))
+
 (defn settlement-channels
   "The channels for what the server decided about an upload. The next download
    leaves these rows out, so an open window learns of them only here. An open
@@ -558,7 +579,9 @@
                   (apply/rewrite-local-references! tx (apply/synced-table t) (parse-long from) to))
                 (apply/apply-rows! tx {:peer :desktop :user-id user-id :blob-file (blob-lookup files)}
                   corrections)))
-            channels (settlement-channels corrections rejected)]
+            ;; A correction can also bring back cards here (`apply/keep-moved-out!`).
+            channels (into (set (settlement-channels corrections rejected))
+                       (apply/channels-for (:touched result)))]
         (when (seq channels)
           (commands/bump-channels! user-id channels))
         {:waiting waiting :behind? (boolean (seq (:rejected result)))})
@@ -674,11 +697,13 @@
         of? (fn [table] #(= table (get % "t")))
         deleting (grave-topic-ids graves)]
     (if (seq deleting)
-      (let [{:keys [to touched]} (exchange-graves! user-id checkpoint (filterv (of? "flashcards") graves))]
+      (let [{:keys [to touched]} (exchange-graves! user-id checkpoint checkpoint (filterv (of? "flashcards") graves))]
         (send-moves! user-id {:base checkpoint :graves_to to} deleting)
-        (update (exchange-graves! user-id checkpoint (into [] (remove (of? "flashcards")) graves))
+        ;; From `to`, because the first exchange can bring back cards with their topic. The
+        ;; same graves again would delete them.
+        (update (exchange-graves! user-id checkpoint to (into [] (remove (of? "flashcards")) graves))
           :touched into touched))
-      (exchange-graves! user-id checkpoint graves))))
+      (exchange-graves! user-id checkpoint checkpoint graves))))
 
 ;; ── 4, 5. Download ─────────────────────────────────────────────────
 
@@ -862,6 +887,7 @@
         {:keys [to next-checkpoint touched]} (download-step! user-id checkpoint {:exclude xids :graves-from graves-to})
         touched (into (set graves-touched) touched)]
     (record! {:checkpoint next-checkpoint})
+    (close-entries-of-returned-cards!)
     (when (seq touched)
       (commands/bump-channels! user-id (apply/channels-for touched)))
     ;; 2.6 — once more before calling it a mismatch. To an older server, a write
@@ -1081,6 +1107,8 @@
    into the document `parent-id`. Other rows keep their own parent.
    The row keeps its id: its id came from this device's block, so it is free,
    and its children in the report then restore under it unchanged.
+   A card can be here again with an older text (`close-entries-of-returned-cards!`). Then it
+   stays in its place and takes the text of the row, and `parent-id` has no effect.
    Post: {:ok true}, or {:ok false :error msg} with nothing written."
   [conflict-id parent-id]
   (try
@@ -1101,12 +1129,15 @@
                                 row)
                   row)
             cols (filterv #(contains? row %)
-                   (concat (:sent meta) (keys (:blob meta))))]
-        (when (and (= table :flashcards) (nil? parent-id))
+                   (concat (:sent meta) (keys (:blob meta))))
+            card? (= table :flashcards)
+            replaced? (when card? (apply/replace-card-text! tx row))]
+        (when (and card? (not replaced?) (nil? parent-id))
           (throw (ex-info "Choose the document the card goes into." {:type ::restore-refused})))
-        (jdbc/execute! tx [(format "INSERT INTO %s (%s) SELECT %s FROM jsonb_populate_record(null::%s, ?::jsonb) r"
-                             table_name (str/join ", " cols) (str/join ", " (map #(str "r." %) cols)) table_name)
-                           (json/generate-string row)])
+        (when-not replaced?
+          (jdbc/execute! tx [(format "INSERT INTO %s (%s) SELECT %s FROM jsonb_populate_record(null::%s, ?::jsonb) r"
+                               table_name (str/join ", " cols) (str/join ", " (map #(str "r." %) cols)) table_name)
+                             (json/generate-string row)]))
         (jdbc/execute! tx ["UPDATE sync_conflicts SET resolved_at = now(), resolution = 'restored' WHERE id = ?"
                            conflict-id])
         {:ok true}))

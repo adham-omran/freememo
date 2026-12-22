@@ -105,9 +105,10 @@
     (is (not (:full-sync-required status)) "both peers hold the same rows")))
 
 (defn take-conflicts!
-  "The rows of the conflict report, and clear it for the next test."
+  "The open rows of the conflict report, and clear it for the next test."
   []
-  (let [rows (all db/ds "SELECT table_name, row_key->>'id' AS id FROM sync_conflicts ORDER BY 1, 2")]
+  (let [rows (all db/ds "SELECT table_name, row_key->>'id' AS id FROM sync_conflicts
+                         WHERE resolved_at IS NULL ORDER BY 1, 2")]
     (jdbc/execute! db/ds ["DELETE FROM sync_conflicts"])
     (mapv (juxt :table_name (comp parse-long :id)) rows)))
 
@@ -129,3 +130,74 @@
   (on-both (fn [ds] (into {} (map (juxt :scope_id :root_topic_id))
                       (all ds "SELECT scope_id, root_topic_id FROM card_versions
                                WHERE scope_type = 'card' AND scope_id = ANY(?)" (long-array ids))))))
+
+(defn shown
+  "The topics of `ids` that the peer of `ds` shows: they are there, and not deleted."
+  [ds & ids]
+  (into #{} (map :id)
+    (all ds "SELECT id FROM topics WHERE id = ANY(?) AND staged_delete_id IS NULL" (long-array ids))))
+
+(defn file!
+  "A PDF of 4 bytes on `topic`, on this desktop. The next sync sends it."
+  [topic]
+  (jdbc/execute! db/ds ["INSERT INTO topic_files (topic_id, mime_type, file_size, file_data)
+                         VALUES (?, 'application/pdf', 4, ?)" topic (.getBytes "%PDF")]))
+
+(defn used-bytes
+  "What the storage counter of the account has on the peer of `ds`."
+  [ds]
+  (:usage_bytes (one ds "SELECT usage_bytes FROM users WHERE id = ?" @desktop-user)))
+
+(defn grouped-cards!
+  "In `topic`, on this desktop: an occlusion group of two cards with one earlier version, a
+   score group of one card, and an overlapping card. Returns the ids of the cards."
+  [topic]
+  (let [root (db/get-root-topic-id topic)
+        media (fn [kind mime]
+                (:id (one db/ds "INSERT INTO media (user_id, kind, sha256, mime_type, byte_size, bytes)
+                                 VALUES (?, ?, ?, ?, 1, '\\x00') RETURNING id"
+                       @desktop-user kind (format "%064x" (System/nanoTime)) mime)))
+        occlusion (db/insert-occlusion-group!
+                    {:topic-id topic :root-topic-id root :image-media-id (media "image" "image/png") :mode "hide-all"
+                     :geometry {:width 10 :height 10 :rects [{:x 1 :y 1 :w 2 :h 2} {:x 5 :y 5 :w 2 :h 2}]}
+                     :io-fields {:header "the header"}})
+        score (db/insert-score-group!
+                {:topic-id topic :root-topic-id root :start-ms 0 :end-ms 100 :clip-media-id (media "audio" "audio/mpeg")
+                 :geometry {:pages []} :directions ["audio-front"]})
+        overlapping (:id (one db/ds "INSERT INTO flashcards (topic_id, root_topic_id, kind, cloze, overlapping)
+                                     VALUES (?, ?, 'overlapping', '{{c1::a}}', '{\"items\": [\"a\", \"b\"]}') RETURNING id"
+                            topic root))]
+    (one db/ds "INSERT INTO card_versions (root_topic_id, scope_type, scope_id, kind)
+                VALUES (?, 'occlusion_group', ?, 'occlusion') RETURNING id" root (:group-id occlusion))
+    (-> (:ids occlusion) (into (:ids score)) (conj overlapping))))
+
+(defn grouped-cards
+  "What `on-both` compares for `cards`: each card with its group and its place, and the
+   documents that the versions of their occlusion groups name."
+  [cards]
+  (on-both (fn [ds]
+             {:cards (into {} (map (juxt :id #(dissoc % :id)))
+                       (all ds "SELECT f.id, f.kind, f.root_topic_id, f.mask_ordinal, f.score_direction, f.cloze,
+                                       f.io_fields::text, f.overlapping::text, o.anki_key AS occlusion, s.anki_key AS score
+                                FROM flashcards f LEFT JOIN occlusion_groups o ON o.id = f.occlusion_group_id
+                                LEFT JOIN score_groups s ON s.id = f.score_group_id
+                                WHERE f.id = ANY(?)" (long-array cards)))
+              :version-roots (mapv :root_topic_id
+                               (all ds "SELECT DISTINCT v.root_topic_id FROM card_versions v
+                                        JOIN flashcards f ON f.occlusion_group_id = v.scope_id
+                                        WHERE v.scope_type = 'occlusion_group' AND f.id = ANY(?)" (long-array cards)))})))
+
+(defn moved-to
+  "`grouped`, an answer of `grouped-cards`, after its cards moved to document `root`."
+  [grouped root]
+  (-> grouped
+    (update :cards update-vals #(assoc % :root_topic_id root))
+    (assoc :version-roots [root])))
+
+(defn is-kept!
+  "B is in `place` with G, their cards and the history of those cards, on both peers. A is gone."
+  [{:keys [a b g in-a in-b in-g]} place]
+  (let [root (or place b)]
+    (is (= {b place g b} (tree a b g)))
+    (is (= {in-b root in-g root} (roots in-a in-b in-g)))
+    (is (= {in-b root in-g root} (version-roots in-a in-b in-g)))))

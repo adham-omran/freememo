@@ -11,7 +11,7 @@
 
    The last tests are for moves that would put a topic inside itself
    (plans/sync-correctness ticket 06), and for moves into a deleted document
-   (ticket 05)."
+   (ticket 05) and out of one (ticket 10)."
   (:require [clojure.test :refer [deftest is testing]]
             [freememo.cards :as cards]
             [freememo.db :as db]
@@ -430,3 +430,168 @@
         (is (= {a nil b nil g b} (tree a b g d)))
         (is (:ok? (undo/undo-entry! u entry-id)))
         (is (= #{"in B" "in G"} (cards-of b)))))))
+
+;; ── A topic that moved out of a deleted document (plans/sync-correctness ticket 10) ───
+
+(defn- file!
+  "A PDF of 4 bytes on `topic`, which counts for the storage of `u`."
+  [u topic]
+  (jdbc/execute! db/ds ["INSERT INTO topic_files (topic_id, mime_type, file_size, file_data)
+                         VALUES (?, 'application/pdf', 4, ?)" topic (.getBytes "%PDF")])
+  (one "UPDATE users SET usage_bytes = usage_bytes + 4 WHERE id = ?" u))
+
+(defn- used-bytes [u] (:usage_bytes (one "SELECT usage_bytes FROM users WHERE id = ?" u)))
+
+(defn- delete-both!
+  "Delete document `a`, and then document `d`. A sync then moves topic `b` from `a` into `d`.
+   Returns the undo entries of the two deletes."
+  [{:keys [u a b]} d]
+  (let [entries (mapv #(:entry-id (staged-delete/stage-deletion! u % true)) [a d])]
+    (place! {b d})
+    entries))
+
+(deftest the-purge-keeps-a-topic-whose-new-document-came-back
+  (when (db-up?)
+    (let [{:keys [u a b g in-b in-g] :as l} (library)
+          d (topic! u nil "D")
+          seconds #(quot (.getTime ^java.util.Date (edited-at %)) 1000)
+          edited (seconds in-b)]
+      (run! #(file! u %) [a g d])
+      (let [[_ entry-d] (delete-both! l d)]
+        (is (= 0 (used-bytes u)))
+        (is (:ok? (undo/undo-entry! u entry-d)))
+        (is (= 4 (used-bytes u)) "the undo of the delete of D gives back the file of D only")
+        (purge! u))
+      (is (= {d nil b d g b} (tree a b g d)))
+      (is (nil? (:staged_delete_id (one "SELECT staged_delete_id FROM topics WHERE id = ?" g))))
+      (is (= #{"in B" "in G"} (cards-of d)))
+      (is (= 2 (counted d)))
+      (is (= [["old in B"] ["old in G"]] (mapv #(history u %) [in-b in-g])))
+      (is (= 8 (used-bytes u)) "the file of G counts again")
+      (is (= edited (seconds in-b)) "the purge is not an edit, so it cannot win over one in sync"))))
+
+(deftest a-deleted-topic-goes-also-when-its-new-document-goes-first
+  (when (db-up?)
+    (doseq [undo? [false true]]
+      (testing (if undo? "and the undo of its delete brings it back" "with no undo")
+        (let [{:keys [u a b g] :as l} (library)
+              d (topic! u nil "D")]
+          (run! #(file! u %) [a g])
+          (let [[entry-a entry-d] (delete-both! l d)]
+            (one "UPDATE undo_log SET occurred_at = now() - interval '13 hours' WHERE id = ?" entry-d)
+            (db/purge-staged-documents!)
+            (is (= {a nil b nil g b} (tree a b g d)))
+            (when undo? (is (:ok? (undo/undo-entry! u entry-a)))))
+          (purge! u)
+          (is (= (if undo? {a nil b nil g b} {}) (tree a b g d)))
+          (is (= (if undo? [#{"in A"} #{"in B" "in G"}] [#{} #{}]) (map cards-of [a b])))
+          (is (= (if undo? 8 0) (used-bytes u))))))))
+
+(deftest the-purge-keeps-a-topic-in-a-topic-that-moved-into-a-deleted-document
+  ;; The purge of D takes M out of it. So the new place of B, in M, is live.
+  (when (db-up?)
+    (let [{:keys [u b g] :as l} (library)
+          d (topic! u nil "D") m (topic! u nil "M")]
+      (delete-both! l d)
+      (place! {m d, b m})
+      (purge! u)
+      (is (= {m nil b m g b} (tree m b g d)))
+      (is (= #{"in B" "in G"} (cards-of m))))))
+
+(deftest what-moved-into-a-topic-that-moved-out-stays-in-it
+  (when (db-up?)
+    (let [{:keys [u a b g]} (library)
+          m (topic! u nil "M")]
+      (staged-delete/stage-deletion! u a true)
+      (place! {b nil, m g})
+      (purge! u)
+      (is (= {b nil g b m g} (tree a b g m))))))
+
+(deftest a-topic-that-the-user-deleted-itself-goes-also-after-a-move
+  (when (db-up?)
+    (testing "alone"
+      (let [{:keys [u a b g]} (library)]
+        (staged-delete/stage-deletion! u b true)
+        (place! {b nil})
+        (purge! u)
+        (is (= {a nil} (tree a b g)))))
+    (testing "and then the document that it is in"
+      (let [{:keys [u a b g]} (library)]
+        (staged-delete/stage-deletion! u b true)
+        (staged-delete/stage-deletion! u a true)
+        (place! {b nil})
+        (purge! u)
+        (is (= {} (tree a b g)))))
+    (testing "in one delete with a document, and then into the topic that moved out"
+      (let [{:keys [u a b g]} (library)
+            x (topic! u nil "X")]
+        (staged-delete/stage-deletions! u [a x])
+        (place! {b nil, x b})
+        (purge! u)
+        (is (= {b nil g b} (tree a b g x)))))))
+
+(deftest a-delete-keeps-an-earlier-delete-of-a-topic-in-the-document
+  (when (db-up?)
+    (let [{:keys [u a b g]} (library)
+          _ (run! #(file! u %) [a b g])
+          b-entry (:entry-id (staged-delete/stage-deletion! u b true))
+          a-entry (:entry-id (staged-delete/stage-deletion! u a true))
+          deleted #(set (map :id (jdbc/execute! db/ds ["SELECT id FROM topics WHERE id = ANY(?) AND staged_delete_id IS NOT NULL"
+                                                       (long-array [a b g])]
+                                   {:builder-fn rs/as-unqualified-maps})))]
+      (is (= 0 (used-bytes u)))
+      (is (:ok? (undo/undo-entry! u a-entry)))
+      (is (= #{b g} (deleted)) "the undo of the second delete does not touch the first one")
+      (is (= 4 (used-bytes u)))
+      (is (:ok? (undo/undo-entry! u b-entry)))
+      (is (= #{} (deleted)))
+      (is (= #{"in A" "in B" "in G"} (cards-of a)))
+      (is (= 12 (used-bytes u)) "each file counts once"))))
+
+(deftest the-undo-of-a-delete-in-a-deleted-document-waits-for-the-document
+  ;; Else the topic is not deleted, but the tree does not show it, and Learn does.
+  (when (db-up?)
+    (let [{:keys [u a b g]} (library)
+          b-entry (:entry-id (staged-delete/stage-deletion! u b true))
+          a-entry (:entry-id (staged-delete/stage-deletion! u a true))]
+      (is (= {:ok? false :success false :error "Undo the delete of the document first."} (undo/undo-entry! u b-entry)))
+      (is (= #{} (cards-of a)))
+      (is (:ok? (undo/undo-entry! u a-entry)))
+      (is (:ok? (undo/undo-entry! u b-entry)))
+      (is (= #{"in A" "in B" "in G"} (cards-of a)))
+      (is (= {a nil b a g b} (tree a b g))))))
+
+(deftest a-second-delete-of-the-same-topic-has-an-undo-that-works
+  ;; Another tab can still show the topic, and delete it again.
+  (when (db-up?)
+    (let [{:keys [u a b g]} (library)
+          _ (run! #(file! u %) [a g])
+          [first-entry second-entry] (mapv :entry-id (repeatedly 2 #(staged-delete/stage-deletion! u a true)))
+          mark #(:staged_delete_id (one "SELECT staged_delete_id FROM topics WHERE id = ?" %))]
+      (is (:ok? (undo/undo-entry! u second-entry)))
+      (is (= [nil nil nil] (map mark [a b g])))
+      (is (:ok? (undo/undo-entry! u first-entry)))
+      (is (= #{"in A" "in B" "in G"} (cards-of a)))
+      (is (= 8 (used-bytes u))))))
+
+(deftest the-undo-of-a-card-delete-says-when-the-topic-is-gone
+  (when (db-up?)
+    (let [{:keys [u a b in-b]} (library)
+          {:keys [undo-id]} (cards/delete-card-row! u [in-b])]
+      (one "DELETE FROM topics WHERE id = ? RETURNING id" b)
+      (is (= {:ok? false :success false :error "Undo failed"} (undo/undo-entry! u undo-id)))
+      (is (= #{"in A"} (cards-of a))))))
+
+(deftest each-kind-of-card-comes-back-after-a-delete
+  ;; These columns need a type of their own in the snapshot. One that has none stops the undo.
+  (when (db-up?)
+    (let [{:keys [u a in-b]} (library)
+          card #(one "SELECT overlapping::text, io_fields::text, anki_conflict_at, mtime FROM flashcards WHERE id = ?" in-b)]
+      (one "UPDATE flashcards SET overlapping = '{\"items\": [\"a\"]}', io_fields = '{\"header\": \"h\"}',
+                                  anki_conflict_at = '2026-01-02 03:04:05' WHERE id = ?" in-b)
+      (let [before (dissoc (card) :mtime)
+            {:keys [entry-id]} (staged-delete/stage-deletion! u a true)]
+        (is (:ok? (undo/undo-entry! u entry-id)))
+        (is (= #{"in A" "in B" "in G"} (cards-of a)))
+        (is (= (dissoc before :anki_conflict_at) (dissoc (card) :mtime :anki_conflict_at)))
+        (is (some? (:anki_conflict_at (card))))))))

@@ -34,6 +34,8 @@
     "document"  (boolean (some :anki_note_id (:cards (:snapshot entry))))
     false))
 
+(def ^:private in-deleted-document "Undo the delete of the document first.")
+
 (defn- restore!
   "Apply the inverse of entry. Returns the db result map for documents
    (carries :over-quota?), {:refused str} when it restored nothing and the user
@@ -52,13 +54,14 @@
     "reset-prompt"    (do (db/set-settings! user-id
                             (into {} (map (juxt :key :value)) (:snapshot entry)))
                           nil)
-    "delete-document" (db/restore-staged-document! user-id entry)
+    "delete-document" (let [result (db/restore-staged-document! user-id entry)]
+                        (if (:in-deleted? result) {:refused in-deleted-document} result))
     "delete-curriculum" (curriculum/restore-staged-curriculum! user-id entry)
     "delete-assistant-chat" (do (db/restore-staged-assistant-chat! user-id entry) nil)
     "move-topic"      (when-let [why (db/restore-topic-parent! entry)]
                         {:refused (case why
                                     :parent-inside "The old parent is now inside this topic. Move it out first."
-                                    :deleted "Undo the delete of the document first.")})
+                                    :deleted in-deleted-document)})
     "split-article"   (article-split/undo-batch! user-id entry)
     "reject-question" (do (db/restore-rejected-question! (:snapshot entry)) nil)
     "reject-fact"     (do (db/restore-rejected-fact! (:snapshot entry)) nil)
