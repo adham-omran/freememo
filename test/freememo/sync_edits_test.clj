@@ -31,11 +31,12 @@
 
 (defn- lost-texts
   "The texts in the history of the topic and of the card, without the version that
-   `synced-library!` made."
+   `synced-library!` made. They are in the order of the alphabet, because `on-both`
+   compares the two peers."
   [topic card]
-  (on-both (fn [ds] [(mapv :content (all ds "SELECT content FROM topic_versions WHERE topic_id = ?" topic))
+  (on-both (fn [ds] [(mapv :content (all ds "SELECT content FROM topic_versions WHERE topic_id = ? ORDER BY content" topic))
                      (mapv :question (all ds "SELECT question FROM card_versions WHERE scope_type = 'card'
-                                              AND scope_id = ? AND question NOT LIKE 'old %'" card))])))
+                                              AND scope_id = ? AND question NOT LIKE 'old %' ORDER BY question" card))])))
 
 (deftest the-newer-edit-wins-and-the-older-one-is-in-the-history
   (when (e2e?)
