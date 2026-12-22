@@ -1,6 +1,7 @@
 (ns freememo.assistant-history
   "Bounded reads for the assistant transcript, history picker, and mentions."
   (:require [clojure.string :as str]
+            [freememo.assistant-chat-tree :as tree]
             [freememo.db :as db]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]))
@@ -31,13 +32,18 @@
      :mode (:mode row) :web-search? (:web_search row)
      :activity-ms (:activity_ms row) :pinned-ms (:pinned_ms row)
      :parent-id (:parent_chat_id row) :fork-message-id (:fork_message_id row)
+     :fork-position (tree/fork-position row)
      :excluded? (boolean (:excluded row))}))
 
-(def ^:private chat-columns
-  "id, title, mode, web_search, parent_chat_id, fork_message_id,
-   excluded_at IS NOT NULL AS excluded,
-   (extract(epoch FROM (coalesce(updated_at, created_at) AT TIME ZONE current_setting('TimeZone'))) * 1000)::bigint AS activity_ms,
-   (extract(epoch FROM (pinned_at AT TIME ZONE current_setting('TimeZone'))) * 1000)::bigint AS pinned_ms")
+(def ^:private chats-sql
+  "The chats `c` as `chat-option` reads them. A query adds its own WHERE and
+   ORDER BY."
+  (str "SELECT c.id, c.title, c.mode, c.web_search, c.parent_chat_id, c.fork_message_id,
+               c.excluded_at IS NOT NULL AS excluded, "
+    db/assistant-chat-fork-columns ", " db/assistant-chat-activity-column ",
+               (extract(epoch FROM (c.pinned_at AT TIME ZONE current_setting('TimeZone'))) * 1000)::bigint AS pinned_ms
+          FROM assistant_chats c
+          LEFT JOIN assistant_messages fm ON fm.id = c.fork_message_id "))
 
 (defn active-chat
   "Read active metadata independently from any history result page."
@@ -45,20 +51,20 @@
   (when chat-id
     (chat-option
       (jdbc/execute-one! db/ds
-        [(str "SELECT " chat-columns " FROM assistant_chats
-                WHERE user_id = ? AND root_topic_id = ? AND id = ?
-                  AND staged_delete_id IS NULL")
+        [(str chats-sql
+           "WHERE c.user_id = ? AND c.root_topic_id = ? AND c.id = ?
+              AND c.staged_delete_id IS NULL")
          user-id root-topic-id chat-id] read-options))))
 
 (defn chat-page
   "Read one bounded search page. Extra metadata establishes the next-page flag."
   [user-id root-topic-id query offset]
   (let [rows (jdbc/execute! db/ds
-               [(str "SELECT " chat-columns " FROM assistant_chats
-                       WHERE user_id = ? AND root_topic_id = ? AND staged_delete_id IS NULL
-                         AND lower(coalesce(title, 'Untitled')) LIKE ?
-                       ORDER BY pinned_at DESC NULLS LAST, coalesce(updated_at, created_at) DESC, id DESC
-                       LIMIT ? OFFSET ?")
+               [(str chats-sql
+                  "WHERE c.user_id = ? AND c.root_topic_id = ? AND c.staged_delete_id IS NULL
+                     AND lower(coalesce(c.title, 'Untitled')) LIKE ?
+                   ORDER BY c.pinned_at DESC NULLS LAST, activity_ms DESC, c.id DESC
+                   LIMIT ? OFFSET ?")
                 user-id root-topic-id (literal-pattern query) (inc page-size) (max 0 (long offset))]
                read-options)]
     {:query query :offset offset
@@ -71,13 +77,13 @@
     []
     (mapv chat-option
       (jdbc/execute! db/ds
-        [(str "SELECT " chat-columns " FROM assistant_chats
-                WHERE user_id = ? AND root_topic_id = ? AND staged_delete_id IS NULL
-                  AND (id = ? OR id = (SELECT parent_chat_id FROM assistant_chats WHERE id = ? AND user_id = ?)
-                       OR parent_chat_id = ?)
-                ORDER BY (id = ?) DESC,
-                         (id = (SELECT parent_chat_id FROM assistant_chats WHERE id = ? AND user_id = ?)) DESC,
-                         id DESC LIMIT ?")
+        [(str chats-sql
+           "WHERE c.user_id = ? AND c.root_topic_id = ? AND c.staged_delete_id IS NULL
+              AND (c.id = ? OR c.id = (SELECT parent_chat_id FROM assistant_chats WHERE id = ? AND user_id = ?)
+                   OR c.parent_chat_id = ?)
+            ORDER BY (c.id = ?) DESC,
+                     (c.id = (SELECT parent_chat_id FROM assistant_chats WHERE id = ? AND user_id = ?)) DESC,
+                     activity_ms DESC, c.id DESC LIMIT ?")
          user-id root-topic-id chat-id chat-id user-id chat-id chat-id chat-id user-id page-size]
         read-options))))
 
@@ -157,9 +163,9 @@
   [user-id root-topic-id]
   (mapv chat-option
     (jdbc/execute! db/ds
-      [(str "SELECT " chat-columns " FROM assistant_chats
-              WHERE user_id = ? AND root_topic_id = ? AND staged_delete_id IS NULL
-              ORDER BY coalesce(updated_at, created_at) DESC, id DESC")
+      [(str chats-sql
+         "WHERE c.user_id = ? AND c.root_topic_id = ? AND c.staged_delete_id IS NULL
+          ORDER BY activity_ms DESC, c.id DESC")
        user-id root-topic-id] read-options)))
 
 (defn transcript-page

@@ -125,7 +125,9 @@
                                       :activity-ms (:activity-ms chat)}])) chats))
 
 (defn frozen-history-projection
-  "Keep existing roots in their captured sections. New forks retain their root context."
+  "Keep existing roots in their captured sections. New forks retain their root context.
+   A chat that `order` lacks comes after the captured ones, in its order in
+   `chats`, which is newest activity first."
   [chats query now-ms boundaries order]
   (let [by-id (into {} (map (juxt :id identity)) chats)
         children (group-by :parent-id chats)
@@ -139,8 +141,7 @@
                   seen))
         ordered (->> chats
                   (filter #(contains? shown (:id %)))
-                  (sort-by #(if-let [frozen (get order (:id %))]
-                              [0 (:rank frozen)] [1 (:id %)]))
+                  (sort-by #(get-in order [(:id %) :rank] (count order)))
                   (mapv (fn [chat]
                           (if-let [frozen (get order (:id chat))]
                             (merge chat (dissoc frozen :rank))

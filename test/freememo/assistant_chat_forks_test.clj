@@ -129,13 +129,17 @@
 ;; ── §4.4.1: which branches a request reads ─────────────────────────────────
 
 (deftest branches-are-collected-depth-first-and-pruned-by-exclusion
-  (let [nodes [{:id 2 :parent-id 1 :fork-message-id 4 :title "A"}
-               {:id 5 :parent-id 1 :fork-message-id 4 :title "B" :excluded? true}
-               {:id 6 :parent-id 5 :fork-message-id 30 :title "B1"}
-               {:id 3 :parent-id 2 :fork-message-id 6 :title "A1"}
-               {:id 7 :parent-id 1 :fork-message-id 2 :title "C"}
-               {:id 9 :parent-id 99 :fork-message-id 1 :title "elsewhere"}]]
-    (is (= [{:chat-id 7 :fork-message-id 2 :titles ["C"]}
+  ;; C forks at an earlier message than A and B do, and that message has the
+  ;; larger id.
+  (let [nodes [{:id 2 :parent-id 1 :fork-message-id 4 :fork-position [0 4 4] :title "A"}
+               {:id 5 :parent-id 1 :fork-message-id 4 :fork-position [0 4 4] :title "B"
+                :excluded? true}
+               {:id 6 :parent-id 5 :fork-message-id 30 :fork-position [0 2 30] :title "B1"}
+               {:id 3 :parent-id 2 :fork-message-id 6 :fork-position [0 2 6] :title "A1"}
+               {:id 7 :parent-id 1 :fork-message-id 50 :fork-position [0 2 50] :title "C"}
+               {:id 9 :parent-id 99 :fork-message-id 1 :fork-position [0 1 1]
+                :title "elsewhere"}]]
+    (is (= [{:chat-id 7 :fork-message-id 50 :titles ["C"]}
             {:chat-id 2 :fork-message-id 4 :titles ["A"]}
             {:chat-id 3 :fork-message-id 6 :titles ["A" "A1"]}]
           (tree/included-branches nodes 1))

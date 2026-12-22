@@ -4504,6 +4504,48 @@
    the same zone converts them back."
   "(extract(epoch FROM (%s AT TIME ZONE current_setting('TimeZone'))) * 1000)::bigint")
 
+(def assistant-chat-activity-column
+  "The column :activity_ms of a chat `c`: the time of its last activity, in
+   epoch milliseconds. Every list of chats orders by it, newest first.
+
+   updated_at and created_at have no zone. A desktop stores its own local time
+   there, so another peer reads them wrong by the difference of the two zones.
+   The `mtime` of a message has a zone, and the peer that wrote the message set
+   it (`freememo.sync-schema`). So the newest `mtime` of the chat's messages is
+   the activity. The last message by position is not always the newest, because
+   two peers can add to one chat while they are apart.
+
+   Some `mtime` values are far from the activity. The backfill of `ord` and an
+   account import write all the messages again. A row that is older than sync
+   has the default, 1970. A zone is at most 14 hours from UTC, and a run can end
+   some minutes after updated_at. So a gap of more than 15 hours is not a zone,
+   and updated_at is then the better time.
+
+   The `mtime` of the chat is not activity: a rename, a pin and an open move it."
+  "(SELECT extract(epoch FROM
+             CASE WHEN written.t BETWEEN stored.t - interval '15 hours'
+                                     AND stored.t + interval '15 hours'
+                  THEN written.t ELSE stored.t END) * 1000
+      FROM (SELECT coalesce(c.updated_at, c.created_at)
+                     AT TIME ZONE current_setting('TimeZone') AS t) stored,
+           (SELECT max(m.mtime) AS t FROM assistant_messages m
+             WHERE m.chat_id = c.id) written)::bigint AS activity_ms")
+
+(def assistant-chat-fork-columns
+  "The columns that `assistant-chat-tree/fork-position` reads, for a chat `c`
+   and its fork message `fm`. :fork_level counts down from the parent to the
+   chat that holds the fork message. The walk stops there, so a fork at a row
+   of its parent reads one chat. Both are NULL on a root chat."
+  "fm.ord AS fork_ord,
+   (WITH RECURSIVE up AS (
+      SELECT p.id, p.parent_chat_id, 0 AS level
+        FROM assistant_chats p WHERE p.id = c.parent_chat_id
+      UNION ALL
+      SELECT p.id, p.parent_chat_id, up.level - 1
+        FROM assistant_chats p JOIN up ON p.id = up.parent_chat_id
+       WHERE up.id <> fm.chat_id)
+    SELECT min(level) FROM up) AS fork_level")
+
 (defn get-assistant-chats
   "Live chats for (user-id, root-topic-id), newest activity first, without bodies.
    :mode and :web_search ride along so the panel reads the active chat's
@@ -4512,21 +4554,21 @@
    epoch milliseconds. No TIMESTAMP value is returned, so none crosses the wire."
   [user-id root-topic-id]
   (jdbc/execute! ds
-    [(str "SELECT id, title, mode, web_search, parent_chat_id, fork_message_id, "
-       "excluded_at IS NOT NULL AS excluded, "
-       (format local-epoch-ms-sql "coalesce(updated_at, created_at)") " AS activity_ms, "
-       (format local-epoch-ms-sql "pinned_at") " AS pinned_ms "
-       "FROM assistant_chats "
-       "WHERE user_id = ? AND root_topic_id = ? AND staged_delete_id IS NULL "
-       "ORDER BY coalesce(updated_at, created_at) DESC, id DESC")
+    [(str "SELECT c.id, c.title, c.mode, c.web_search, c.parent_chat_id, c.fork_message_id, "
+       "c.excluded_at IS NOT NULL AS excluded, "
+       assistant-chat-activity-column ", "
+       (format local-epoch-ms-sql "c.pinned_at") " AS pinned_ms "
+       "FROM assistant_chats c "
+       "WHERE c.user_id = ? AND c.root_topic_id = ? AND c.staged_delete_id IS NULL "
+       "ORDER BY activity_ms DESC, c.id DESC")
      user-id root-topic-id]
     {:builder-fn rs/as-unqualified-maps}))
 
 (defn get-assistant-chat-descendants
   "The live descendants of the owned chat `chat-id`, without the chat itself.
    A staged chat and everything under it is absent.
-   Post: unqualified rows {:id :parent_chat_id :fork_message_id :title
-         :excluded :activity_ms}, in no order."
+   Post: unqualified rows {:id :parent_chat_id :fork_message_id :fork_ord
+         :fork_level :title :excluded :activity_ms}, in no order."
   [user-id chat-id]
   (jdbc/execute! ds
     [(str "WITH RECURSIVE sub AS (
@@ -4537,9 +4579,9 @@
               WHERE c.staged_delete_id IS NULL)
            SELECT c.id, c.parent_chat_id, c.fork_message_id, c.title,
                   c.excluded_at IS NOT NULL AS excluded, "
-       (format local-epoch-ms-sql "coalesce(c.updated_at, c.created_at)")
-       " AS activity_ms
-           FROM assistant_chats c JOIN sub ON sub.id = c.id")
+       assistant-chat-fork-columns ", " assistant-chat-activity-column "
+           FROM assistant_chats c JOIN sub ON sub.id = c.id
+           LEFT JOIN assistant_messages fm ON fm.id = c.fork_message_id")
      chat-id user-id]
     {:builder-fn rs/as-unqualified-maps}))
 

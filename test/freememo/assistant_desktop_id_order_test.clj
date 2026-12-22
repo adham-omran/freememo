@@ -8,6 +8,8 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [freememo.assistant :as assistant]
+            [freememo.assistant-chat-history :as chat-history]
+            [freememo.assistant-chat-tree :as tree]
             [freememo.assistant-history :as history]
             [freememo.db :as db]
             [freememo.sync-schema :as sync-schema]
@@ -421,5 +423,183 @@
                 (->> (history/cited-evidence user-id [root-2 root-3 child-1 child-2 child-3])
                   (partition-by #(str/starts-with? (:citation_key %) "ROOT"))
                   (into #{} (map #(mapv :citation_key %)))))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(defn- branch-titles
+  "The titles of the branches that an answer in `chat-id` reads, in the order
+   of the request."
+  [user-id chat-id]
+  (mapv #(second (re-find #"^# Branch .*\"([^\"]+)\", forked at " (:content %)))
+    (#'assistant/branch-messages user-id chat-id)))
+
+(defn- history-titles
+  "The titles of the history list, top to bottom, as the list opens."
+  [user-id topic-id]
+  (let [now-ms (System/currentTimeMillis)]
+    (mapv :label
+      (chat-history/history-projection (history/chat-index user-id topic-id) "" now-ms))))
+
+(deftest sibling-forks-are-in-the-order-of-their-fork-messages
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          block-start (+ sync-schema/client-id-floor
+                        (* sync-schema/block-size (+ 1000 (rand-int 1000000))))]
+      (try
+        (let [root-id (insert-desktop-chat! user-id topic-id block-start)
+              _ (db/insert-assistant-message! root-id "user" "server question" nil)
+              answer (db/insert-assistant-message! root-id "assistant" "server answer" nil)
+              ;; The later fork is at the smaller message id, and it is the
+              ;; chat with the smaller id.
+              _ (db/create-assistant-fork! user-id root-id answer "Later fork")
+              _ (db/create-assistant-fork! user-id root-id (+ block-start 2) "Earlier fork")
+              expected ["Earlier fork" "Later fork"]]
+          (testing "the model request"
+            (is (= expected (branch-titles user-id root-id))))
+          (testing "the history tree"
+            (is (= (into ["Desktop chat"] expected) (history-titles user-id topic-id))))
+          (testing "the branches of the open chat"
+            (is (= expected
+                   (mapv :label
+                     (get (tree/children-index
+                            (history/branch-options user-id topic-id root-id))
+                       root-id))))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(deftest a-fork-at-an-inherited-message-comes-before-a-fork-at-an-own-message
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          block-start (+ sync-schema/client-id-floor
+                        (* sync-schema/block-size (+ 1000 (rand-int 1000000))))]
+      (try
+        (let [root-id (insert-desktop-chat! user-id topic-id block-start)
+              desktop-answer (+ block-start 2)
+              child-id (db/create-assistant-fork! user-id root-id desktop-answer "Child")
+              question (db/insert-assistant-message! child-id "user" "child question" nil)
+              ;; The child's question is at position 1 of the child. The
+              ;; desktop answer is at position 2 of the root, and the child
+              ;; inherits it, so it is earlier in the child's transcript.
+              _ (db/create-assistant-fork! user-id child-id question "At own message")
+              _ (db/create-assistant-fork! user-id child-id desktop-answer "At inherited message")
+              expected ["At inherited message" "At own message"]]
+          (testing "the model request"
+            (is (= expected (branch-titles user-id child-id))))
+          (testing "the history tree"
+            (is (= (into ["Desktop chat" "Child"] expected)
+                   (history-titles user-id topic-id)))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(defn- insert-synced-chat!
+  "A chat with one message, as the server stores it after a sync. A peer wrote
+   the message `minutes-ago`, and the clock of that peer is `zone-hours` ahead
+   of this database's zone. The peer stored its own local time in the TIMESTAMP
+   columns, and the true time in `mtime`. `:stamped-minutes-ago` is the age of
+   `mtime` when a later write moved it. A nil id takes the server's next
+   sequence id. `:fork` is [parent chat id, fork message id]. Returns the chat id."
+  [id user-id topic-id title minutes-ago zone-hours & {:keys [fork stamped-minutes-ago]}]
+  (jdbc/with-transaction [tx db/ds]
+    ;; A sync apply keeps the `mtime` of the row that it writes.
+    (jdbc/execute! tx ["SELECT set_config('freememo.sync_apply', 'on', true)"])
+    (let [chat-id (:id (jdbc/execute-one! tx
+                         ["INSERT INTO assistant_chats (id, user_id, root_topic_id, title, mode,
+                                                        provider_session_id, parent_chat_id,
+                                                        fork_message_id, created_at, updated_at)
+                           SELECT coalesce(?, nextval('assistant_chats_id_seq')), ?, ?, ?,
+                                  'socratic', ?, ?, ?, t, t
+                             FROM (SELECT now()::timestamp - ? * interval '1 minute'
+                                            + ? * interval '1 hour' AS t) written
+                           RETURNING id"
+                          id user-id topic-id title (str (random-uuid)) (first fork) (second fork)
+                          minutes-ago zone-hours]
+                         opts))]
+      (jdbc/execute! tx
+        ["INSERT INTO assistant_messages (id, chat_id, role, content, mtime)
+          VALUES (coalesce(?, nextval('assistant_messages_id_seq')), ?, 'user', 'question',
+                  now() - ? * interval '1 minute')"
+         (some-> id inc) chat-id (or stamped-minutes-ago minutes-ago)])
+      chat-id)))
+
+(deftest chats-of-two-peers-are-in-the-order-of-their-activity
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          block-start (+ sync-schema/client-id-floor
+                        (* sync-schema/block-size (+ 1000 (rand-int 1000000))))
+          ;; The function adds the oldest chat first. Neither the ids nor the
+          ;; local times give the order of `expected`.
+          insert-three! (fn [topic-id first-id & more]
+                          (apply insert-synced-chat! first-id user-id topic-id
+                            "Desktop east of the server" 120 3 more)
+                          (apply insert-synced-chat! nil user-id topic-id
+                            "Server" 60 0 more)
+                          (apply insert-synced-chat! (- first-id 1000) user-id topic-id
+                            "Desktop west of the server" 10 -5 more))
+          expected ["Desktop west of the server" "Server" "Desktop east of the server"]]
+      (try
+        (testing "the history list"
+          (insert-three! topic-id (+ block-start 2000))
+          (is (= expected (mapv :label (history/chat-index user-id topic-id))))
+          (is (= expected (mapv :label (:rows (history/chat-page user-id topic-id "" 0)))))
+          (is (= expected (mapv :title (db/get-assistant-chats user-id topic-id)))))
+        (testing "the branch picker"
+          (let [fork-topic-id (create-topic! user-id)
+                root-id (insert-synced-chat! nil user-id fork-topic-id "Root" 180 0)
+                message-id (:assistant_messages/id (first (db/get-assistant-messages root-id)))]
+            (insert-three! fork-topic-id (+ block-start 4000) :fork [root-id message-id])
+            (is (= (into ["Root"] expected)
+                   (mapv :label (history/branch-options user-id fork-topic-id root-id))))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(deftest a-later-write-to-a-message-is-not-activity
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          day (* 24 60)
+          since-1970 (quot (System/currentTimeMillis) 60000)]
+      (try
+        ;; A backfill touched the message of the oldest chat today. The message
+        ;; of the middle chat is older than sync.
+        (insert-synced-chat! nil user-id topic-id "Yesterday" day 0)
+        (insert-synced-chat! nil user-id topic-id "Two days ago" (* 2 day) 0
+          :stamped-minutes-ago since-1970)
+        (insert-synced-chat! nil user-id topic-id "Three days ago" (* 3 day) 0
+          :stamped-minutes-ago 0)
+        (let [chats (history/chat-index user-id topic-id)
+              days-ago #(Math/round (/ (- (System/currentTimeMillis) %) 60000.0 day))]
+          (is (= [["Yesterday" 1] ["Two days ago" 2] ["Three days ago" 3]]
+                 (mapv (juxt :label (comp days-ago :activity-ms)) chats))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(deftest the-newest-message-gives-the-activity-when-two-peers-share-a-position
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          block-start (+ sync-schema/client-id-floor
+                        (* sync-schema/block-size (+ 1000 (rand-int 1000000))))]
+      (try
+        (let [chat-id (insert-synced-chat! nil user-id topic-id "Used on both peers" 60 0)]
+          (insert-synced-chat! nil user-id topic-id "Used between" 300 0)
+          ;; A desktop that was offline added this message to the first chat 10
+          ;; hours ago. Both messages are at position 1 of the chat, and the
+          ;; older one has the larger id.
+          (jdbc/with-transaction [tx db/ds]
+            (jdbc/execute! tx ["SELECT set_config('freememo.sync_apply', 'on', true)"])
+            (jdbc/execute! tx
+              ["INSERT INTO assistant_messages (id, chat_id, role, content, ord, mtime)
+                VALUES (?, ?, 'user', 'offline question', 1, now() - interval '10 hours')"
+               block-start chat-id]))
+          (is (= ["Used on both peers" "Used between"]
+                 (mapv :label (history/chat-index user-id topic-id)))))
         (finally
           (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))

@@ -1094,9 +1094,9 @@
 
 (defn- chat-node
   "A chat row as freememo.assistant-chat-tree reads it."
-  [{:keys [id parent_chat_id fork_message_id fork_chat_id title excluded activity_ms]}]
+  [{:keys [id parent_chat_id fork_message_id fork_chat_id title excluded activity_ms] :as row}]
   {:id id :parent-id parent_chat_id :fork-message-id fork_message_id
-   :fork-chat-id fork_chat_id
+   :fork-chat-id fork_chat_id :fork-position (tree/fork-position row)
    :title (or title "Untitled") :excluded? (boolean excluded) :activity-ms activity_ms})
 
 (defn- chat-lineage
