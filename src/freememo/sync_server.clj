@@ -26,6 +26,7 @@
             [cheshire.core :as json]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
+            [ring.util.request :as ring-request]
             [taoensso.telemere :as tel]
             [freememo.account-transfer-format :as fmt]
             [freememo.bytea-stream :as bytea-stream]
@@ -77,22 +78,35 @@
 (defn- body-json [request]
   (some-> (:body request) slurp not-empty json/parse-string))
 
+(defn- form-body?
+  "True when a Ring form parser read the body before the route. The body is then
+   empty, and an empty body asks for the default: a whole download, or the
+   delete in `full-upload-handler`."
+  [request]
+  (contains? #{"application/x-www-form-urlencoded" "multipart/form-data"}
+    (ring-request/content-type request)))
+
 (defn with-access
   "Run `(f holder body access)` when the token is valid and its account may
    perform `operation` (13.4). Every route goes through here, so no route
    carries its own license check.
-   Post: 401 for a missing or revoked token, 409 for a different Sync
-         Protocol (the Local Install shows \"Update to keep syncing\"), 403 with the reason code for a
-         refused operation (13.4.3)."
+   Post: 401 for a missing or revoked token, 415 for a POST with a form content
+         type, 409 for a different Sync Protocol (the Local Install shows
+         \"Update to keep syncing\"), 403 with the reason code for a refused
+         operation (13.4.3)."
   [request operation f]
-  (if-let [holder (desktop-auth/bearer-token request)]
-    (let [body (when (#{:post} (:request-method request)) (body-json request))
-          access (license/access db/ds (:user-id holder))]
-      (or (desktop-auth/protocol-refusal request (get body "protocol"))
-        (if (license/allows? access operation)
-          (f holder body access)
-          (json-response 403 {:error (license/reason access) :license access}))))
-    (json-response 401 {:error "unauthorized"})))
+  (let [post? (= :post (:request-method request))
+        holder (desktop-auth/bearer-token request)]
+    (cond
+      (nil? holder) (json-response 401 {:error "unauthorized"})
+      (and post? (form-body? request)) (json-response 415 {:error "json-required"})
+      :else
+      (let [body (when post? (body-json request))
+            access (license/access db/ds (:user-id holder))]
+        (or (desktop-auth/protocol-refusal request (get body "protocol"))
+          (if (license/allows? access operation)
+            (f holder body access)
+            (json-response 403 {:error (license/reason access) :license access})))))))
 
 ;; ── 1. meta (2.3, 2.3.2) ───────────────────────────────────────────
 

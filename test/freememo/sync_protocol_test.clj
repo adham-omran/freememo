@@ -1,12 +1,15 @@
 (ns freememo.sync-protocol-test
   "The Sync Protocol (CONTEXT.md). freememo.net refuses a different number on
    sync, sign-in and the AI proxy with one 409 answer, and answers the same
-   number normally. Needs PostgreSQL with the server schema; the database
-   tests skip when it is down."
+   number normally. It also refuses a request that says its body is a form.
+   Needs PostgreSQL with the server schema; the database tests skip when it is
+   down."
   (:require [clojure.test :refer [deftest is testing]]
             [cheshire.core :as json]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
+            [ring.middleware.multipart-params :refer [wrap-multipart-params]]
+            [ring.middleware.params :refer [wrap-params]]
             [freememo.ai-proxy :as ai-proxy]
             [freememo.db :as db]
             [freememo.desktop-auth :as auth]
@@ -67,6 +70,36 @@
           (is (= 200 (:status meta)))
           (is (= mine (get (json/parse-string (:body meta)) "protocol")))
           (is (= 400 (:status ai)) "past the protocol gate, then the empty body is rejected"))))))
+
+(deftest a-body-that-the-form-parser-reads-is-refused
+  ;; The two Ring parsers run before every route, as in `prod`, and empty the
+  ;; body. The route then saw no fields: `download` ignored `tables` and sent
+  ;; the whole account. `curl -d` sends the first content type by default.
+  (when (db-up?)
+    (let [token (account!)
+          mine desktop-version/sync-protocol
+          post (fn [handler content-type body]
+                 ((wrap-params (wrap-multipart-params handler))
+                  (assoc-in (request token mine body) [:headers "content-type"] content-type)))]
+      (doseq [content-type ["application/x-www-form-urlencoded"
+                            "application/x-www-form-urlencoded; charset=UTF-8"
+                            "multipart/form-data; boundary=b"]
+              [route handler] {"meta" server/meta-handler
+                               "graves" server/graves-handler
+                               "upload" server/upload-handler
+                               "download" server/download-handler
+                               "finish" server/finish-handler
+                               "full/upload" server/full-upload-handler
+                               "full/download" server/full-download-handler
+                               "ai" ai-proxy/post-handler}]
+        (testing (str route " with " content-type)
+          (let [{:keys [status body]} (post handler content-type {:from 0 :tables ["topics"]})]
+            (is (= 415 status))
+            (is (= {"error" "json-required"} (json/parse-string body))))))
+      (testing "another content type, or none, reaches the route"
+        (doseq [content-type ["application/json" "text/plain;charset=UTF-8" nil]]
+          (is (= 400 (:status (post server/download-handler content-type {:from 0 :tables ["users"]})))
+            (str "the route reads the list and refuses it: " (pr-str content-type))))))))
 
 (deftest sign-in-refuses-a-different-protocol
   (when (db-up?)
