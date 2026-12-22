@@ -3850,6 +3850,47 @@
              WHERE started_at = ? AND minutes <> ?"
             (int minutes) (java.sql.Timestamp/from started-at) (int minutes)]))))
 
+(declare reroot-cards!)
+
+(defn- repair-card-roots!
+  "Point the cards of topics that moved at the document that they are in now. An
+   older version did not do this on a move, and then the purge of the old document
+   deleted the cards (plans/moved-topic-data-loss). The purge calls this first,
+   because an older Local Install can still upload such a move.
+
+   A moved topic with no owner gets the owner of the document that its cards name.
+   The repair is not an edit. So it runs with the sync bypass on, which keeps the
+   edit time of each row, and it cannot win over a real edit in sync.
+   Post: returns the number of cards that changed. With nothing to repair it only
+         reads."
+  ([] (jdbc/with-transaction [tx ds] (repair-card-roots! tx)))
+  ([tx]
+   (let [bypass! #(jdbc/execute-one! tx ["SELECT set_config('freememo.sync_apply', ?, true)" %])
+         wrong (jdbc/execute! tx
+                 ["WITH RECURSIVE up AS (
+                     SELECT DISTINCT topic_id, topic_id AS id FROM flashcards WHERE topic_id IS NOT NULL
+                     UNION ALL
+                     SELECT up.topic_id, t.parent_id FROM up JOIN topics t ON t.id = up.id
+                     WHERE t.parent_id IS NOT NULL)
+                   SELECT DISTINCT f.topic_id, top.id AS top_id, old.user_id AS old_owner
+                   FROM up JOIN topics top ON top.id = up.id AND top.parent_id IS NULL
+                   JOIN flashcards f ON f.topic_id = up.topic_id AND f.root_topic_id IS DISTINCT FROM top.id
+                   LEFT JOIN topics old ON old.id = f.root_topic_id"]
+                 {:builder-fn rs/as-unqualified-maps})]
+     (if (empty? wrong)
+       0
+       (do
+         (bypass! "on")
+         (doseq [[top-id owner] (distinct (map (juxt :top_id :old_owner) wrong)) :when owner]
+           (jdbc/execute-one! tx ["UPDATE topics SET user_id = ? WHERE id = ? AND user_id IS NULL" owner top-id]))
+         (let [n (reroot-cards! tx (distinct (map :topic_id wrong)))]
+           (jdbc/execute-one! tx ["SELECT freememo_flush_deferred_summaries()"])
+           (bypass! "")
+           (when (pos? n)
+             (tel/log! {:level :info :id ::repair-card-roots :data {:cards n}}
+               "Repaired cards that named an old document"))
+           n))))))
+
 (defn setup-schema []
   (tel/log! :info "Setting up database schema")
 
@@ -3906,6 +3947,9 @@
   ;; version row can ever duplicate an image payload. Idempotent; must run
   ;; before any save can version (plans/card-edit-history.md §3).
   (run-schema-step! #'normalize-inline-card-images!)
+
+  ;; A moved document shows no cards until this ran. The purge repairs again.
+  (run-schema-step! #'repair-card-roots!)
 
   ;; Hourly purge of staged documents whose undo window has elapsed.
   (run-schema-step! #'start-purge-scheduler!)
@@ -6263,6 +6307,54 @@
          )
          SELECT id FROM ancestors WHERE parent_id IS NULL"
         topic-id]))))
+
+(defn reroot-cards!
+  "Point each card in the trees of `topic-ids`, and the versions of those cards,
+   at the document that is now at the top of the tree.
+
+   `flashcards.root_topic_id` cascades, so a card that still names its old document
+   goes when that document goes (plans/moved-topic-data-loss). A tree whose top has
+   no owner stays as it is. The owner of a card is the owner of its document, so
+   those cards would belong to nobody.
+   Post: returns the number of cards that changed. A second call writes nothing."
+  [tx topic-ids]
+  (:n
+   (jdbc/execute-one! tx
+     ["WITH RECURSIVE tree AS (
+         SELECT t.id, root.id AS root_id
+         FROM topics t JOIN topics root ON root.id = freememo_root_topic_id(t.id)
+         WHERE t.id = ANY(?) AND root.user_id IS NOT NULL
+         UNION
+         SELECT c.id, tree.root_id FROM topics c JOIN tree ON c.parent_id = tree.id),
+       changed AS (
+         UPDATE flashcards f SET root_topic_id = tree.root_id
+         FROM tree
+         WHERE f.topic_id = tree.id AND f.root_topic_id IS DISTINCT FROM tree.root_id
+         RETURNING f.id),
+       cards AS (SELECT f.*, tree.root_id FROM flashcards f JOIN tree ON f.topic_id = tree.id),
+       scopes AS (
+         SELECT 'card' AS scope_type, id AS scope_id, root_id FROM cards
+         UNION SELECT 'occlusion_group', occlusion_group_id, root_id FROM cards
+         UNION SELECT 'score_group', score_group_id, root_id FROM cards),
+       versions AS (
+         UPDATE card_versions v SET root_topic_id = scopes.root_id
+         FROM scopes
+         WHERE v.scope_type = scopes.scope_type AND v.scope_id = scopes.scope_id
+           AND v.root_topic_id IS DISTINCT FROM scopes.root_id)
+       SELECT count(*) AS n FROM changed"
+      (long-array topic-ids)]
+     {:builder-fn rs/as-unqualified-maps})))
+
+(defn set-topic-parent!
+  "Move a topic of `user-id` under `parent-id` (nil: the top level), with its cards.
+   Each move from one document to another goes through here, because it owes
+   `reroot-cards!`. A child can have no owner of its own, and a document needs one.
+   Pre: the caller checked the owner and the cycle."
+  [tx user-id topic-id parent-id]
+  (jdbc/execute-one! tx
+    ["UPDATE topics SET parent_id = ?, user_id = COALESCE(user_id, ?) WHERE id = ?"
+     parent-id user-id topic-id])
+  (reroot-cards! tx [topic-id]))
 
 (defn- bump-user-usage!
   "Adjust users.usage_bytes by delta (signed). Clamped at 0.
@@ -11205,6 +11297,17 @@
                   :set {:undone_at [:now]}
                   :where [:and [:= :id entry-id] [:is :undone_at nil]]}))))
 
+(defn- with-current-roots
+  "Deleted-card `rows` with the root that their topics have now. A topic can move
+   after the delete, and its old document can be gone."
+  [conn rows]
+  (let [roots (into {} (map (juxt :id :root_id))
+                (jdbc/execute! conn
+                  ["SELECT id, freememo_root_topic_id(id) AS root_id FROM topics WHERE id = ANY(?)"
+                   (long-array (distinct (keep :topic_id rows)))]
+                  {:builder-fn rs/as-unqualified-maps}))]
+    (mapv (fn [row] (update row :root_topic_id #(get roots (:topic_id row) %))) rows)))
+
 (defn restore-flashcards-tx!
   "Re-insert deleted flashcards on the given connectable, preserving original
    ids. ON CONFLICT DO NOTHING — a card still present is left untouched, and so
@@ -11216,6 +11319,8 @@
    a deleted card before undoing, or the snapshot predates the duplicate repair
    and holds both copies of a pair.
 
+   Each card gets the root that its topic has now (`with-current-roots`).
+
    Clears each card's Anki association (anki_note_id, anki_synced_at): the delete
    path removed the Anki notes, so a restored card must come back UNSYNCED rather
    than falsely rendering as pushed/synced."
@@ -11226,12 +11331,15 @@
                         (cast-timestamps row flashcard-ts-cols)
                         (cond-> row
                           (some? (:io_fields row)) (update :io_fields ->jsonb)))
-                 snapshot-rows)]
-      (into []
-        (mapcat #(jdbc/execute! conn
-                   (sql/format {:insert-into :flashcards :values (vec %)
-                                :on-conflict [] :do-nothing true})))
-        (param-bounded-batches rows)))))
+                 (with-current-roots conn snapshot-rows))
+          result (into []
+                   (mapcat #(jdbc/execute! conn
+                              (sql/format {:insert-into :flashcards :values (vec %)
+                                           :on-conflict [] :do-nothing true})))
+                   (param-bounded-batches rows))]
+      ;; The versions of a deleted card stay with the old document until now.
+      (reroot-cards! conn (distinct (keep :topic_id rows)))
+      result)))
 
 (defn restore-flashcards!
   "Re-insert deleted flashcards from a snapshot in one transaction."
@@ -11628,23 +11736,19 @@
                   (= user-id (subtree-owner tx new-parent-id))))
           (let [entry-id (insert-undo-entry-raw! tx user-id "move-topic" "document"
                            [topic-id] {:topic-id topic-id :old-parent-id old-parent-id})]
-            (jdbc/execute! tx
-              (sql/format {:update :topics
-                           :set {:parent_id new-parent-id}
-                           :where [:= :id topic-id]}))
+            (set-topic-parent! tx user-id topic-id new-parent-id)
             (prune-undo-log! tx user-id)
             {:entry-id entry-id :old-parent-id old-parent-id :new-parent-id new-parent-id}))))))
 
 (defn restore-topic-parent!
   "Undo a move: set topic's parent_id back to the snapshot's :old-parent-id.
-   Idempotent — a plain UPDATE, safe to replay. `entry` is a parsed undo_log row."
+   The cards of the topic go back to the old document.
+   Idempotent, so it is safe to replay. `entry` is a parsed undo_log row."
   [entry]
   (let [{:keys [topic-id old-parent-id]} (:snapshot entry)]
     (when topic-id
-      (jdbc/execute! ds
-        (sql/format {:update :topics
-                     :set {:parent_id old-parent-id}
-                     :where [:= :id topic-id]})))))
+      (jdbc/with-transaction [tx ds]
+        (set-topic-parent! tx (:user_id entry) topic-id old-parent-id)))))
 
 (defn push-bibliography-to-descendants!
   "Copy topic-id's effective bibliography into every descendant extract as a
@@ -11720,6 +11824,8 @@
   []
   (let [[n repo-ids]
         (jdbc/with-transaction [tx ds]
+    ;; A card that names a deleted document must not go with it when its topic moved.
+    (repair-card-roots! tx)
     (let [repo-ids (mapv :id (jdbc/execute! tx
                                ["SELECT id FROM topics WHERE kind = 'repo' AND staged_delete_id IN
                                    (SELECT id FROM undo_log

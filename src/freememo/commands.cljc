@@ -822,7 +822,9 @@
                                     :max-length 500}
                        :table #{:topics} :views #{:refresh :tree-mutations}}
      :move-topic      {:label "Move topic" :class :mutation :palette-hidden true
-                       :table #{:topics :undo_log} :views #{:tree-mutations}}
+                       ;; The cards of the topic change their document.
+                       :table #{:topics :flashcards :card_versions :undo_log}
+                       :views #{:tree-mutations :card-mutations}}
      :remove-pin      {:label "Remove pin" :class :mutation :palette-hidden true
                        :table #{:topic_pins :undo_log} :views #{:pin-mutations}}
      :toggle-pin-placement {:label "Toggle pin placement" :class :mutation :palette-hidden true

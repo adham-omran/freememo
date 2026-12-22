@@ -222,36 +222,6 @@
         (do (log/log-error (str "Article split failed: " (.getMessage e)))
             {:success false :error "Could not create the topics. No topics were saved."})))))
 
-(defn- retain-descendant-cards!
-  "Reassign cards on retained topics before their old document root is deleted.
-   Pre: unrelated children have moved outside the batch.
-   Post: those cards and their version history reference their surviving roots."
-  [conn deleting-ids]
-  (let [cards (jdbc/execute! conn
-                ["WITH RECURSIVE ancestors AS (
-                    SELECT c.id AS card_id, c.occlusion_group_id, c.score_group_id,
-                           t.id AS topic_id, t.parent_id
-                    FROM flashcards c JOIN topics t ON t.id = c.topic_id
-                    WHERE c.root_topic_id = ANY(?) AND NOT (c.topic_id = ANY(?))
-                    UNION ALL
-                    SELECT a.card_id, a.occlusion_group_id, a.score_group_id, t.id, t.parent_id
-                    FROM ancestors a JOIN topics t ON t.id = a.parent_id)
-                  SELECT card_id, occlusion_group_id, score_group_id, topic_id AS root_id
-                  FROM ancestors WHERE parent_id IS NULL"
-                 deleting-ids deleting-ids] row-options)]
-    (doseq [[root-id root-cards] (group-by :root_id cards)]
-      (let [card-ids (long-array (map :card_id root-cards))
-            occlusion-ids (long-array (keep :occlusion_group_id root-cards))
-            score-ids (long-array (keep :score_group_id root-cards))]
-        (jdbc/execute! conn
-          ["UPDATE flashcards SET root_topic_id = ? WHERE id = ANY(?)" root-id card-ids])
-        (jdbc/execute! conn
-          ["UPDATE card_versions SET root_topic_id = ? WHERE root_topic_id = ANY(?)
-            AND ((scope_type = 'card' AND scope_id = ANY(?))
-              OR (scope_type = 'occlusion_group' AND scope_id = ANY(?))
-              OR (scope_type = 'score_group' AND scope_id = ANY(?)))"
-           root-id deleting-ids card-ids occlusion-ids score-ids])))))
-
 (defn- restore-source-highlight!
   "Pre: source is locked when present. Post: restore its exact prior HTML only if unchanged.
    Invariant: later source edits and read-only content survive undo."
@@ -291,10 +261,7 @@
           (doseq [child children :when (not (deleting (:id child)))]
             (let [parent-id (loop [id (:parent_id child)]
                               (if (deleting id) (recur (get parents id)) id))]
-              (jdbc/execute! tx
-                ["UPDATE topics SET parent_id = ?, user_id = COALESCE(user_id, ?) WHERE id = ?"
-                 parent-id user-id (:id child)])))
-          (retain-descendant-cards! tx ids)
+              (db/set-topic-parent! tx user-id (:id child) parent-id)))
           (let [cards (jdbc/execute! tx
                         ["SELECT * FROM flashcards WHERE topic_id = ANY(?) OR root_topic_id = ANY(?)"
                          ids ids] row-options)]
