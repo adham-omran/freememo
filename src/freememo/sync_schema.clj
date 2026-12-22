@@ -131,7 +131,7 @@
 (def peer-local-columns
   "Columns that are never sent (class 7 inside a synced table). Each names a
    peer-local row, so the receiver keeps its own value (2.4.3)."
-  {:topics ["staged_delete_id"]
+  {:topics ["staged_delete_id" "new_in_delete_id"]
    :curricula ["staged_delete_id"]
    :assistant_runs ["owner_slot"]
    :assistant_chats ["staged_delete_id"]})

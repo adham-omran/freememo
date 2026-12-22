@@ -118,9 +118,12 @@
   "Each step boundary of `sync-client/run-sync!`, as the var to break."
   [[:after-meta #'client/graves-step! 1]
    [:before-moves #'client/send-moves! 1]
+   [:inside-moves #'client/changed-places 1]
    [:after-moves #'client/exchange-graves! 2]
    ;; The first exchange takes the moves of the web, and then it applies the graves.
    [:inside-early-download #'apply/apply-rows! 1]
+   [:before-put-back #'client/server-places 1]
+   [:inside-put-back #'db/set-topic-parent! 1]
    [:after-early-download #'apply/apply-graves! 1]
    [:inside-topic-graves-apply #'apply/apply-graves! 2]
    [:after-topic-upload-commit #'client/settle-upload! 1]
@@ -138,10 +141,18 @@
         (testing (name step)
           (let [[_ moved child :as library] (library! u round)
                 [_ web-moved web-child :as web-library] (library! u (str round " web"))
+                ;; The topic of each `guest` moves into its `host` on one peer, and the
+                ;; other peer deletes the host.
+                [guest host web-guest web-host] (mapv #(library! u (str round " " %))
+                                                  ["guest" "host" "web guest" "web host"])
                 _ (is (= :idle (:state (client/sync-now!))) "both peers have the documents")
-                _ (work! u round (into library web-library))
+                _ (work! u round (concat library web-library guest host web-guest web-host))
                 _ (move-out! u library)
                 _ (with-redefs [db/ds @server-ds] (move-out! u web-library))
+                _ (db/reparent-topic! u (second guest) (first host))
+                _ (one @server-ds "DELETE FROM topics WHERE id = ? RETURNING id" (first host))
+                _ (with-redefs [db/ds @server-ds] (db/reparent-topic! u (second web-guest) (first web-host)))
+                _ (one db/ds "DELETE FROM topics WHERE id = ? RETURNING id" (first web-host))
                 _ (edit-both! child)
                 _ (one db/ds "UPDATE topics SET content = 'edited here' WHERE id = ? RETURNING id" web-moved)
                 stopped (with-redefs-fn {v (stop-on-call @v n)} client/sync-now!)
@@ -156,7 +167,11 @@
             (is (= [nil moved] (map #(second (get (:topics serv) %)) [moved child])) "the moved topic kept its child")
             (is (= [nil web-moved] (map #(second (get (:topics serv) %)) [web-moved web-child]))
               "and so did the topic that the web moved")
-            (is (every? (set (vals (:cards serv))) (for [r [round (str round " web")] t ["moved" "child"]]
+            (doseq [[document moved child] [guest web-guest]]
+              (is (= [nil document moved] (map #(second (get (:topics serv) %)) [document moved child]))
+                "a topic that moved into a deleted document is in its old one"))
+            (is (= [] (keep (:topics serv) (concat host web-host))) "and the deleted documents are gone")
+            (is (every? (set (vals (:cards serv))) (for [r (map #(str round %) ["" " web" " guest" " web guest"]) t ["moved" "child"]]
                                                      (str "card in " t " " r)))
               "and their cards")
             (is (zero? (:n (one db/ds "SELECT count(*) AS n FROM topics WHERE usn = -1"))) "nothing left pending")

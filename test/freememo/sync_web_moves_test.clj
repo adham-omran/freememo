@@ -1,17 +1,20 @@
 (ns freememo.sync-web-moves-test
-  "A topic that the web moved out of a deleted document stays on both peers
-   (plans/sync-correctness ticket 02, plans/electron-local-db-sync.md 2.3).
+  "The web deletes a document, and a topic of another place stays on both peers
+   (plans/sync-correctness tickets 02 and 05, plans/electron-local-db-sync.md 2.3).
 
-   The opposite direction of `freememo.sync-moves-test`. Each test moves and
-   deletes on a real server, as the web does, while this desktop is offline.
-   Then it runs one sync. Opt-in: see `freememo.sync-e2e`."
+   The opposite direction of `freememo.sync-moves-test`. Each test deletes on a real
+   server, as the web does, while this desktop is offline. The first tests move a
+   topic out of the document on the web, and the last ones move a topic into it on
+   this desktop. Then one sync runs. Opt-in: see `freememo.sync-e2e`."
   (:require [clojure.test :refer [deftest is testing]]
             [freememo.db :as db]
             [freememo.sync-client :as client]
             [freememo.sync-e2e
-             :refer [all card! delete-for-good! desktop-user e2e? on-both on-the-web one roots
-                     server-ds sync! synced-library! take-conflicts! topic! tree version-roots]]
+             :refer [all card! delete! delete-for-good! desktop-user e2e? on-both on-the-web one purge!
+                     roots server-ds sync! synced-library! take-conflicts! topic! tree two-documents!
+                     version-roots]]
             [freememo.topic-move :as topic-move]
+            [freememo.undo :as undo]
             [next.jdbc :as jdbc]))
 
 (defn- move-out-and-delete!
@@ -220,3 +223,163 @@
       (sync!)
       (is (= {b nil g b} (tree a b g (:a other) (:b other) (:g other))))
       (is (= [] (take-conflicts!))))))
+
+;; ── This desktop moves a topic into a document that the web deletes (ticket 05) ──
+
+(defn- move! [topic parent]
+  (is (some? (topic-move/move-topic! @desktop-user topic parent)) "the user can make this move"))
+
+(defn- delete-on-the-web! [topic]
+  (one @server-ds "DELETE FROM topics WHERE id = ? RETURNING id" topic))
+
+(deftest a-topic-that-moved-into-a-deleted-document-goes-back
+  (when (e2e?)
+    (doseq [place ["the document" "a child topic of it" "a topic that is new in it"]]
+      (testing (str "into " place)
+        (let [{:keys [a b g o c in-b in-g]} (two-documents!)
+              part (topic! nil "names G as its source")
+              downloads (atom 0)
+              download! @#'client/download-blob!]
+          (one db/ds "UPDATE topics SET article_split_source_id = ? WHERE id = ? RETURNING id" g part)
+          (jdbc/execute! db/ds ["INSERT INTO topic_files (topic_id, mime_type, file_size, file_data)
+                                 VALUES (?, 'application/pdf', 4, ?)" g (.getBytes "%PDF")])
+          (sync!)
+          (let [added (topic! o "new in O")]
+            (move! b ({"the document" o "a child topic of it" c} place added))
+            (edit-topic! db/ds g "edited here")
+            (delete-on-the-web! o)
+            (with-redefs-fn {#'client/download-blob! (fn [& args] (swap! downloads inc) (apply download! args))} sync!)
+            (is (= {a nil b a g b} (tree a b g o c added)) "B is in A again, and G is still in it")
+            (is (= {in-b a in-g a} (roots in-b in-g)))
+            (is (= {in-b a in-g a} (version-roots in-b in-g)))
+            (is (= "edited here" (content g)))
+            (is (= g (on-both #(:id (one % "SELECT article_split_source_id AS id FROM topics WHERE id = ?" part)))))
+            (is (= 1 (on-both #(:n (one % "SELECT count(*) AS n FROM topic_files WHERE topic_id = ?" g)))))
+            (is (= 0 @downloads) "no file came again")
+            (is (= [["topics" added]] (take-conflicts!)) "only the new topic is in the conflict report")))))))
+
+(deftest the-cards-go-back-when-the-deleted-topic-was-in-a-document-that-stays
+  (when (e2e?)
+    (let [{:keys [a b g o c in-b in-g in-o]} (two-documents!)]
+      (move! b c)
+      (delete-on-the-web! c)
+      (sync!)
+      (is (= {a nil b a g b o nil} (tree a b g o c)))
+      (is (= {in-b a in-g a in-o o} (roots in-b in-g in-o)))
+      (is (= {in-b a in-g a} (version-roots in-b in-g)))
+      (is (= [] (take-conflicts!))))))
+
+(deftest a-topic-whose-old-place-is-not-free-goes-to-the-top-level
+  (when (e2e?)
+    (testing "the user moved the old document into it"
+      (let [{:keys [a b g o in-a in-b in-g]} (two-documents!)]
+        (move! b o)
+        (move! a b)
+        (delete-on-the-web! o)
+        (sync!)
+        (is (= {b nil a b g b} (tree a b g o)))
+        (is (= {in-a b in-b b in-g b} (roots in-a in-b in-g)))
+        (is (= [] (take-conflicts!)))))
+    (testing "the user deleted the old document here"
+      (let [{:keys [a b g o in-a in-b in-g]} (two-documents!)]
+        (one db/ds "UPDATE topics SET user_id = NULL WHERE id = ? RETURNING id" b)
+        (move! b o)
+        (delete-for-good! a)
+        (delete-on-the-web! o)
+        (sync!)
+        (is (= {b nil g b} (tree a b g o)))
+        (is (= {in-b b in-g b} (roots in-a in-b in-g)))
+        (is (= @desktop-user (on-both #(:user_id (one % "SELECT user_id FROM topics WHERE id = ?" b)))))
+        (is (= [] (take-conflicts!)))))))
+
+(deftest the-cards-follow-a-topic-that-becomes-a-document
+  ;; All the topics are in one document, so the moves here do not change a card.
+  (when (e2e?)
+    (let [r (topic! nil "R") d (topic! r "D") t (topic! d "T") deleted (topic! r "deleted")
+          in-t (card! t "in T") in-d (card! d "in D")]
+      (sync!)
+      (move! t deleted)
+      (move! d t)
+      (delete-on-the-web! deleted)
+      (sync!)
+      (is (= {r nil t nil d t} (tree r d t deleted)))
+      (is (= {in-t t in-d t} (roots in-t in-d)))
+      (is (= {in-t t in-d t} (version-roots in-t in-d)))
+      (is (= [] (take-conflicts!))))))
+
+(deftest a-topic-that-moved-inside-the-kept-tree-keeps-its-new-place
+  (when (e2e?)
+    (let [{:keys [a b g o]} (two-documents!)
+          section (topic! b "new in B")
+          in-section (card! section "new in the section")]
+      (move! g section)
+      (move! b o)
+      (delete-on-the-web! o)
+      (sync!)
+      (is (= {a nil b a section b g section} (tree a b g section o)))
+      (is (= {in-section a} (roots in-section)))
+      (is (= [] (take-conflicts!))))))
+
+(deftest the-delete-wins-when-the-web-also-deleted-the-old-document
+  (when (e2e?)
+    (let [{:keys [a b g o in-b]} (two-documents!)]
+      (move! b o)
+      (delete-on-the-web! o)
+      (delete-on-the-web! a)
+      (sync!)
+      (is (= {} (tree a b g o)))
+      (is (= {} (roots in-b)))
+      (is (some #{["topics" b]} (take-conflicts!)) "the conflict report has the moved topic (6.2)"))))
+
+(deftest the-places-of-many-topics-come-in-pages
+  (when (e2e?)
+    (let [{:keys [a b g o]} (two-documents!)
+          ;; A page has 500 rows in id order, so the two moved topics are not in one page.
+          far (+ b 700600)]
+      (jdbc/execute! @server-ds ["INSERT INTO topics (id, user_id, parent_id, title)
+                                  SELECT n, ?, CASE WHEN n = ?::bigint THEN ?::bigint END, 'page filler'
+                                  FROM generate_series(?::bigint, ?::bigint) n"
+                                 @desktop-user far a (+ b 700000) far])
+      (sync!)
+      (move! b o)
+      (move! far o)
+      (delete-on-the-web! o)
+      (sync!)
+      (is (= {a nil b a g b far a} (tree a b g far o)))
+      (is (= [] (take-conflicts!))))))
+
+(deftest a-topic-that-moved-in-during-the-undo-window-of-the-web-stays
+  (when (e2e?)
+    (doseq [end ["the purge" "the undo of the delete"]]
+      (testing end
+        (let [{:keys [a b g o in-b in-g]} (two-documents!)
+              entry (on-the-web #(delete! o))
+              added (topic! o "new in O")]
+          (move! b o)
+          (sync!)
+          (is (= {a nil b o g b added o} (tree a b g added)) "the web takes the move")
+          (when (= end "the undo of the delete")
+            (is (:ok? (on-the-web #(undo/undo-entry! @desktop-user entry)))))
+          (on-the-web purge!)
+          (sync!)
+          (is (= (if (= end "the purge") {a nil b nil g b} {a nil o nil b o g b added o})
+                (tree a b g o added)))
+          (let [root (if (= end "the purge") b o)]
+            (is (= {in-b root in-g root} (roots in-b in-g)))
+            (is (= {in-b root in-g root} (version-roots in-b in-g))))
+          (is (= [] (take-conflicts!))))))))
+
+(deftest an-edit-before-the-purge-is-not-lost
+  (when (e2e?)
+    (let [{:keys [b g o in-b]} (two-documents!)]
+      (on-the-web #(delete! o))
+      (move! b o)
+      (sync!)
+      (edit-topic! db/ds b "edited here")
+      (edit-card! in-b "edited here")
+      (on-the-web purge!)
+      (sync!)
+      (is (= {b nil g b} (tree b g o)))
+      (is (= "edited here" (content b)))
+      (is (= "edited here" (question in-b)))
+      (is (= {in-b b} (roots in-b))))))

@@ -55,8 +55,10 @@
     "delete-document" (db/restore-staged-document! user-id entry)
     "delete-curriculum" (curriculum/restore-staged-curriculum! user-id entry)
     "delete-assistant-chat" (do (db/restore-staged-assistant-chat! user-id entry) nil)
-    "move-topic"      (when-not (db/restore-topic-parent! entry)
-                        {:refused "The old parent is now inside this topic. Move it out first."})
+    "move-topic"      (when-let [why (db/restore-topic-parent! entry)]
+                        {:refused (case why
+                                    :parent-inside "The old parent is now inside this topic. Move it out first."
+                                    :deleted "Undo the delete of the document first.")})
     "split-article"   (article-split/undo-batch! user-id entry)
     "reject-question" (do (db/restore-rejected-question! (:snapshot entry)) nil)
     "reject-fact"     (do (db/restore-rejected-fact! (:snapshot entry)) nil)

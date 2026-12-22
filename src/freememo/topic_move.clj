@@ -16,7 +16,8 @@
   "Re-parent topic-id under new-parent-id (nil ⇒ top level) for user-id.
    Returns the db result map (carries :entry-id) on success, or nil when the
    move is rejected (not owned / would create a cycle / cross-user target /
-   no-op). On success bumps :tree-mutations and :card-mutations."
+   no-op / the topic or its new parent is deleted). On success bumps
+   :tree-mutations and :card-mutations."
   [user-id topic-id new-parent-id]
   (try
     (when-let [r (db/reparent-topic! user-id topic-id new-parent-id)]

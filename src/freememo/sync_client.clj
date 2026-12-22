@@ -4,7 +4,8 @@
    One sync runs these steps (2.3):
    0. top up id blocks below 20 % (1.2.5),
    1. `meta`: protocol, epoch and license (2.3.2),
-   2. graves both ways, and before the grave of a topic, the moves out of it,
+   2. graves both ways, and before the grave of a topic, the moves out of it. A
+      topic that moved into it goes back to the place that the deleting peer knows,
    3. pending rows up, then the server's corrections back,
    4. rows down since the checkpoint, skipping this sync's own uploads,
    5. apply, in one transaction per download,
@@ -315,15 +316,118 @@
           (recur next-cursor (filterv (comp waits? row-key) batch) touched)
           touched)))))
 
+(defn- topic-places
+  "One page of the places that topics have on the server: {:places {id parent} :cursor c}.
+   `request` is the body of a download, without its table and its end. It has no upper
+   limit, because a long transaction can hold back a change (2.2)."
+  [request]
+  (let [{:strs [rows cursor]} (ok-body! (call! :post "/api/sync/download"
+                                          :json-body (assoc request :to Long/MAX_VALUE :tables [:topics]))
+                                :topic-places)]
+    ;; An older server ignores `tables`.
+    {:places (into {} (comp (filter #(= "topics" (get % "t")))
+                        (map #(let [r (get % "r")] [(get r "id") (get r "parent_id")])))
+               rows)
+     :cursor cursor}))
+
+(defn- server-places
+  "The places on the server of the topics `ids`. A topic that the server does not have is
+   not in the answer.
+   A page has the topics in id order, and a cursor can start it at any id. So one request
+   answers for each id up to the last one of its page."
+  [ids]
+  (let [table (.indexOf ^java.util.List fmt/synced-tables :topics)]
+    (loop [ids (sort ids) known {}]
+      (if-let [id (first ids)]
+        (let [{:keys [places cursor]} (topic-places {:from 0 :cursor {:table table :after {:id (dec id)}}})
+              last-id (when (= table (get cursor "table")) (get-in cursor ["after" "id"]))
+              [answered later] (split-with #(or (nil? last-id) (<= % last-id)) ids)]
+          (recur later (into known (select-keys places answered))))
+        known))))
+
+(defn- changed-places
+  "The places on the server of the topics that changed there since `from`."
+  [from]
+  (loop [cursor nil changed {}]
+    (let [{:keys [places] next-cursor :cursor} (topic-places {:from from :cursor cursor})
+          changed (into changed places)]
+      (if next-cursor (recur next-cursor changed) changed))))
+
+(defn- kept-and-lost
+  "What to do with the topics that are in the topics `deleting`, but that the user who
+   deleted those did not see there. `places` has {id parent} on the peer that did not
+   delete, and `known?` says if the other peer has a topic.
+   - A known topic moved in. It is kept, with everything that is in it.
+   - A topic that is not known is new there. It is lost with its parent (6.2).
+   Post: {:kept ids :lost ids}, two sets."
+  [places deleting known?]
+  (let [goes? (fn [id]
+                ;; The pages of `places` can be of different moments, so there can be a loop.
+                (loop [above (places id) seen #{}]
+                  (cond
+                    (contains? deleting above) true
+                    (or (nil? above) (seen above) (known? above)) false
+                    :else (recur (places above) (conj seen above)))))
+        {kept true lost false} (group-by (comp boolean known?)
+                                 (filter goes? (remove deleting (keys places))))]
+    {:kept (set kept) :lost (set lost)}))
+
+(defn- free-place?
+  "True when topic `id` can go into topic `place`: that is here, it does not go, and it
+   is not inside `id`."
+  [tx going id place]
+  (and (some? place) (not (going place))
+    (:free (jdbc/execute-one! tx ["WITH RECURSIVE above AS (
+                                     SELECT id, parent_id FROM topics WHERE id = ?
+                                     UNION SELECT t.id, t.parent_id FROM topics t JOIN above ON t.id = above.parent_id)
+                                   SELECT count(*) > 0 AND NOT bool_or(id = ?) AS free FROM above" place id] opts))))
+
+(defn- put-back-moved-topics!
+  "Before the topics `deleting` go here, take out each topic that this desktop moved into
+   them. It goes to its place on the server, with everything in it. When that place is not
+   free, it goes to the top level. The delete would take it here, and the server did not
+   change it, so no download would bring it back (plans/sync-correctness ticket 05).
+   Pre:  `tx` is from `with-apply-tx`, and has the lock of `db/lock-topic-tree!`.
+         `take-moves!` ran.
+   Post: returns the tables that changed. The moved topics are pending, and so are the
+         cards that got another document. A topic that is new here stays where it is, and
+         goes with its document to the conflict report."
+  [tx user-id deleting]
+  (let [ids (long-array deleting)
+        inside (jdbc/execute! tx ["WITH RECURSIVE inside AS (
+                                     SELECT id, parent_id, usn FROM topics WHERE parent_id = ANY(?) AND NOT id = ANY(?)
+                                     UNION
+                                     SELECT t.id, t.parent_id, t.usn FROM topics t JOIN inside ON t.parent_id = inside.id
+                                     WHERE NOT t.id = ANY(?))
+                                   SELECT * FROM inside" ids ids ids] opts)
+        ;; The other topics did not move here, so they stay with their parent.
+        asked (filter #(or (= -1 (:usn %)) (deleting (:parent_id %))) inside)
+        places (server-places (map :id asked))
+        {:keys [kept lost]} (kept-and-lost (into {} (map (juxt :id :parent_id)) inside)
+                              deleting (partial contains? places))
+        going (into deleting lost)]
+    (doseq [id (sort kept) :let [place (places id)]]
+      (db/set-topic-parent! tx user-id id (when (free-place? tx going id place) place) :pending? true))
+    (when (seq kept)
+      (tel/log! {:level :info :id ::put-back-moved-topics :data {:topics (sort kept)}}
+        "Kept topics that moved into a topic that the server deleted")
+      #{:topics :flashcards :card_versions})))
+
 (defn- apply-server-graves!
   "Delete here what the server deleted. Before a topic goes, take what the web moved
-   out of it since `from` (`take-moves!`).
+   out of it since `from` (`take-moves!`), and take out what this desktop moved into it
+   (`put-back-moved-topics!`).
    Pre:  `tx` is from `with-apply-tx`.
    Post: returns the tables that changed."
   [tx user-id from graves]
+  ;; Before the first row lock. `take-moves!` can write a card before a topic.
+  (when (seq graves)
+    (db/lock-topic-tree! tx user-id))
   (let [deleting (grave-topic-ids graves)
         here? (jdbc/execute-one! tx ["SELECT 1 FROM topics WHERE id = ANY(?) LIMIT 1" (long-array deleting)])
-        moved (when here? (take-moves! tx user-id from deleting))]
+        moved (when here?
+                (into (take-moves! tx user-id from deleting)
+                  (put-back-moved-topics! tx user-id deleting)))]
     (into (:touched (apply/apply-graves! tx {:peer :desktop :user-id user-id} graves)) moved)))
 
 (defn- exchange-graves!
@@ -520,22 +624,43 @@
    `sources` go too, because a topic can name a new one. A row that needs a row of a
    later batch goes again, as in `upload-tables!`. In the last round, a topic in a loop
    keeps its place on the server (2.4.5).
+   The web can have moved a topic into one that goes. The delete would take it on both
+   peers, so its place here goes up too (plans/sync-correctness ticket 05). Such a topic
+   can be in one that is new on the web, and that also goes. When the server does not have
+   that place, the topic goes to the top level there. A long transaction can hold back the
+   grave of that place, so this desktop does not know (2.2).
    Pre:  `seen` is as in `upload-step!`. `deleting` holds the ids of the topics that
          this desktop deletes next. With them, the server takes only the place of a
          row that changed there. So this cannot overwrite a newer text.
    Post: nothing changed here. The rows stay pending, `upload-step!` sends them
          again, and only that upload decides about a text or a refusal. So a sync
          that stops here loses nothing."
-  [seen deleting]
-  (loop [rows (into [] (mapcat #(pending-rows db/ds %)) place-tables)
-         last? false]
-    (let [send! #(ok-body! (call! :post "/api/sync/upload"
-                             :json-body (assoc seen :deleting deleting :rows % :keep_place last?))
-                   :moves)
-          waiting (into #{} (mapcat #(waiting-keys {:rejected (get (send! %) "rejected")})) (batches rows))
-          again (filterv (comp waiting row-key) rows)]
-      (when (and (seq again) (not last?))
-        (recur again (= (count again) (count rows)))))))
+  [user-id seen deleting]
+  (let [places (changed-places (:base seen))
+        here (into #{} (map :id)
+               (jdbc/execute! db/ds ["SELECT id FROM topics WHERE id = ANY(?)" (long-array (keys places))] opts))
+        {:keys [kept lost]} (kept-and-lost places deleting here)
+        deleting (into deleting lost)
+        rows-to-send (fn [table]
+                       (if (= :topics table)
+                         (apply/read-rows db/ds table "t.usn = -1 OR t.id = ANY(?)" [(long-array kept)])
+                         (pending-rows db/ds table)))]
+    (when (seq kept)
+      (tel/log! {:level :info :id ::send-kept-topics :data {:topics (sort kept)}}
+        "The web moved topics into a topic that was deleted here"))
+    (loop [rows (into [] (mapcat rows-to-send) place-tables)
+           last? false]
+      (let [send! #(ok-body! (call! :post "/api/sync/upload"
+                               :json-body (assoc seen :deleting deleting :rows % :keep_place last?))
+                     :moves)
+            waiting (into #{} (mapcat #(waiting-keys {:rejected (get (send! %) "rejected")})) (batches rows))
+            again (filterv (comp waiting row-key) rows)]
+        (if last?
+          (run! send! (batches (into [] (comp (filter #(and (= "topics" (get % "t")) (kept (get-in % ["k" "id"]))))
+                                          (map #(update % "r" assoc "parent_id" nil "user_id" user-id)))
+                                 again)))
+          (when (seq again)
+            (recur again (= (count again) (count rows)))))))))
 
 (defn- graves-step!
   "Exchange the deletions (2.3, step 2).
@@ -550,7 +675,7 @@
         deleting (grave-topic-ids graves)]
     (if (seq deleting)
       (let [{:keys [to touched]} (exchange-graves! user-id checkpoint (filterv (of? "flashcards") graves))]
-        (send-moves! {:base checkpoint :graves_to to} deleting)
+        (send-moves! user-id {:base checkpoint :graves_to to} deleting)
         (update (exchange-graves! user-id checkpoint (into [] (remove (of? "flashcards")) graves))
           :touched into touched))
       (exchange-graves! user-id checkpoint graves))))

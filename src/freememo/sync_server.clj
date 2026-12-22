@@ -299,7 +299,8 @@
    multi-page download reads one consistent window.
    `tables` in the body names the only tables to send. A client sends the same
    list with each page. The cursor counts in `fmt/synced-tables`, not in the
-   list, so it names the same place whatever the list holds.
+   list, so it names the same place whatever the list holds. A client can also make
+   a cursor itself, to start at one topic (`sync-client/server-places`).
    Post: {:to :rows :graves :cursor}. `cursor` is nil after the last page.
          Graves come with the first page, for the window after the graves
          step's `to`; a download from 0 (a full download) carries none.

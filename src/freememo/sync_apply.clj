@@ -586,7 +586,8 @@
    else. The newer write wins, as for any column. The new place also wins when the
    old one is a topic in `:deleting`, because the row would go with that topic.
    A topic with no owner also gets the owner that `r` names, because a document
-   needs one (`db/set-topic-parent!`).
+   needs one (`db/set-topic-parent!`). Its cards go with it, because the sender does not
+   send a card that did not change there.
    Post: the next state, or one of `waits`. The row keeps its `mtime`, so
          the ordinary upload that follows still finds the newer text."
   [^Connection tx {:keys [deleting]} state row {:keys [table name place] :as meta} key-map r existing]
@@ -603,8 +604,10 @@
                                                 (= :topics table) (conj "user_id = COALESCE(t.user_id, p.user_id)")))
                                name (key-match meta))
                              (->json r) (->json key-map)])
-          (.releaseSavepoint tx sp)
-          (-> state (update :applied inc) (update :touched conj table))
+          (let [cards (if (= :topics table) (db/reroot-cards! tx [(get key-map "id")]) 0)]
+            (.releaseSavepoint tx sp)
+            (cond-> (-> state (update :applied inc) (update :touched conj table))
+              (pos? cards) (update :touched conj :flashcards :card_versions)))
           (catch PSQLException e
             (.rollback tx sp)
             (or (wait-for e)

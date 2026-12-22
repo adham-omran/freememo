@@ -70,13 +70,29 @@
     (is (= :idle (:state (client/sync-now!))) "the library is on both peers")
     ids))
 
-(defn delete-for-good!
-  "Delete a topic as the user does, and let the undo window pass."
+(defn two-documents!
+  "`synced-library!`, and document O with the child topic C, each with one card."
+  []
+  (let [o (topic! nil "O") c (topic! o "C")]
+    (into {:o o :c c :in-o (card! o "in O") :in-c (card! c "in C")} (synced-library!))))
+
+(defn delete!
+  "Delete a topic as the user does. Returns the undo entry. The purge comes 12 hours later."
   [topic]
-  (staged-delete/stage-deletion! @desktop-user topic true)
+  (:entry-id (staged-delete/stage-deletion! @desktop-user topic true)))
+
+(defn purge!
+  "Let the undo window of each delete pass, and run the purge."
+  []
   (jdbc/execute! db/ds ["UPDATE undo_log SET occurred_at = now() - interval '13 hours'
                          WHERE action_type = 'delete-document'"])
   (db/purge-staged-documents!))
+
+(defn delete-for-good!
+  "Delete a topic as the user does, and let the undo window pass."
+  [topic]
+  (delete! topic)
+  (purge!))
 
 (defn on-the-web
   "Run `(f)` on the database of the server, as the web app does."

@@ -10,6 +10,7 @@
             [next.jdbc.result-set :as rs]
             [ring.middleware.multipart-params :refer [wrap-multipart-params]]
             [ring.middleware.params :refer [wrap-params]]
+            [freememo.account-transfer-format :as fmt]
             [freememo.ai-proxy :as ai-proxy]
             [freememo.db :as db]
             [freememo.desktop-auth :as auth]
@@ -30,6 +31,12 @@
   (is (nil? (auth/protocol-refusal {:headers {}} nil)))
   (is (= 409 (:status (auth/protocol-refusal {:headers {"x-freememo-major" "1"}} nil)))
     "an old Local Install sends the major header and no Sync Protocol"))
+
+(deftest a-table-does-not-change-its-number-in-one-protocol
+  ;; An installed app counts in its own list when it asks for topics from a given id
+  ;; (`sync-client/server-places`). A new table before `topics` needs a new protocol, or
+  ;; the app takes each topic for one that the server does not have.
+  (is (= [1 2] [desktop-version/sync-protocol (.indexOf ^java.util.List fmt/synced-tables :topics)])))
 
 (defn- db-up? []
   (try (jdbc/execute-one! db/ds ["SELECT 1 FROM desktop_tokens LIMIT 1"]) true (catch Exception _ false)))

@@ -10,7 +10,8 @@
    it is down.
 
    The last tests are for moves that would put a topic inside itself
-   (plans/sync-correctness ticket 06)."
+   (plans/sync-correctness ticket 06), and for moves into a deleted document
+   (ticket 05)."
   (:require [clojure.test :refer [deftest is testing]]
             [freememo.cards :as cards]
             [freememo.db :as db]
@@ -64,13 +65,23 @@
   [root]
   (:total_cards (one "SELECT total_cards FROM document_summaries WHERE root_topic_id = ?" root)))
 
+(defn- let-the-undo-window-pass!
+  "Let the undo window of each delete of `u` pass."
+  [u]
+  (one "UPDATE undo_log SET occurred_at = now() - interval '13 hours'
+        WHERE user_id = ? AND action_type = 'delete-document'" u))
+
+(defn- purge!
+  "Let the undo window of each delete of `u` pass, and run the purge."
+  [u]
+  (let-the-undo-window-pass! u)
+  (db/purge-staged-documents!))
+
 (defn- delete-for-good!
   "Delete a topic as the user does, and let the undo window pass."
   [u topic]
   (staged-delete/stage-deletion! u topic true)
-  (one "UPDATE undo_log SET occurred_at = now() - interval '13 hours'
-        WHERE user_id = ? AND action_type = 'delete-document'" u)
-  (db/purge-staged-documents!))
+  (purge! u))
 
 (deftest a-moved-topic-keeps-its-cards-when-its-old-document-is-deleted
   (when (db-up?)
@@ -297,3 +308,125 @@
                            (jdbc/execute! db/ds ["SELECT root_topic_id, total_items FROM document_summaries
                                                   WHERE root_topic_id = ANY(?)" (long-array [a b])] opts)))
               "B is the only document, and it holds the three topics")))))))
+
+;; ── A topic that moved into a deleted document (plans/sync-correctness ticket 05) ───
+
+(deftest a-move-into-a-deleted-document-changes-nothing
+  ;; Another tab can still show the deleted document.
+  (when (db-up?)
+    (let [{:keys [u a b g]} (library)
+          d (topic! u nil "D")]
+      (staged-delete/stage-deletion! u d true)
+      (is (nil? (topic-move/move-topic! u b d)))
+      (is (nil? (topic-move/move-topic! u b (topic! u (topic! u d "new in D") "in the new one"))))
+      (is (= {a nil b a g b} (tree a b g)))
+      (is (= #{"in A" "in B" "in G"} (cards-of a)))
+      (testing "and the same for a move of a deleted topic"
+        (staged-delete/stage-deletion! u b true)
+        (is (nil? (topic-move/move-topic! u g a)))
+        (is (= {b a g b} (tree b g)))))))
+
+(deftest the-undo-of-a-move-waits-for-the-undo-of-the-delete
+  (when (db-up?)
+    (doseq [[deleted move-and-delete!]
+            [["the old document" (fn [{:keys [u a b]}]
+                                   (let [move (topic-move/move-topic! u b nil)]
+                                     [move (staged-delete/stage-deletion! u a true)]))]
+             ["the topic, with its new document" (fn [{:keys [u b]}]
+                                                   (let [d (topic! u nil "D")
+                                                         move (topic-move/move-topic! u b d)]
+                                                     [move (staged-delete/stage-deletion! u d true)]))]]]
+      (testing deleted
+        (let [{:keys [u a b g] :as l} (library)
+              [move delete] (move-and-delete! l)
+              before (tree a b g)
+              undo! #(select-keys (undo/undo-entry! u (:entry-id %)) [:ok? :error])]
+          (is (= {:ok? false :error "Undo the delete of the document first."} (undo! move)))
+          (is (= before (tree a b g)) "nothing changed")
+          (is (= {:ok? true} (undo! delete)))
+          (is (= {:ok? true} (undo! move)) "after that, the undo of the move works")
+          (is (= {a nil b a g b} (tree a b g)))
+          (purge! u)
+          (is (= #{"in A" "in B" "in G"} (cards-of a))))))))
+
+(deftest the-purge-keeps-a-topic-that-a-sync-moved-into-a-deleted-document
+  (when (db-up?)
+    (doseq [place ["the document" "a child topic of it" "a topic that is new in it"]]
+      (testing (str "into " place)
+        (let [{:keys [u a b g in-b]} (library)
+              d (topic! u nil "D") child (topic! u d "child")
+              _ (staged-delete/stage-deletion! u d true)
+              added (topic! u d "new in D")
+              edited (edited-at in-b)
+              topic-edited #(:mtime (one "SELECT mtime FROM topics WHERE id = ?" b))]
+          (one "UPDATE topics SET user_id = NULL WHERE id = ?" b)
+          ;; The other peer does not know of the delete, so an apply can write this place.
+          (place! {b ({"the document" d "a child topic of it" child} place added)})
+          (let [before (topic-edited)]
+            (purge! u)
+            (is (= {a nil b nil g b} (tree a b g d child added)) "B is a document, and G is still in it")
+            (is (= #{"in B" "in G"} (cards-of b)))
+            (is (db/owns-topic? u b))
+            (is (= [before edited] [(topic-edited) (edited-at in-b)])
+              "the purge is not an edit, so it cannot win over one in sync")))))))
+
+(deftest what-is-new-in-a-deleted-document-goes-with-it
+  (when (db-up?)
+    (let [u (user!) d (topic! u nil "D")
+          {:keys [entry-id]} (staged-delete/stage-deletion! u d true)
+          page (fn [n] (:id (one "INSERT INTO topics (user_id, parent_id, title, kind, page_number)
+                                  VALUES (?, ?, 'page', 'page', ?) RETURNING id" u d n)))
+          first-page (page 1)
+          section (topic! u d "new in D") inside (topic! u section "new in the section")]
+      (testing "but it is there again when the user takes the delete back"
+        (is (:ok? (undo/undo-entry! u entry-id)))
+        (is (= {d nil first-page d section d inside section} (tree d first-page section inside))))
+      (staged-delete/stage-deletion! u d true)
+      (let [later (topic! u inside "new after the second delete")
+            ;; An import that was open during the delete does not see it.
+            open-page (page 2)]
+        (one "UPDATE topics SET new_in_delete_id = NULL WHERE id = ?" open-page)
+        (purge! u)
+        (is (= {} (tree d first-page section inside later open-page)))))))
+
+(deftest the-files-of-an-import-go-with-the-deleted-repository
+  ;; An import of a repository is one long transaction. When it was open during the
+  ;; delete, neither the delete nor the trigger could mark its files.
+  (when (db-up?)
+    (let [{:keys [u a b g]} (library)
+          node (fn [parent kind path]
+                 (:id (one "INSERT INTO topics (user_id, parent_id, title, kind, repo_path)
+                            VALUES (?, ?, ?, ?, ?) RETURNING id" u parent (str kind) kind path)))
+          repo (node nil "repo" nil)
+          file (node (node repo "commit" nil) "code" "core.clj")]
+      (staged-delete/stage-deletion! u repo true)
+      (let [commit (node repo "commit" nil) dir (node commit "dir" "src")
+            files [(node commit "code" "README.md") (node dir "code" "src/a.clj")]]
+        (one "UPDATE topics SET new_in_delete_id = NULL WHERE id = ANY(?)" (long-array (into [commit dir] files)))
+        (testing "but a file that the user moved stays"
+          (one "UPDATE topics SET staged_delete_id = NULL WHERE id = ?" file)
+          (place! {b dir, file b}))
+        (purge! u)
+        (is (= {a nil b nil g b file b} (apply tree a b g file repo commit dir files)))))))
+
+(deftest a-new-topic-that-moved-out-of-a-deleted-document-stays
+  ;; The other peer still shows the document, so the user can add a topic and move it out.
+  (when (db-up?)
+    (let [u (user!) d (topic! u nil "D")]
+      (staged-delete/stage-deletion! u d true)
+      (let [n (topic! u d "N") inside (topic! u n "in N")]
+        (place! {n nil})
+        (purge! u)
+        (is (= {n nil inside n} (tree d n inside)))))))
+
+(deftest a-topic-that-the-user-deleted-later-keeps-its-own-undo
+  (when (db-up?)
+    (let [{:keys [u a b g]} (library) d (topic! u nil "D")]
+      (staged-delete/stage-deletion! u d true)
+      (let-the-undo-window-pass! u)
+      (let [{:keys [entry-id]} (staged-delete/stage-deletion! u b true)]
+        (place! {b d})
+        (db/purge-staged-documents!)
+        (is (= {a nil b nil g b} (tree a b g d)))
+        (is (:ok? (undo/undo-entry! u entry-id)))
+        (is (= #{"in B" "in G"} (cards-of b)))))))

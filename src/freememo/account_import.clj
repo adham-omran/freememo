@@ -212,6 +212,7 @@
   "Columns removed before insert. `id` everywhere — the target's sequence issues
    it. `staged_delete_id` because `undo_log` is not imported (§5.2.2), so any
    value would dangle and would also hide the topic, curriculum or chat on arrival.
+   `new_in_delete_id` for the same reason: it names a delete of the source.
 
    An entry REPLACES the `#{:id}` default, so every entry must name `:id` too.
 
@@ -226,7 +227,7 @@
   ;; seven columns are all carried: the four JSONB documents ARE the poem, and
   ;; `created_at` records when the package was imported, which stays true on the
   ;; target. It holds no generated column and no single-collection state.
-  {:topics #{:id :staged_delete_id :content_preview :article_split_source_id :pdf_split_source_id}
+  {:topics #{:id :staged_delete_id :new_in_delete_id :content_preview :article_split_source_id :pdf_split_source_id}
    ;; `source_preview` is GENERATED, the same case as content_preview above.
    ;; `:id` is named because an entry REPLACES the default, even though this
    ;; table's key is topic_id and it has no id column of its own.

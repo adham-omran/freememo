@@ -1293,6 +1293,10 @@
                       REFERENCES undo_log(id) ON DELETE SET NULL"])
   (jdbc/execute! ds ["CREATE INDEX IF NOT EXISTS idx_topics_staged_delete
                       ON topics(staged_delete_id) WHERE staged_delete_id IS NOT NULL"])
+  ;; The delete that already hid the parent when this topic was added. See
+  ;; `setup-schema-new-in-delete!`. It is not a foreign key, because that needs an index,
+  ;; and the id of an old entry does no harm.
+  (jdbc/execute! ds ["ALTER TABLE topics ADD COLUMN IF NOT EXISTS new_in_delete_id BIGINT"])
   ;; Covering index for `get-learning-queue-ids`. The key columns match the
   ;; queue order, so the read is an Index Only Scan with an Incremental Sort. The
   ;; worst-case fixture reads 5.4k pages without it and 0.7k with it
@@ -2790,6 +2794,34 @@
     WHEN (NEW.parent_id = NEW.id)
     EXECUTE FUNCTION freememo_refuse_topic_loop()"]))
 
+(defn- setup-schema-new-in-delete!
+  "Note in `topics.new_in_delete_id` that a topic is new in a deleted document. Then
+   `keep-moved-topics!` can find a topic that moved in: it has no such note, and no
+   `staged_delete_id`. A topic of an import that was open during the delete has none of
+   them either. `keep-moved-topics!` finds the pages and the repository files by their kind.
+
+   Pre:  `topics.parent_id` has its final type.
+   Invariant: the topic does not get the `staged_delete_id` of its parent. With it, a topic
+   that the other peer then moves out would still go with the document."
+  []
+  (jdbc/execute! ds ["
+    CREATE OR REPLACE FUNCTION freememo_new_in_delete()
+    RETURNS TRIGGER
+    LANGUAGE plpgsql
+    AS $$
+    BEGIN
+      SELECT COALESCE(parent.staged_delete_id, parent.new_in_delete_id) INTO NEW.new_in_delete_id
+      FROM topics parent WHERE parent.id = NEW.parent_id;
+      RETURN NEW;
+    END
+    $$"])
+  (jdbc/execute! ds ["
+    CREATE OR REPLACE TRIGGER freememo_new_in_delete
+    BEFORE INSERT ON topics
+    FOR EACH ROW
+    WHEN (NEW.parent_id IS NOT NULL)
+    EXECUTE FUNCTION freememo_new_in_delete()"]))
+
 (defn- setup-schema-document-summaries!
   "Install the maintained root-document progress read model.
 
@@ -3905,6 +3937,17 @@
 
 (declare reroot-cards!)
 
+(defn- not-as-an-edit!
+  "Run `(f)`, which moves rows in `tx`, with the sync bypass on. The rows keep their edit
+   time, so this cannot win over a real edit in sync. Returns what `f` returns."
+  [tx f]
+  (let [bypass! #(jdbc/execute-one! tx ["SELECT set_config('freememo.sync_apply', ?, true)" %])]
+    (bypass! "on")
+    (let [result (f)]
+      (jdbc/execute-one! tx ["SELECT freememo_flush_deferred_summaries()"])
+      (bypass! "")
+      result)))
+
 (defn- repair-card-roots!
   "Point the cards of topics that moved at the document that they are in now. An
    older version did not do this on a move, and then the purge of the old document
@@ -3912,14 +3955,11 @@
    because an older Local Install can still upload such a move.
 
    A moved topic with no owner gets the owner of the document that its cards name.
-   The repair is not an edit. So it runs with the sync bypass on, which keeps the
-   edit time of each row, and it cannot win over a real edit in sync.
    Post: returns the number of cards that changed. With nothing to repair it only
          reads."
   ([] (jdbc/with-transaction [tx ds] (repair-card-roots! tx)))
   ([tx]
-   (let [bypass! #(jdbc/execute-one! tx ["SELECT set_config('freememo.sync_apply', ?, true)" %])
-         wrong (jdbc/execute! tx
+   (let [wrong (jdbc/execute! tx
                  ["WITH RECURSIVE up AS (
                      SELECT DISTINCT topic_id, topic_id AS id FROM flashcards WHERE topic_id IS NOT NULL
                      UNION ALL
@@ -3932,17 +3972,15 @@
                  {:builder-fn rs/as-unqualified-maps})]
      (if (empty? wrong)
        0
-       (do
-         (bypass! "on")
-         (doseq [[top-id owner] (distinct (map (juxt :top_id :old_owner) wrong)) :when owner]
-           (jdbc/execute-one! tx ["UPDATE topics SET user_id = ? WHERE id = ? AND user_id IS NULL" owner top-id]))
-         (let [n (reroot-cards! tx (distinct (map :topic_id wrong)))]
-           (jdbc/execute-one! tx ["SELECT freememo_flush_deferred_summaries()"])
-           (bypass! "")
-           (when (pos? n)
-             (tel/log! {:level :info :id ::repair-card-roots :data {:cards n}}
-               "Repaired cards that named an old document"))
-           n))))))
+       (let [n (not-as-an-edit! tx
+                 (fn []
+                   (doseq [[top-id owner] (distinct (map (juxt :top_id :old_owner) wrong)) :when owner]
+                     (jdbc/execute-one! tx ["UPDATE topics SET user_id = ? WHERE id = ? AND user_id IS NULL" owner top-id]))
+                   (reroot-cards! tx (distinct (map :topic_id wrong)))))]
+         (when (pos? n)
+           (tel/log! {:level :info :id ::repair-card-roots :data {:cards n}}
+             "Repaired cards that named an old document"))
+         n)))))
 
 (defn setup-schema []
   (tel/log! :info "Setting up database schema")
@@ -3984,6 +4022,7 @@
   (run-schema-step! #'setup-schema-sync!)
   ;; After setup-schema-sync!, which cannot convert topics.parent_id while a trigger names it.
   (run-schema-step! #'setup-schema-topic-tree!)
+  (run-schema-step! #'setup-schema-new-in-delete!)
   ;; After setup-schema-sync!, which adds credit_orders.kind; the index reads it.
   (run-schema-step! #'setup-schema-receipts!)
 
@@ -6371,18 +6410,19 @@
    goes when that document goes (plans/moved-topic-data-loss). A tree whose top has
    no owner stays as it is. The owner of a card is the owner of its document, so
    those cards would belong to nobody.
+   `pending?` is as in `set-topic-parent!`.
    Post: returns the number of cards that changed. A second call writes nothing."
-  [tx topic-ids]
+  [tx topic-ids & {:keys [pending?]}]
   (:n
    (jdbc/execute-one! tx
-     ["WITH RECURSIVE tree AS (
+     [(str "WITH RECURSIVE tree AS (
          SELECT t.id, root.id AS root_id
          FROM topics t JOIN topics root ON root.id = freememo_root_topic_id(t.id)
          WHERE t.id = ANY(?) AND root.user_id IS NOT NULL
          UNION
          SELECT c.id, tree.root_id FROM topics c JOIN tree ON c.parent_id = tree.id),
        changed AS (
-         UPDATE flashcards f SET root_topic_id = tree.root_id
+         UPDATE flashcards f SET root_topic_id = tree.root_id" (when pending? ", usn = -1") "
          FROM tree
          WHERE f.topic_id = tree.id AND f.root_topic_id IS DISTINCT FROM tree.root_id
          RETURNING f.id),
@@ -6392,11 +6432,11 @@
          UNION SELECT 'occlusion_group', occlusion_group_id, root_id FROM cards
          UNION SELECT 'score_group', score_group_id, root_id FROM cards),
        versions AS (
-         UPDATE card_versions v SET root_topic_id = scopes.root_id
+         UPDATE card_versions v SET root_topic_id = scopes.root_id" (when pending? ", usn = -1") "
          FROM scopes
          WHERE v.scope_type = scopes.scope_type AND v.scope_id = scopes.scope_id
            AND v.root_topic_id IS DISTINCT FROM scopes.root_id)
-       SELECT count(*) AS n FROM changed"
+       SELECT count(*) AS n FROM changed")
       (long-array topic-ids)]
      {:builder-fn rs/as-unqualified-maps})))
 
@@ -6421,13 +6461,15 @@
   "Move a topic of `user-id` under `parent-id` (nil: the top level), with its cards.
    Each move from one document to another goes through here, because it owes
    `reroot-cards!`. A child can have no owner of its own, and a document needs one.
+   With the sync bypass on, a move does not make a row pending on a Local Install. Set
+   `pending?` when the server does not know the new place.
    Pre: the caller checked the owner and the cycle, under `lock-topic-tree!` when the
         new place can be in the tree of the topic."
-  [tx user-id topic-id parent-id]
+  [tx user-id topic-id parent-id & {:keys [pending?]}]
   (jdbc/execute-one! tx
-    ["UPDATE topics SET parent_id = ?, user_id = COALESCE(user_id, ?) WHERE id = ?"
+    [(str "UPDATE topics SET parent_id = ?, user_id = COALESCE(user_id, ?)" (when pending? ", usn = -1") " WHERE id = ?")
      parent-id user-id topic-id])
-  (reroot-cards! tx [topic-id]))
+  (reroot-cards! tx [topic-id] :pending? pending?))
 
 (defn- bump-user-usage!
   "Adjust users.usage_bytes by delta (signed). Clamped at 0.
@@ -11788,14 +11830,31 @@
 ;; commit or dir node carries the same property through repo_path. These may
 ;; never be moved by reparent-topic!.
 
+(defn- move-meets-delete?
+  "True when topic `topic-id` waits for the purge, or when its new parent `parent-id` or
+   a topic above that does. A topic that is new in a deleted document has no mark."
+  [tx topic-id parent-id]
+  (:meets (jdbc/execute-one! tx
+            ["WITH RECURSIVE above AS (
+                SELECT id, parent_id, staged_delete_id FROM topics WHERE id = ?
+                UNION
+                SELECT t.id, t.parent_id, t.staged_delete_id FROM topics t JOIN above ON t.id = above.parent_id)
+              SELECT EXISTS (SELECT 1 FROM above WHERE staged_delete_id IS NOT NULL)
+                  OR EXISTS (SELECT 1 FROM topics WHERE id = ? AND staged_delete_id IS NOT NULL) AS meets"
+             parent-id topic-id]
+            {:builder-fn rs/as-unqualified-maps})))
+
 (defn reparent-topic!
   "Move topic-id under new-parent-id (nil ⇒ promote to root) for user-id.
-   Pre: user owns topic-id. Rejected (returns nil) when the move is not owned,
-   would create a cycle (new-parent is topic-id or one of its descendants),
-   targets another user's topic, new-parent already equals the current parent
-   (no-op), or topic-id is a structural kind (page stub). On success writes one
-   reversible 'move-topic' undo entry capturing the prior parent and returns
-   {:entry-id _ :old-parent-id _ :new-parent-id _}."
+   Pre: user owns topic-id. Rejected (returns nil) when:
+   - the move is not owned, or new-parent is another user's topic
+   - it would create a cycle (new-parent is topic-id or one of its descendants)
+   - new-parent already equals the current parent (no-op)
+   - topic-id is a structural kind (page stub)
+   - topic-id is deleted, or new-parent is in a deleted document. Another tab can
+     still show it.
+   On success writes one reversible 'move-topic' undo entry capturing the prior
+   parent and returns {:entry-id _ :old-parent-id _ :new-parent-id _}."
   [user-id topic-id new-parent-id]
   (jdbc/with-transaction [tx ds]
     (lock-topic-tree! tx user-id)
@@ -11809,7 +11868,8 @@
                 (not= old-parent-id new-parent-id)
                 (not (contains? forbidden new-parent-id))
                 (or (nil? new-parent-id)
-                  (= user-id (subtree-owner tx new-parent-id))))
+                  (= user-id (subtree-owner tx new-parent-id)))
+                (not (move-meets-delete? tx topic-id new-parent-id)))
           (let [entry-id (insert-undo-entry-raw! tx user-id "move-topic" "document"
                            [topic-id] {:topic-id topic-id :old-parent-id old-parent-id})]
             (set-topic-parent! tx user-id topic-id new-parent-id)
@@ -11820,18 +11880,19 @@
   "Undo a move: set topic's parent_id back to the snapshot's :old-parent-id.
    The cards of the topic go back to the old document.
    Idempotent, so it is safe to replay. `entry` is a parsed undo_log row.
-   Post: false, with nothing written, when a later move put the old parent inside
-         this topic. Otherwise true."
+   Post: nil, or why nothing was written.
+         `:parent-inside`: a later move put the old parent inside this topic.
+         `:deleted`: the topic, the old parent or a topic above it waits for the purge."
   [entry]
   (let [{:keys [topic-id old-parent-id]} (:snapshot entry)]
-    (if (nil? topic-id)
-      true
+    (when topic-id
       (jdbc/with-transaction [tx ds]
         (lock-topic-tree! tx (:user_id entry))
-        (if (some #{old-parent-id} (subtree-topic-ids tx topic-id))
-          false
-          (do (set-topic-parent! tx (:user_id entry) topic-id old-parent-id)
-              true))))))
+        (cond
+          (move-meets-delete? tx topic-id old-parent-id) :deleted
+          (some #{old-parent-id} (subtree-topic-ids tx topic-id)) :parent-inside
+          :else (do (set-topic-parent! tx (:user_id entry) topic-id old-parent-id)
+                    nil))))))
 
 (defn push-bibliography-to-descendants!
   "Copy topic-id's effective bibliography into every descendant extract as a
@@ -11892,9 +11953,56 @@
                :topic-ids (mapv :id descendants)
                :csl csl})))))))
 
+(def ^:private expired-deletes-sql
+  "The deletes of documents that the user can no longer undo. The purge owes them."
+  "SELECT id FROM undo_log
+   WHERE action_type = 'delete-document' AND occurred_at < now() - interval '12 hours'")
+
+(defn- keep-moved-topics!
+  "Before the purge deletes a document, take out each topic that moved into it after the
+   user deleted it. The other peer still shows such a document for 12 hours, so a sync can
+   bring the move. The user who deleted the document never saw the topic in it, and the
+   cascade would take it (plans/sync-correctness ticket 05).
+   No peer knows the earlier place of the topic. So it goes to the top level, with
+   everything in it.
+   Pre:  no lock on a topic in `tx` yet (`lock-topic-tree!`).
+   Post: these topics are still in the documents, and go with them: what the user deleted,
+         and what is new there since the delete (`new_in_delete_id`). An import that was
+         open during the delete leaves topics with no mark. So structural topics, which
+         never move, and the files in a commit or a directory go too. This is not an edit,
+         but a Local Install sends the new places to the server."
+  [tx]
+  (let [expired (str "SELECT id, user_id FROM undo_log WHERE id IN (" expired-deletes-sql ")")]
+    (doseq [user-id (sort (into #{} (map :user_id) (jdbc/execute! tx [expired] {:builder-fn rs/as-unqualified-maps})))]
+      (lock-topic-tree! tx user-id))
+    (let [moved (jdbc/execute! tx
+                  [(str "WITH RECURSIVE expired AS (" expired "),
+                         going AS (
+                           SELECT t.id, t.kind, e.id AS entry_id, e.user_id
+                           FROM topics t JOIN expired e ON t.staged_delete_id = e.id
+                           UNION
+                           SELECT c.id, c.kind, g.entry_id, g.user_id
+                           FROM topics c JOIN going g ON c.parent_id = g.id
+                           WHERE c.staged_delete_id IS NULL
+                             AND (c.new_in_delete_id = g.entry_id OR c.kind IN " structural-kinds-sql "
+                                  OR (c.kind = 'code' AND g.kind IN ('commit', 'dir'))))
+                         SELECT c.id, g.user_id FROM topics c JOIN going g ON c.parent_id = g.id
+                         WHERE NOT EXISTS (SELECT 1 FROM going WHERE going.id = c.id)
+                         ORDER BY c.id")]
+                  {:builder-fn rs/as-unqualified-maps})
+          ids (mapv :id moved)]
+      (when (seq ids)
+        (not-as-an-edit! tx
+          (fn []
+            (doseq [{:keys [id user_id]} moved]
+              (set-topic-parent! tx user_id id nil :pending? true))))
+        (tel/log! {:level :info :id ::keep-moved-topics :data {:topics ids}}
+          "Kept topics that moved into a document after its delete")))))
+
 (defn purge-staged-documents!
   "Hard-delete topic subtrees whose staging entry has aged past the 12h window,
    then drop those entries. CASCADE clears the binary + remaining rows.
+   A topic that moved in after the delete stays (`keep-moved-topics!`).
    usage_bytes is untouched (already freed at stage time). Returns topics deleted.
 
    §4.7 7.1 — this is where video large objects are unlinked, NOT at staging
@@ -11907,42 +12015,29 @@
   []
   (let [[n repo-ids]
         (jdbc/with-transaction [tx ds]
+    (keep-moved-topics! tx)
     ;; A card that names a deleted document must not go with it when its topic moved.
     (repair-card-roots! tx)
     (let [repo-ids (mapv :id (jdbc/execute! tx
-                               ["SELECT id FROM topics WHERE kind = 'repo' AND staged_delete_id IN
-                                   (SELECT id FROM undo_log
-                                     WHERE action_type = 'delete-document'
-                                       AND occurred_at < now() - interval '12 hours')"]
+                               [(str "SELECT id FROM topics WHERE kind = 'repo' AND staged_delete_id IN
+                                        (" expired-deletes-sql ")")]
                                {:builder-fn rs/as-unqualified-maps}))
           oids (mapv :lo_oid
                  (jdbc/execute! tx
-                   ["SELECT tv.lo_oid FROM topic_videos tv
-                     JOIN topics t ON tv.topic_id = t.id
-                     WHERE t.staged_delete_id IN
-                       (SELECT id FROM undo_log
-                        WHERE action_type = 'delete-document'
-                          AND occurred_at < now() - interval '12 hours')
-                     UNION ALL
-                     SELECT te.lo_oid FROM topic_epubs te
-                     JOIN topics t ON te.topic_id = t.id
-                     WHERE t.staged_delete_id IN
-                       (SELECT id FROM undo_log
-                        WHERE action_type = 'delete-document'
-                          AND occurred_at < now() - interval '12 hours')"]
+                   [(str "SELECT tv.lo_oid FROM topic_videos tv
+                          JOIN topics t ON tv.topic_id = t.id
+                          WHERE t.staged_delete_id IN (" expired-deletes-sql ")
+                          UNION ALL
+                          SELECT te.lo_oid FROM topic_epubs te
+                          JOIN topics t ON te.topic_id = t.id
+                          WHERE t.staged_delete_id IN (" expired-deletes-sql ")")]
                    {:builder-fn rs/as-unqualified-maps}))
           deleted (jdbc/execute! tx
-                    ["DELETE FROM topics
-                      WHERE staged_delete_id IN
-                        (SELECT id FROM undo_log
-                         WHERE action_type = 'delete-document'
-                           AND occurred_at < now() - interval '12 hours')"])
+                    [(str "DELETE FROM topics WHERE staged_delete_id IN (" expired-deletes-sql ")")])
           n (or (some-> deleted first ::jdbc/update-count) 0)]
       (doseq [oid oids] (lo/unlink! tx oid))
       (jdbc/execute! tx
-        ["DELETE FROM undo_log
-          WHERE action_type = 'delete-document'
-            AND occurred_at < now() - interval '12 hours'"])
+        [(str "DELETE FROM undo_log WHERE id IN (" expired-deletes-sql ")")])
       [n repo-ids]))]
     (delete-repo-clones! repo-ids)
     n))
