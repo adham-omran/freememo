@@ -5,7 +5,8 @@
    they were written: the stored transcript, the panel timeline, the model
    request, a fork's inherited rows and the token meter. Every test skips when
    the database is down."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [freememo.assistant :as assistant]
             [freememo.assistant-history :as history]
             [freememo.db :as db]
@@ -62,6 +63,21 @@
   (insert-run! db/ds (+ block-start 3) block-start "completed"
     (+ block-start 1) (+ block-start 2) 100)
   block-start)
+
+(defn- cite!
+  "Give the run evidence rows for `citation-keys`, in that order, and an answer
+   that cites each one. The first row takes `first-id`. A nil `first-id` takes
+   the server's next sequence ids."
+  [run-uuid first-id citation-keys]
+  (let [run-id (:id (jdbc/execute-one! db/ds
+                      ["UPDATE assistant_runs SET response_text = ? WHERE run_uuid = ? RETURNING id"
+                       (str "Cites [evidence:" (str/join ", " citation-keys) "].") run-uuid]
+                      opts))]
+    (doseq [[i citation-key] (map-indexed vector citation-keys)]
+      (jdbc/execute! db/ds
+        ["INSERT INTO assistant_evidence (id, run_id, citation_key, document_title, display_label)
+          VALUES (coalesce(?, nextval('assistant_evidence_id_seq')), ?, ?, 'Document', 'Label')"
+         (when first-id (+ first-id i)) run-id citation-key]))))
 
 (defn- insert-checkpoint!
   "A checkpoint of `chat-id` through message `through`, with its compaction
@@ -318,5 +334,92 @@
                   ["through branch 3" server-answer]]
                  (mapv (juxt :summary :after_message_id)
                    (db/get-assistant-checkpoints-made-for user-id chat-id)))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(deftest a-chats-runs-are-in-the-order-of-their-answers
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          block-start (+ sync-schema/client-id-floor
+                        (* sync-schema/block-size (+ 1000 (rand-int 1000000))))]
+      (try
+        (let [chat-id (insert-desktop-chat! user-id topic-id block-start)
+              desktop-answer (+ block-start 2)
+              question (db/insert-assistant-message! chat-id "user" "server question" nil)
+              answer (db/insert-assistant-message! chat-id "assistant" "server answer" nil)]
+          ;; The compaction has the smallest run id and no answer message.
+          (db/create-assistant-compact-run! chat-id
+            {:run-uuid (str (random-uuid)) :provider-session-id "test" :requested-model "test"
+             :request-snapshot {} :source-snapshot []})
+          (insert-run! db/ds nil chat-id "completed" question answer nil)
+          (let [expected [["answer" desktop-answer] ["answer" answer] ["compact" nil]]
+                shape #(mapv (juxt :kind :assistant_message_id) %)]
+            (testing "the run history"
+              (is (= expected (shape (db/get-assistant-runs-for-chat user-id chat-id)))))
+            (testing "the run summaries"
+              (is (= expected
+                     (shape (db/get-assistant-run-summaries-for-chat user-id chat-id)))))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(deftest cited-evidence-is-in-the-order-of-the-answers
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          block-start (+ sync-schema/client-id-floor
+                        (* sync-schema/block-size (+ 1000 (rand-int 1000000))))]
+      (try
+        (let [chat-id (insert-desktop-chat! user-id topic-id block-start)
+              desktop-answer (+ block-start 2)
+              desktop-run (:run_uuid (first (db/get-assistant-runs-for-chat user-id chat-id)))
+              question (db/insert-assistant-message! chat-id "user" "server question" nil)
+              answer (db/insert-assistant-message! chat-id "assistant" "server answer" nil)
+              server-run (insert-run! db/ds nil chat-id "completed" question answer nil)
+              ;; The keys of one run are not in key order, so only the order
+              ;; of insertion gives this list.
+              expected [[desktop-run "E2"] [desktop-run "E1"] [server-run "E4"] [server-run "E3"]]
+              shape #(mapv (juxt :run_uuid :citation_key) %)]
+          (cite! desktop-run (+ block-start 4) ["E2" "E1"])
+          (cite! server-run nil ["E4" "E3"])
+          (testing "for the whole chat"
+            (is (= expected
+                   (shape (db/get-cited-assistant-evidence-for-chat user-id chat-id)))))
+          (testing "for a window of messages"
+            (is (= expected
+                   (shape (history/cited-evidence user-id [answer desktop-answer]))))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(deftest cited-evidence-of-a-fork-keeps-each-chats-answers-together
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          block-start (+ sync-schema/client-id-floor
+                        (* sync-schema/block-size (+ 1000 (rand-int 1000000))))
+          ;; A turn pair and its run, which cites `citation-key`. Returns the answer's id.
+          add-turn! (fn [chat-id citation-key]
+                      (let [question (db/insert-assistant-message! chat-id "user" "Q" nil)
+                            answer (db/insert-assistant-message! chat-id "assistant" "A" nil)]
+                        (cite! (insert-run! db/ds nil chat-id "completed" question answer nil)
+                          nil [citation-key])
+                        answer))]
+      (try
+        (let [root-id (insert-desktop-chat! user-id topic-id block-start)
+              root-2 (add-turn! root-id "ROOT-2")
+              root-3 (add-turn! root-id "ROOT-3")
+              child-id (db/create-assistant-fork! user-id root-id root-3 "Fork")
+              child-1 (add-turn! child-id "CHILD-1")
+              child-2 (add-turn! child-id "CHILD-2")
+              child-3 (add-turn! child-id "CHILD-3")]
+          ;; Each chat counts its own positions, so ROOT-2 and CHILD-2 are at
+          ;; the same one.
+          (is (= #{["ROOT-2" "ROOT-3"] ["CHILD-1" "CHILD-2" "CHILD-3"]}
+                (->> (history/cited-evidence user-id [root-2 root-3 child-1 child-2 child-3])
+                  (partition-by #(str/starts-with? (:citation_key %) "ROOT"))
+                  (into #{} (map #(mapv :citation_key %)))))))
         (finally
           (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))

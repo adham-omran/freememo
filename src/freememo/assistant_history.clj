@@ -190,17 +190,21 @@
     []))
 
 (defn cited-evidence
-  "Read cited evidence for a bounded set of answer messages."
+  "Read cited evidence for a bounded set of answer messages, in the order of the
+   answers in their chat. A fork's window holds answers of its ancestors too.
+   Positions of two chats do not compare, so the rows of one chat are together.
+   The chat id only makes the order of the chats stable."
   [user-id ids]
   (if (seq ids)
     (jdbc/execute! db/ds
       ["SELECT e.*, r.run_uuid FROM assistant_evidence e
          JOIN assistant_runs r ON r.id = e.run_id
          JOIN assistant_chats c ON c.id = r.chat_id
+         JOIN assistant_messages m ON m.id = r.assistant_message_id
         WHERE c.user_id = ? AND r.assistant_message_id = ANY(?)
           AND strpos(r.response_text, e.citation_key) > 0
           AND r.response_text ~ (? || e.citation_key || ?)
-        ORDER BY r.id, e.id"
+        ORDER BY r.chat_id, m.ord, m.id, r.id, e.id"
        user-id (long-array ids)
        "\\[evidence:[^]]*(?<![A-Za-z0-9_-])" "(?![A-Za-z0-9_-])[^]]*\\]"]
       read-options)

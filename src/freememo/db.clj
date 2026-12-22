@@ -5027,10 +5027,13 @@
     {:builder-fn rs/as-unqualified-maps}))
 
 (defn get-cited-assistant-evidence-for-chat
-  "The retained evidence of an owned chat that its answers cite, ordered by run
-   and insertion. A row is cited when its key is in an evidence token of its
-   run's response text, such as `[evidence:E1]` or `[evidence:E1, E2]`. These
-   are the forms `assistant/evidence-token-pattern` matches. A `strpos` for
+  "The retained evidence of an owned chat that its answers cite, in the order of
+   the answers. One peer writes a run's evidence in one insert, so the evidence
+   id orders the rows of one run.
+
+   A row is cited when its key is in an evidence token of its run's response
+   text, such as `[evidence:E1]` or `[evidence:E1, E2]`. These are the forms
+   `assistant/evidence-token-pattern` matches. A `strpos` for
    `[evidence:<key>]` missed every key of a grouped token, so those citations
    rendered as raw text.
 
@@ -5044,38 +5047,50 @@
     [(str "SELECT e.*, r.run_uuid FROM assistant_evidence e "
        "JOIN assistant_runs r ON r.id = e.run_id "
        "JOIN assistant_chats c ON c.id = r.chat_id "
+       "LEFT JOIN assistant_messages m ON m.id = r.assistant_message_id "
        "WHERE c.user_id = ? AND c.id = ? "
        "AND strpos(r.response_text, e.citation_key) > 0 "
        "AND r.response_text ~ (? || e.citation_key || ?) "
-       "ORDER BY r.id, e.id")
+       "ORDER BY m.ord NULLS LAST, m.id, r.id, e.id")
      user-id chat-id
      "\\[evidence:[^]]*(?<![A-Za-z0-9_-])"
      "(?![A-Za-z0-9_-])[^]]*\\]"]
     {:builder-fn rs/as-unqualified-maps}))
 
+(def ^:private chat-runs-from-sql
+  "The runs `r` of an owned chat: the answers oldest first, then the
+   compactions. Params: user id, chat id. A run's position is the position of
+   its answer message, because a run id does not follow time in a chat that
+   sync filled (plans/assistant-message-order.md). A compaction has no answer
+   message, so the join is outer and only the run id orders the compactions."
+  "FROM assistant_runs r
+     JOIN assistant_chats c ON c.id = r.chat_id
+     LEFT JOIN assistant_messages m ON m.id = r.assistant_message_id
+    WHERE c.user_id = ? AND c.id = ?
+    ORDER BY m.ord NULLS LAST, m.id, r.id")
+
 (defn get-assistant-runs-for-chat
-  "Runs for an owned chat, oldest first, with parsed snapshots."
+  "Runs for an owned chat, with parsed snapshots: the answers oldest first,
+   then the compactions."
   [user-id chat-id]
   (mapv #(-> %
            (update :request_snapshot pgobject->clj)
            (update :source_snapshot pgobject->clj))
     (jdbc/execute! ds
-      [(str "SELECT r.* FROM assistant_runs r JOIN assistant_chats c ON c.id = r.chat_id "
-         "WHERE c.user_id = ? AND c.id = ? ORDER BY r.id")
-       user-id chat-id]
+      [(str "SELECT r.* " chat-runs-from-sql) user-id chat-id]
       {:builder-fn rs/as-unqualified-maps})))
 
 (defn get-assistant-run-summaries-for-chat
-  "Run fields needed by the transcript. Large snapshots stay server-side until
-   the owner opens the details modal."
+  "Run fields needed by the transcript, in the order of
+   `get-assistant-runs-for-chat`. Large snapshots stay server-side until the
+   owner opens the details modal."
   [user-id chat-id]
   (jdbc/execute! ds
     [(str "SELECT r.id, r.run_uuid, r.chat_id, r.kind, r.status, "
        "r.user_message_id, r.assistant_message_id, r.retry_of_run_uuid, "
        "r.response_text, r.error_text, r.notice, r.created_at, r.started_at, "
        "r.first_token_at, r.stopped_at, r.completed_at, r.failed_at "
-       "FROM assistant_runs r JOIN assistant_chats c ON c.id = r.chat_id "
-       "WHERE c.user_id = ? AND c.id = ? ORDER BY r.id")
+       chat-runs-from-sql)
      user-id chat-id]
     {:builder-fn rs/as-unqualified-maps}))
 
