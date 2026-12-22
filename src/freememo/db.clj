@@ -14654,13 +14654,17 @@
    `new-ids` nil compares every pair — the user-invoked sweep. A non-empty
    collection restricts to (pre-existing × new), which is what the automatic
    post-distill sweep wants: same-run pair behaviour is unmeasured, and this is
-   the comparison the 234 labelled pairs actually cover. An empty (non-nil)
-   collection is a no-op.
+   the comparison the 234 labelled pairs actually cover. The new fact can be on
+   either side of the pair, because a sync can bring a later fact before the sweep
+   starts. An empty (non-nil) collection is a no-op.
 
-   Invariant: `dup_id` is always the LATER-inserted fact of the pair, because
-   kg_facts.id is SERIAL and the join is `a.id < b.id`. Callers mark `dup_id` and
-   keep `keep_id`, so the earlier provenance and any questions already grounded on
-   it survive.
+   Invariant: `dup_id` is always the LATER-made fact of the pair, by
+   `made-at-sql`, and the id breaks a tie. An id alone does not give the order,
+   because a desktop issues larger ids than the server. A fact for which
+   `made-at-sql` is NULL counts as the earliest. The order is total, so each
+   unordered pair appears once. Callers mark `dup_id` and keep `keep_id`, so the
+   earlier provenance and any questions already grounded on it survive.
+   `made-at-sql` states the limit for peers in two zones.
    Pre:  graph-topic-id owned by user-id; max-facts-per-page > 0; `statuses` is a
          non-empty collection of kg_facts.status values, and the SAME collection
          kg-oversized-page-keys was called with — the two read one population and
@@ -14670,15 +14674,14 @@
   [user-id graph-topic-id new-ids max-facts-per-page statuses]
   (if (and (some? new-ids) (empty? new-ids))
     []
-    (let [restrict (when (seq new-ids)
-                     " AND b.id = ANY(?) AND NOT (a.id = ANY(?))")
-          ids (when (seq new-ids) [(long-array new-ids) (long-array new-ids)])
+    (let [new-ids-param (when (seq new-ids) [(long-array new-ids)])
           statuses (vec statuses)
           sph (str/join ", " (repeat (count statuses) "?"))]
       (jdbc/execute! ds
         (into [(str
                  "WITH base AS (
                     SELECT f.id, coalesce(f.page_number, -1) AS pk,
+                           " (made-at-sql "f") " AS made_at,
                            lower(trim(s.label)) AS subj,
                            lower(trim(coalesce(o.label, f.object_literal))) AS obj,
                            lower(s.label) || ' ' || replace(lower(p.label), '-', ' ')
@@ -14689,18 +14692,21 @@
                     LEFT JOIN kg_entities o ON o.id = f.object_entity_id
                     WHERE f.user_id = ? AND f.graph_topic_id = ? AND f.status IN (" sph ")
                   ),
-                  sized AS (SELECT *, count(*) OVER (PARTITION BY pk) AS pk_n FROM base),
-                  ok AS (SELECT * FROM sized WHERE pk_n <= ?)
+                  sized AS (SELECT *, count(*) OVER (PARTITION BY pk) AS pk_n,
+                                   row_number() OVER (PARTITION BY pk
+                                     ORDER BY made_at NULLS FIRST, id) AS made_rank
+                            FROM base),
+                  ok AS (SELECT *" (when new-ids-param ", id = ANY(?) AS is_new") " FROM sized WHERE pk_n <= ?)
                   SELECT a.id AS keep_id, b.id AS dup_id, a.pk AS page_key,
                          similarity(a.flat, b.flat) AS flat_sim,
                          similarity(a.obj,  b.obj)  AS obj_sim,
                          (a.subj = b.subj) AS subj_eq,
                          (a.obj  = b.obj)  AS obj_eq,
                          a.flat AS keep_flat, b.flat AS dup_flat
-                  FROM ok a JOIN ok b ON a.pk = b.pk AND a.id < b.id"
-                 restrict)
+                  FROM ok a JOIN ok b ON a.pk = b.pk AND a.made_rank < b.made_rank"
+                 (when new-ids-param " AND a.is_new <> b.is_new"))
                user-id graph-topic-id]
-          (concat statuses [max-facts-per-page] ids))
+          (concat statuses new-ids-param [max-facts-per-page]))
         {:builder-fn rs/as-unqualified-maps}))))
 
 (defn get-kg-facts-context
