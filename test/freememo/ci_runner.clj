@@ -1,5 +1,6 @@
 (ns freememo.ci-runner
   "Runs every suite that needs no PostgreSQL. CI calls `-main`.
+  With the argument `with-database` it runs every suite against PostgreSQL.
 
   The rule is behavior, not a list. Each suite runs with the database port
   refused. A suite that passes is database-free. A suite cannot run in CI when
@@ -13,6 +14,10 @@
   Before the first suite loads, `-main` swaps `freememo.db/ds` for a data
   source with no pool, because HikariCP sleeps 1 s on each refused query and a
   plain next.jdbc source fails at once with the same PgJDBC text.
+
+  A run `with-database` keeps the pool and stops at once when PostgreSQL does
+  not answer. There a refused connection is red, and only a missing client
+  build skips a suite.
 
   The run ends with its 10 slowest suites and a summary line that holds the
   whole run's seconds. The forge does not serve the CI log anonymously, so
@@ -74,19 +79,31 @@
 (defn classify
   "Return :pass, :skipped or :fail from the text that `run-tests` printed and
   the exception that it threw, if any. It reads text, because a rebound
-  `clojure.test/report` breaks the Hyperfiddle RCF reporter."
-  [out thrown]
-  (let [texts (concat (failure-blocks out) (when thrown [(ex-text thrown)]))]
-    (cond (empty? texts) :pass
-          (every? #(or (re-find unavailable-re %) (re-find no-build-re %)) texts) :skipped
-          :else :fail)))
+  `clojure.test/report` breaks the Hyperfiddle RCF reporter.
+  With `:database?` in `opts`, a refused connection is a failure."
+  ([out thrown] (classify out thrown nil))
+  ([out thrown {:keys [database?]}]
+   (let [texts (concat (failure-blocks out) (when thrown [(ex-text thrown)]))
+         excused? #(or (re-find no-build-re %)
+                       (and (not database?) (re-find unavailable-re %)))]
+     (cond (empty? texts) :pass
+           (every? excused? texts) :skipped
+           :else :fail))))
+
+(defn require-database!
+  "Throw unless PostgreSQL answers a query on `freememo.db/ds`."
+  []
+  (try (jdbc/execute-one! db/ds ["SELECT 1"])
+       (catch Exception e
+         (throw (ex-info "This run needs PostgreSQL, and it does not answer."
+                         (select-keys db/db-config [:host :port :dbname]) e)))))
 
 (defn- secs-since [t0] (/ (- (System/nanoTime) t0) 1e9))
 
 (defn run-suite
   "Run one suite. Return {:ns :class :out :thrown :secs}, where `:secs` is the
-  time to load and run it."
-  [ns-sym]
+  time to load and run it. `opts` go to `classify`."
+  [ns-sym & [opts]]
   (let [out (java.io.StringWriter.)
         thrown (atom nil)
         t0 (System/nanoTime)]
@@ -94,7 +111,7 @@
               t/*test-out* out]
       (try (require ns-sym) (t/run-tests ns-sym)
            (catch Throwable e (reset! thrown e))))
-    {:ns ns-sym :class (classify (str out) @thrown) :out (str out)
+    {:ns ns-sym :class (classify (str out) @thrown opts) :out (str out)
      :thrown @thrown :secs (secs-since t0)}))
 
 (defn slowest
@@ -110,16 +127,20 @@
             (count results) (count (:pass by)) (count (:skipped by)) (count (:fail by))
             (Math/round (double secs)))))
 
-(defn -main [& _]
-  (install-unpooled-ds!)
-  (let [t0 (System/nanoTime)
-        results (mapv run-suite (test-namespaces "test"))
+(defn -main [& args]
+  (when-let [unknown (seq (remove #{"with-database"} args))]
+    (throw (ex-info "Unknown argument. The only one is with-database." {:args unknown})))
+  (let [database? (some? (seq args))
+        _ (if database? (require-database!) (install-unpooled-ds!))
+        t0 (System/nanoTime)
+        results (mapv #(run-suite % {:database? database?}) (test-namespaces "test"))
         by (group-by :class results)]
     (doseq [{:keys [ns out thrown]} (:fail by)]
       (println "FAILED" ns)
       (println out)
       (when thrown (println (ex-text thrown))))
-    (doseq [{:keys [ns]} (:skipped by)] (println "skipped (needs database or client build)" ns))
+    (doseq [{:keys [ns]} (:skipped by)]
+      (println (if database? "skipped (needs client build)" "skipped (needs database or client build)") ns))
     (println "slowest suites:")
     (doseq [{:keys [ns secs]} (slowest results)] (println (format "  %6.1f s  %s" secs ns)))
     (println (summary-line results (secs-since t0)))

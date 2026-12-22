@@ -31,6 +31,26 @@
     (is (= :fail (r/classify (str refused-block wrong-block) nil)))
     (is (= :fail (r/classify pass-text (IllegalStateException. "boom"))))))
 
+(deftest with-a-database-a-refused-connection-is-red
+  (let [opts {:database? true}]
+    (testing "the database is there, so nothing excuses a refusal"
+      (is (= :fail (r/classify (str pass-text refused-block) nil opts)))
+      (is (= :fail (r/classify pass-text (java.net.ConnectException. "Connection refused") opts))))
+    (testing "the job still builds no client"
+      (is (= :skipped (r/classify "FAIL in (c) (c.clj:1)\n  actual: :freememo.shell/missing-shadow-build-manifest\n" nil opts))))
+    (is (= :pass (r/classify pass-text nil opts)))
+    (is (= :fail (r/classify wrong-block nil opts)))))
+
+(deftest a-database-run-stops-when-the-database-does-not-answer
+  ;; A suite with a `db-up?` guard passes with no database, so a run that went
+  ;; on would be green and check nothing.
+  (let [before db/ds]
+    (try
+      (with-redefs [db/db-config (assoc db/db-config :port 1)]
+        (r/install-unpooled-ds!))
+      (is (thrown-with-msg? Exception #"needs PostgreSQL" (r/require-database!)))
+      (finally (alter-var-root #'db/ds (constantly before))))))
+
 (deftest seam-1-suites-are-left-out
   (is (r/excluded-ns? 'freememo.local-install-test))
   (is (r/excluded-ns? 'freememo.local-postgres-test))

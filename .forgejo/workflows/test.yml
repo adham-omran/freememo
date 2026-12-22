@@ -1,6 +1,7 @@
 name: test
 
-# This job runs every Clojure suite that needs no PostgreSQL, on each push.
+# This job runs every Clojure suite on each push: first with no PostgreSQL, then
+# with one.
 # The deploy workflows do not need this job, so a red run never blocks a deploy.
 # freememo.ci-runner picks the suites by behavior (test/CLAUDE.md, "CI"). It
 # runs each suite with the database port refused. A suite is skipped only when
@@ -53,3 +54,31 @@ jobs:
             clojure:temurin-25-tools-deps-1.12.6.1673-trixie \
             sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends nodejs jq curl >/dev/null \
               && mkdir /w && tar -x -C /w && cd /w && clj -J-Xss4m -J-Xmx3g -M:test -m freememo.ci-runner'
+
+      # The step above skips each suite that needs a database, so a red query
+      # stayed unseen for weeks. This step runs every suite against a new
+      # PostgreSQL. ci-runner stops when the database does not answer, and it
+      # skips only a suite that needs the client build.
+      # The daemon is the production host. So this step runs after the first
+      # one, not beside it, the database has a memory limit, and no port is
+      # published: the suites share the network of the database container.
+      - name: Run every suite with PostgreSQL
+        if: ${{ !cancelled() }}
+        run: |
+          pg="freememo-ci-pg-${GITHUB_RUN_ID:-local}"
+          trap 'docker rm -f -v "$pg" >/dev/null' EXIT
+          docker run -d --name "$pg" --memory 1g \
+            -e POSTGRES_DB=cardmaker -e POSTGRES_USER=cardmaker -e POSTGRES_PASSWORD=dev \
+            postgres:18.6-alpine postgres \
+            -c shared_preload_libraries=pg_stat_statements -c fsync=off >/dev/null
+          # -h: the server of the image's first start has no TCP port.
+          timeout 60 sh -c "until docker exec $pg psql -h 127.0.0.1 -U cardmaker -d cardmaker -c 'select 1' >/dev/null 2>&1; do sleep 1; done"
+          git archive HEAD | docker run --rm -i --network "container:$pg" \
+            -e DEBIAN_FRONTEND=noninteractive \
+            -v freememo-ci-m2:/root/.m2 \
+            -v freememo-ci-gitlibs:/root/.gitlibs \
+            clojure:temurin-25-tools-deps-1.12.6.1673-trixie \
+            sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends nodejs jq curl >/dev/null \
+              && mkdir /w && tar -x -C /w && cd /w \
+              && clj -M:test -e "(require (quote freememo.db)) (freememo.db/setup-schema) (System/exit 0)" >/dev/null \
+              && clj -J-Xss4m -J-Xmx3g -M:test -m freememo.ci-runner with-database'
