@@ -10360,6 +10360,23 @@
      :reviewed? (boolean (:has_reviewed row))
      :anki-pushed? (boolean (:has_anki_pushed row))}))
 
+(defn made-at-sql
+  "SQL for the time that a peer made the row `alias` of a synced table, with a zone.
+
+   `created_at` has no zone. A desktop stores its own local time there, so
+   another peer reads it wrong by the difference of the two zones. `mtime` has
+   a zone (`freememo.sync-schema`), but each write moves it. A write cannot come
+   before the creation. So a `created_at` later than `mtime` is a zone error,
+   and `mtime` is the better time. A row that is older than sync has the default
+   `mtime`, 1970, which says nothing.
+
+   Limit: two zone errors stay, each at most the difference of the two zones.
+   The row of a peer to the west of the reader looks older than it is. The row
+   of a peer to the east looks newer than it is after a later write."
+  [alias]
+  (str "LEAST(" alias ".created_at AT TIME ZONE current_setting('TimeZone'), "
+    "NULLIF(" alias ".mtime, 'epoch'))"))
+
 (defn get-getting-started-targets
   "The topics a getting-started \"Show me\" opens, from one round trip (§7).
 
@@ -10369,30 +10386,29 @@
 
    Pre : `user-id` is a users.id.
    Post: each key is a topic id or nil. Every topic is the user's and not
-         staged for deletion, and the highest id wins.
+         staged for deletion, and the newest wins. A synced id is not a time
+         (.claude/rules/synced-ids.md), so it only breaks a tie.
          :text-topic-id  a topic with text, pages included (1.5)
          :extract-id     an `is_extract` topic with text
          :pdf-id         a `pdf` root
          :carded-root-id the root of the newest flashcard"
   [user-id]
-  (let [row (jdbc/execute-one! ds
-              ["SELECT
-                  (SELECT id FROM topics
-                   WHERE user_id = ? AND staged_delete_id IS NULL
-                     AND content_preview <> ''
-                   ORDER BY id DESC LIMIT 1) AS text_topic_id,
-                  (SELECT id FROM topics
-                   WHERE user_id = ? AND staged_delete_id IS NULL
-                     AND is_extract AND content_preview <> ''
-                   ORDER BY id DESC LIMIT 1) AS extract_id,
-                  (SELECT id FROM topics
-                   WHERE user_id = ? AND staged_delete_id IS NULL
-                     AND parent_id IS NULL AND kind = 'pdf'
-                   ORDER BY id DESC LIMIT 1) AS pdf_id,
+  (let [newest-first (fn [alias]
+                       (str " ORDER BY " (made-at-sql alias) " DESC NULLS LAST, " alias ".id DESC LIMIT 1"))
+        row (jdbc/execute-one! ds
+              [(str "SELECT
+                  (SELECT t.id FROM topics t
+                   WHERE t.user_id = ? AND t.staged_delete_id IS NULL
+                     AND t.content_preview <> ''" (newest-first "t") ") AS text_topic_id,
+                  (SELECT t.id FROM topics t
+                   WHERE t.user_id = ? AND t.staged_delete_id IS NULL
+                     AND t.is_extract AND t.content_preview <> ''" (newest-first "t") ") AS extract_id,
+                  (SELECT t.id FROM topics t
+                   WHERE t.user_id = ? AND t.staged_delete_id IS NULL
+                     AND t.parent_id IS NULL AND t.kind = 'pdf'" (newest-first "t") ") AS pdf_id,
                   (SELECT f.root_topic_id FROM flashcards f
                    JOIN topics r ON r.id = f.root_topic_id
-                   WHERE r.user_id = ? AND r.staged_delete_id IS NULL
-                   ORDER BY f.id DESC LIMIT 1) AS carded_root_id"
+                   WHERE r.user_id = ? AND r.staged_delete_id IS NULL" (newest-first "f") ") AS carded_root_id")
                user-id user-id user-id user-id])]
     {:text-topic-id (:text_topic_id row)
      :extract-id (:extract_id row)
