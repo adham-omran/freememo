@@ -13360,37 +13360,41 @@
    Post: at most `limit` rows {:id :label}. Each is a live file with stored
          source in the NEWEST live commit of a live repository. `:label` is
          `<repo title>/<repo_path>` and contains `needle`. Newest repository
-         first, then shallower paths first, then by path.
+         first, then shallower paths first, then by path. Newest is by
+         `made-at-sql`, the time of the import: no column holds the git time
+         of a commit. A synced id is not a time, so it only breaks a tie.
    Invariant: one statement. The walk visits only `dir` and `code` nodes under
          those commits, so it never reads an older commit or a learner's
          extract. The label the picker shows is the string the needle matched."
   [user-id needle limit]
   (jdbc/execute! ds
-    ["WITH RECURSIVE newest AS (
+    [(str "WITH RECURSIVE newest AS (
         SELECT DISTINCT ON (r.id) c.id, r.id AS repo_id,
-               coalesce(r.title, 'Untitled') AS repo_title
+               coalesce(r.title, 'Untitled') AS repo_title,
+               " (made-at-sql "r") " AS repo_made_at
           FROM topics r JOIN topics c ON c.parent_id = r.id
          WHERE r.user_id = ? AND r.parent_id IS NULL AND r.kind = 'repo'
            AND r.staged_delete_id IS NULL
            AND c.kind = 'commit' AND c.staged_delete_id IS NULL
-         ORDER BY r.id, c.id DESC),
+         ORDER BY r.id, " (made-at-sql "c") " DESC NULLS LAST, c.id DESC),
       sub AS (
-        SELECT id, repo_id, repo_title FROM newest
+        SELECT id, repo_id, repo_title, repo_made_at FROM newest
         UNION ALL
-        SELECT t.id, sub.repo_id, sub.repo_title
+        SELECT t.id, sub.repo_id, sub.repo_title, sub.repo_made_at
           FROM topics t JOIN sub ON t.parent_id = sub.id
          WHERE t.kind IN ('dir', 'code') AND t.staged_delete_id IS NULL),
       files AS (
-        SELECT t.id, sub.repo_id, t.repo_path, sub.repo_title || '/' || t.repo_path AS label
+        SELECT t.id, sub.repo_id, sub.repo_made_at, t.repo_path,
+               sub.repo_title || '/' || t.repo_path AS label
           FROM sub JOIN topics t ON t.id = sub.id
          WHERE t.kind = 'code' AND t.repo_path IS NOT NULL
            AND EXISTS (SELECT 1 FROM topic_code tc WHERE tc.topic_id = t.id))
       SELECT id, label FROM files
        WHERE strpos(lower(label), ?) > 0
-       ORDER BY repo_id DESC,
+       ORDER BY repo_made_at DESC NULLS LAST, repo_id DESC,
                 length(repo_path) - length(replace(repo_path, '/', '')),
                 repo_path
-       LIMIT ?"
+       LIMIT ?")
      user-id needle limit]
     {:builder-fn rs/as-unqualified-maps}))
 
