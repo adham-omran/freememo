@@ -114,6 +114,12 @@
   ["chapter_priority" "chapter_interval_days" "chapter_a_factor"
    "chapter_next_review_at" "chapter_last_review_at" "chapter_history"])
 
+(def moved-columns
+  "The class 1 columns that change after the insert. A version names the document
+   of its card. When the card moves to another document, the version must follow,
+   or it goes when the old document goes (plans/moved-topic-data-loss)."
+  {:card_versions #{"root_topic_id"}})
+
 (def watermark-columns
   "Class 5 counters (1.6). They take the maximum of both peers."
   {:occlusion_groups ["next_ordinal"]})

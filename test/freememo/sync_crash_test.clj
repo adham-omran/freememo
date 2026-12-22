@@ -53,18 +53,38 @@
     u))
 
 (defn- snapshot
-  "The account's content on one peer: id → title, and id → question."
+  "The account's content on one peer: id → title and parent, and id → question."
   [ds u]
-  {:topics (into {} (map (juxt :id :title)) (all ds "SELECT id, title FROM topics WHERE user_id = ?" u))
+  {:topics (into {} (map (juxt :id (juxt :title :parent_id)))
+             (all ds "SELECT id, title, parent_id FROM topics WHERE user_id = ?" u))
    :cards (into {} (map (juxt :id :question))
             (all ds "SELECT f.id, f.question FROM flashcards f JOIN topics t ON t.id = f.root_topic_id
                      WHERE t.user_id = ?" u))})
 
-(defn- work!
-  "Changes on both peers, so every step of the next sync has something to do."
+(defn- library!
+  "A document on this desktop with a topic in it, and one in that. Each has a card."
   [u round]
+  (reduce (fn [path title]
+            (let [t (:id (one db/ds "INSERT INTO topics (user_id, parent_id, title) VALUES (?, ?, ?) RETURNING id"
+                           u (peek path) (str title " " round)))]
+              (one db/ds "INSERT INTO flashcards (topic_id, root_topic_id, question, answer, kind)
+                          VALUES (?, ?, ?, 'a', 'basic') RETURNING id" t (or (first path) t) (str "card in " title " " round))
+              (conj path t)))
+    [] ["document" "moved" "child"]))
+
+(defn- move-out!
+  "Move the topic out of its document, and delete the document for good."
+  [u [document moved _]]
+  (db/reparent-topic! u moved nil)
+  (one db/ds "DELETE FROM topics WHERE id = ? RETURNING id" document))
+
+(defn- work!
+  "Changes on both peers, so every step of the next sync has something to do.
+   It leaves the topics `library` as they are."
+  [u round library]
   (let [d db/ds s @server-ds
-        mine (fn [ds] (mapv :id (all ds "SELECT id FROM topics WHERE user_id = ? ORDER BY id" u)))]
+        mine (fn [ds] (into [] (comp (map :id) (remove (set library)))
+                        (all ds "SELECT id FROM topics WHERE user_id = ? ORDER BY id" u)))]
     (dotimes [i 3]
       (let [t (:id (one d "INSERT INTO topics (user_id, title) VALUES (?, ?) RETURNING id" u (str "desk " round "/" i)))]
         (one d "INSERT INTO flashcards (topic_id, root_topic_id, question, answer, kind)
@@ -91,7 +111,10 @@
 (def ^:private stops
   "Each step boundary of `sync-client/run-sync!`, as the var to break."
   [[:after-meta #'client/graves-step! 1]
+   [:before-moves #'client/send-moves! 1]
+   [:after-moves #'client/exchange-graves! 2]
    [:inside-graves-apply #'apply/apply-graves! 1]
+   [:inside-topic-graves-apply #'apply/apply-graves! 2]
    [:after-upload-commit #'client/settle-upload! 1]
    [:inside-settle #'apply/apply-rows! 1]
    [:inside-download #'apply/apply-rows! 2]
@@ -104,8 +127,12 @@
       (is (= :idle (:state (client/sync-now!))) "the first sync")
       (doseq [[[step v n] round] (map vector stops (range))]
         (testing (name step)
-          (work! u round)
-          (let [stopped (with-redefs-fn {v (stop-on-call @v n)} client/sync-now!)
+          (let [[_ moved child :as library] (library! u round)
+                _ (is (= :idle (:state (client/sync-now!))) "both peers have the document")
+                _ (work! u round library)
+                _ (move-out! u library)
+                stopped (with-redefs-fn {v (stop-on-call @v n)} client/sync-now!)
+                _ (one db/ds "UPDATE flashcards SET answer = 'edited after the stop' WHERE topic_id = ? RETURNING id" moved)
                 resumed (client/sync-now!)
                 desk (snapshot db/ds u)
                 serv (snapshot @server-ds u)]
@@ -113,6 +140,13 @@
             (is (= :idle (:state resumed)) (str "the next sync completes: " (:error resumed)))
             (is (= (:topics serv) (:topics desk)) "same topics on both peers")
             (is (= (:cards serv) (:cards desk)) "same cards on both peers")
+            (is (= [nil moved] (map #(second (get (:topics serv) %)) [moved child])) "the moved topic kept its child")
+            (is (every? (set (vals (:cards serv))) [(str "card in moved " round) (str "card in child " round)])
+              "and their cards")
             (is (zero? (:n (one db/ds "SELECT count(*) AS n FROM topics WHERE usn = -1"))) "nothing left pending")
             (is (zero? (:n (one db/ds "SELECT count(*) AS n FROM sync_conflicts"))) "no row was refused")
-            (is (= (count (:cards serv)) (count (set (vals (:cards serv))))) "no card duplicated")))))))
+            (is (= (count (:cards serv)) (count (set (vals (:cards serv))))) "no card duplicated")
+            (is (= [0 0] (for [ds [db/ds @server-ds]]
+                           (:n (one ds "SELECT count(*) AS n FROM card_versions WHERE scope_id IN
+                                         (SELECT id FROM flashcards WHERE topic_id = ?)" moved))))
+              "the desktop is not in conflict with itself")))))))

@@ -83,7 +83,8 @@
                   :excluded excluded
                   :blob blob
                   :schedule (when group {:clock (:clock group) :columns schedule-cols})
-                  :watermark (set (schema/watermark-columns table))}]
+                  :watermark (set (schema/watermark-columns table))
+                  :moved (schema/moved-columns table)}]
         (swap! !table-meta assoc table meta)
         meta)))
 
@@ -380,16 +381,18 @@
   "INSERT … ON CONFLICT for one payload. Only the payload's columns are named
    (2.4.3), so a column this build does not send keeps the receiver's value."
   [meta cols blob-cols peer base-usn]
-  (let [{:keys [name key blob class]} meta
+  (let [{:keys [name key blob class moved]} meta
         insert-cols (concat cols blob-cols)
         exprs (concat (map #(str "r." %) cols)
                 (map #(if (= :large-object (blob %)) "?::oid" "?::bytea") blob-cols))
-        update-cols (remove (set key) insert-cols)
+        update-cols (if (= 1 class)
+                      (when moved (filter (into moved ["usn" "mtime"]) insert-cols))
+                      (remove (set key) insert-cols))
         lo-col (some (fn [[c kind]] (when (= kind :large-object) c)) blob)]
     (str "INSERT INTO " name " AS t (" (str/join ", " insert-cols) ") "
       "SELECT " (str/join ", " exprs) " FROM jsonb_populate_record(null::" name ", ?::jsonb) r "
       "ON CONFLICT (" (str/join ", " key) ") "
-      (if (or (= 1 class) (empty? update-cols))
+      (if (empty? update-cols)
         "DO NOTHING"
         (str "DO UPDATE SET " (str/join ", " (map #(set-clause meta peer base-usn %) update-cols))))
       " RETURNING " (if lo-col (str "t." lo-col " AS lo_oid") "1 AS ok"))))
@@ -426,11 +429,13 @@
 (def ^:private history
   {:flashcards {:columns ["question" "answer" "cloze" "overlapping" "io_fields"]
                 :table :card_versions
+                ;; The loser can name a document that the card is no longer in.
                 :sql "INSERT INTO card_versions (root_topic_id, scope_type, scope_id, kind, question,
                                                  answer, cloze, overlapping, io_fields)
-                      SELECT r.root_topic_id, 'card', r.id, r.kind, r.question, r.answer,
+                      SELECT f.root_topic_id, 'card', r.id, r.kind, r.question, r.answer,
                              r.cloze, r.overlapping, r.io_fields
-                      FROM jsonb_populate_record(null::flashcards, ?::jsonb) r RETURNING id"}
+                      FROM jsonb_populate_record(null::flashcards, ?::jsonb) r
+                      JOIN flashcards f ON f.id = r.id RETURNING id"}
    :topics {:columns ["title" "content"]
             :table :topic_versions
             :sql "INSERT INTO topic_versions (topic_id, title, content)

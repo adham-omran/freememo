@@ -232,7 +232,8 @@
 (def sync-classes
   "plans/electron-local-db-sync.md §1.6 — how row sync treats each table.
 
-   1 append-only: union, an existing key is never overwritten.
+   1 append-only: union, an existing key is never overwritten, except in the
+     columns that `freememo.sync-schema/moved-columns` names.
    2 mutable content: per column, the newer write wins. A concurrent loser
      goes to history (`card_versions`, `topic_versions`).
    3 schedule: the later review wins. A class 2 table can also hold schedule

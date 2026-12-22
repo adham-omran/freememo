@@ -253,15 +253,19 @@
 
 ;; ── 2. Graves ──────────────────────────────────────────────────────
 
-(defn- graves-step!
-  "Send local deletions, apply the server's. Returns the server's `to`."
-  [user-id checkpoint]
-  (let [local (mapv (fn [g] {"t" (:table_name g) "k" (json/parse-string (:row_key g))})
-                (jdbc/execute! db/ds ["SELECT table_name, row_key::text AS row_key FROM sync_graves
-                                       WHERE usn = -1"] opts))
-        {:strs [graves to]} (ok-body! (call! :post "/api/sync/graves"
-                                        :json-body {:checkpoint checkpoint :graves local
-                                                   })
+(defn- pending-graves
+  "Every deletion that this desktop did not send yet, as wire graves."
+  []
+  (mapv (fn [g] {"t" (:table_name g) "k" (json/parse-string (:row_key g))})
+    (jdbc/execute! db/ds ["SELECT table_name, row_key::text AS row_key FROM sync_graves
+                           WHERE usn = -1"] opts)))
+
+(defn- exchange-graves!
+  "Send the local deletions `local`, apply the server's.
+   Post: returns {:to :touched}, where `:to` is the server's `to`."
+  [user-id checkpoint local]
+  (let [{:strs [graves to]} (ok-body! (call! :post "/api/sync/graves"
+                                        :json-body {:checkpoint checkpoint :graves local})
                               :graves)
         result (apply/with-apply-tx db/ds
                  (fn [tx]
@@ -424,6 +428,45 @@
         (empty? again) xids
         (< (count again) (count rows)) (recur again xids)
         :else (into xids (:xids (upload-round! user-id base again false)))))))
+
+;; ── 2. Graves (2.3): the moves go before the graves of topics ──────
+;; This is here because `send-moves!` uploads with the functions of step 3.
+
+(defn- send-moves!
+  "Tell the server where the pending topics, cards and versions are now.
+   `sources` go too, because a topic can name a new one. A row whose parent is in a
+   later batch goes again, as in `upload-step!`.
+   Pre:  `base` is the `to` of a graves exchange in this sync. So this desktop
+         already has each earlier delete, and the server refuses a row that it
+         deleted later. Both ways, the delete wins (6.2). With the checkpoint as the
+         base, a newer edit on the web would keep the topic in its old document.
+   Post: nothing changed here. The rows stay pending, `upload-step!` sends them
+         again, and only that upload decides about a refusal. So a sync that stops
+         here loses nothing."
+  [base]
+  (loop [rows (into [] (mapcat #(pending-rows db/ds %)) [:sources :topics :flashcards :card_versions])]
+    (let [send! #(ok-body! (call! :post "/api/sync/upload" :json-body {:base base :rows %}) :moves)
+          waiting (into #{} (mapcat #(parent-missing-keys {:rejected (get (send! %) "rejected")})) (batches rows))
+          again (filterv #(waiting [(get % "t") (get % "k")]) rows)]
+      (when (< 0 (count again) (count rows))
+        (recur again)))))
+
+(defn- graves-step!
+  "Exchange the deletions (2.3, step 2).
+   On the server, the delete of a topic takes everything that is still in it. So
+   before the graves of topics go, the server must know what moved out of them
+   (plans/moved-topic-data-loss). The graves of cards go before that, because a
+   pending card can need the text of a deleted one: it is unique in a topic.
+   Post: returns {:to :touched}, where `:to` is the base of the upload."
+  [user-id checkpoint]
+  (let [graves (pending-graves)
+        of? (fn [table] #(= table (get % "t")))]
+    (if (some (of? "topics") graves)
+      (let [{:keys [to touched]} (exchange-graves! user-id checkpoint (filterv (of? "flashcards") graves))]
+        (send-moves! to)
+        (update (exchange-graves! user-id checkpoint (into [] (remove (of? "flashcards")) graves))
+          :touched into touched))
+      (exchange-graves! user-id checkpoint graves))))
 
 ;; ── 4, 5. Download ─────────────────────────────────────────────────
 

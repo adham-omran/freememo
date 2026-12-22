@@ -119,6 +119,34 @@
       (upload! u (+ (xmin) 1000000) [row])
       (is (= "advance" (:event_type (one db/ds "SELECT event_type FROM topic_repetitions WHERE id = ?" rep)))))))
 
+(deftest a-version-follows-its-card-to-another-document
+  (when (db-up?)
+    (let [{u :user} (account!)
+          old (topic! u) new (topic! u)
+          c (card! old "q")
+          v (:id (one db/ds "INSERT INTO card_versions (root_topic_id, scope_type, scope_id, kind, question)
+                             VALUES (?, 'card', ?, 'basic', 'first text') RETURNING id" old c))
+          moved (-> (wire :card_versions {"id" v})
+                  (update "r" assoc "root_topic_id" new "question" "rewritten" "mtime" (at 60000)))]
+      (upload! u (+ (xmin) 1000000) [moved])
+      (is (= {:root_topic_id new :question "first text"}
+             (one db/ds "SELECT root_topic_id, question FROM card_versions WHERE id = ?" v))
+        "only its document changes"))))
+
+(deftest a-lost-edit-goes-to-the-document-that-the-card-is-in
+  (when (db-up?)
+    (let [{u :user} (account!)
+          old (topic! u) new (topic! u)
+          c (card! old "original")
+          base (xmin)
+          _ (jdbc/execute! db/ds ["UPDATE flashcards SET question = 'web edit' WHERE id = ?" c])
+          moved (-> (wire :flashcards {"id" c})
+                  (update "r" assoc "topic_id" new "root_topic_id" new "question" "desktop edit" "mtime" (at 60000)))]
+      (upload! u base [moved])
+      (is (= {:root_topic_id new :question "web edit"}
+             (one db/ds "SELECT root_topic_id, question FROM card_versions WHERE scope_id = ?" c))
+        "so it stays when the old document goes"))))
+
 ;; ── Class 3 ────────────────────────────────────────────────────────
 
 (deftest class-3-the-later-review-wins-whatever-the-mtime
