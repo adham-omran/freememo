@@ -31,14 +31,18 @@
          opts)))
 
 (defn- insert-run!
-  "An answer run for the turn pair, as either peer stores it."
-  [id chat-id user-message-id answer-message-id input-tokens]
-  (jdbc/execute! db/ds
-    ["INSERT INTO assistant_runs (id, run_uuid, chat_id, kind, status, user_message_id,
-                                  assistant_message_id, provider_session_id, input_tokens)
-      VALUES (coalesce(?, nextval('assistant_runs_id_seq')), ?, ?, 'answer', 'completed',
-              ?, ?, 'test', ?)"
-     id (str (random-uuid)) chat-id user-message-id answer-message-id input-tokens]))
+  "An answer run for the turn pair, as either peer stores it. A nil id takes
+   the server's next sequence id. Returns the run's uuid."
+  [conn id chat-id status user-message-id answer-message-id input-tokens]
+  (:run_uuid
+    (jdbc/execute-one! conn
+      ["INSERT INTO assistant_runs (id, run_uuid, chat_id, kind, status, user_message_id,
+                                    assistant_message_id, provider_session_id, input_tokens)
+        VALUES (coalesce(?, nextval('assistant_runs_id_seq')), ?, ?, 'answer', ?,
+                ?, ?, 'test', ?)
+        RETURNING run_uuid"
+       id (str (random-uuid)) chat-id status user-message-id answer-message-id input-tokens]
+      opts)))
 
 (defn- insert-desktop-chat!
   "A chat and one turn pair as a sync upload stores them: ids from a desktop
@@ -55,7 +59,8 @@
         VALUES (?, ?, 'user', 'desktop question', now() - interval '1 hour'),
                (?, ?, 'assistant', 'desktop answer', now() - interval '59 minutes')"
        (+ block-start 1) block-start (+ block-start 2) block-start]))
-  (insert-run! (+ block-start 3) block-start (+ block-start 1) (+ block-start 2) 100)
+  (insert-run! db/ds (+ block-start 3) block-start "completed"
+    (+ block-start 1) (+ block-start 2) 100)
   block-start)
 
 (defn- contents [rows]
@@ -89,7 +94,7 @@
               question (db/insert-assistant-message! chat-id "user" "server question" nil)
               answer (db/insert-assistant-message! chat-id "assistant" "server answer" nil)
               expected ["desktop question" "desktop answer" "server question" "server answer"]]
-          (insert-run! nil chat-id question answer 200)
+          (insert-run! db/ds nil chat-id "completed" question answer 200)
           (testing "the stored transcript is oldest first"
             (is (= expected (contents (db/get-assistant-messages chat-id)))))
           (testing "the panel timeline is oldest first"
@@ -129,5 +134,51 @@
                    (request-contents user-id child-id)))
             (is (= ["desktop question" "desktop answer" "fork question" "second fork question"]
                    (request-contents user-id grandchild-id)))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(deftest the-active-run-is-the-one-whose-answer-is-last-in-the-chat
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          block-start (+ sync-schema/client-id-floor
+                        (* sync-schema/block-size (+ 1000 (rand-int 1000000))))]
+      (try
+        (let [chat-id (insert-desktop-chat! user-id topic-id block-start)
+              question (db/insert-assistant-message! chat-id "user" "server question" nil)
+              answer (db/insert-assistant-message! chat-id "assistant" "server answer" nil)]
+          ;; `idx_assistant_runs_one_active` refuses a second in-flight run of a
+          ;; chat. This transaction drops the index and always rolls back, so
+          ;; the readers meet two such runs and the database keeps the index.
+          (jdbc/with-transaction [tx db/ds {:rollback-only true}]
+            (jdbc/execute! tx ["DROP INDEX idx_assistant_runs_one_active"])
+            (insert-run! tx (+ block-start 4) chat-id "streaming"
+              (+ block-start 1) (+ block-start 2) nil)
+            (let [newer (insert-run! tx nil chat-id "streaming" question answer nil)]
+              (with-redefs [db/ds tx]
+                (testing "Stop and resume read the newer run"
+                  (is (= newer (:run_uuid (history/active-run-summary user-id chat-id)))))
+                (testing "the live message is the newer answer"
+                  (is (= answer (history/active-message-id user-id chat-id))))))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(deftest a-compaction-alone-in-a-chat-is-its-active-run
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          block-start (+ sync-schema/client-id-floor
+                        (* sync-schema/block-size (+ 1000 (rand-int 1000000))))]
+      (try
+        (let [chat-id (insert-desktop-chat! user-id topic-id block-start)
+              run-uuid (str (random-uuid))]
+          (db/create-assistant-compact-run! chat-id
+            {:run-uuid run-uuid :provider-session-id "test" :requested-model "test"
+             :request-snapshot {} :source-snapshot []})
+          (is (= {:run_uuid run-uuid :kind "compact" :status "queued"}
+                (history/active-run-summary user-id chat-id)))
+          (is (nil? (history/active-message-id user-id chat-id))))
         (finally
           (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))

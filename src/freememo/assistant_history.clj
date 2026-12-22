@@ -218,15 +218,23 @@
        user-id (long-array ids)] read-options)
     []))
 
+(def ^:private active-run-from-sql
+  "The active run `r` of an owned chat. Params: user id, chat id. The active
+   run is the one whose answer is last in the chat, because a run id does not
+   follow time in a chat that sync filled. A compaction has no answer message,
+   so the join is outer and a run with an answer comes first."
+  "FROM assistant_runs r
+     JOIN assistant_chats c ON c.id = r.chat_id
+     LEFT JOIN assistant_messages m ON m.id = r.assistant_message_id
+    WHERE c.user_id = ? AND c.id = ? AND c.staged_delete_id IS NULL
+      AND r.status IN ('queued', 'streaming', 'stop-requested')
+    ORDER BY m.ord DESC NULLS LAST, m.id DESC LIMIT 1")
+
 (defn active-run-summary
   "Read active UI metadata without loading retained prompts or source snapshots."
   [user-id chat-id]
   (jdbc/execute-one! db/ds
-    ["SELECT r.run_uuid,r.kind,r.status FROM assistant_runs r
-       JOIN assistant_chats c ON c.id=r.chat_id
-      WHERE c.user_id=? AND c.id=? AND c.staged_delete_id IS NULL
-        AND r.status IN ('queued','streaming','stop-requested')
-      ORDER BY r.id DESC LIMIT 1" user-id chat-id]
+    [(str "SELECT r.run_uuid, r.kind, r.status " active-run-from-sql) user-id chat-id]
     read-options))
 
 (defn active-message-id
@@ -234,12 +242,8 @@
   [user-id chat-id]
   (:assistant_message_id
     (jdbc/execute-one! db/ds
-      ["SELECT r.assistant_message_id FROM assistant_runs r
-         JOIN assistant_chats c ON c.id = r.chat_id
-        WHERE c.user_id = ? AND c.id = ? AND c.staged_delete_id IS NULL
-          AND r.status IN ('queued', 'streaming', 'stop-requested')
-        ORDER BY r.id DESC LIMIT 1"
-       user-id chat-id] read-options)))
+      [(str "SELECT r.assistant_message_id " active-run-from-sql) user-id chat-id]
+      read-options)))
 
 (defn latest-answer-message-id
   "Keep the newest answer available through its terminal transition. Newest
