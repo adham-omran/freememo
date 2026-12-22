@@ -33,7 +33,14 @@
                {:id 5 :status "learned" :known_sources []}
                {:id 6 :status "open" :known_sources []}]]
     (testing "§4.3.2: an unrecorded done time first, then oldest first; open roots in tutor order"
-      (is (= [5 4 3 2 1 6] (mapv :id (view/trail roots)))))))
+      (is (= [5 4 3 2 1 6] (mapv :id (view/trail roots))))))
+  (testing "roots with equal keys keep the order they came in, whatever their ids"
+    (let [learned-at (at "2026-10-12 10:00:00")]
+      (is (= [9 2 8 1]
+            (mapv :id (view/trail [{:id 8 :status "open" :known_sources []}
+                                   {:id 9 :status "learned" :learned_at learned-at}
+                                   {:id 1 :status "open" :known_sources []}
+                                   {:id 2 :status "learned" :learned_at learned-at}])))))))
 
 (deftest a-citation-shows-its-quote
   (testing "§4.3.5: whitespace collapses and a long quote is cut"

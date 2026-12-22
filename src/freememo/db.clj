@@ -17573,8 +17573,15 @@
      map-id user-id]
     {:builder-fn rs/as-unqualified-maps}))
 
+(def ^:private oldest-root-first
+  "ORDER BY keys for the roots `r` of question maps, oldest first.
+   A synced id is not a time (.claude/rules/synced-ids.md). `created_at` has a
+   zone, and no write changes it, so it needs no `made-at-sql`. The roots of one
+   reply have the same time, and the id keeps them in the order of the reply."
+  "r.created_at, r.id")
+
 (defn question-roots
-  "Every root of `user-id`'s map `map-id`, oldest first.
+  "Every root of `user-id`'s map `map-id`, in `oldest-root-first` order.
    Post: each row carries `:known_sources`, the sources of the known marks on
          its entity (`self`, `tutor`), empty when it has none or no entity,
          `:known_at`, the earliest of those marks' times, `:learned_at`, and
@@ -17592,7 +17599,7 @@
                       WHERE k.entity_id = r.entity_id) AS known_at
                FROM question_roots r
               WHERE r.map_id = ? AND r." owned-pin-clause
-            " ORDER BY r.id")
+            " ORDER BY " oldest-root-first)
        map-id user-id]
       {:builder-fn rs/as-unqualified-maps})))
 
@@ -17780,8 +17787,9 @@
   "\"I know this\" on `user-id`'s root `root-id`, whose entity is `entity-id`
    (plans/question-map-tab.md §4.4.5), in one transaction: a `self` mark on
    the entity, and, when the root is its map's `next` root, `next` moves to
-   the map's first `open` root with no known mark, oldest first. With no such
-   root the map has no `next` root, which `uq_question_roots_one_next` allows.
+   the map's first `open` root with no known mark, in `oldest-root-first`
+   order. With no such root the map has no `next` root, which
+   `uq_question_roots_one_next` allows.
    Pre:  `entity-id` is the root's entity (`ensure-question-root-entity!`).
    Post: true when the mark was written."
   [user-id root-id entity-id as-of]
@@ -17794,11 +17802,11 @@
                                     root-id user-id]
                                    {:builder-fn rs/as-unqualified-maps}))]
         (let [successor (:id (jdbc/execute-one! tx
-                               ["SELECT r.id FROM question_roots r
-                                  WHERE r.map_id = ? AND r.status = 'open'
-                                    AND NOT EXISTS (SELECT 1 FROM known_marks k
-                                                     WHERE k.entity_id = r.entity_id)
-                                  ORDER BY r.id LIMIT 1"
+                               [(str "SELECT r.id FROM question_roots r
+                                       WHERE r.map_id = ? AND r.status = 'open'
+                                         AND NOT EXISTS (SELECT 1 FROM known_marks k
+                                                          WHERE k.entity_id = r.entity_id)
+                                       ORDER BY " oldest-root-first " LIMIT 1")
                                 map-id]
                                {:builder-fn rs/as-unqualified-maps}))]
           (if successor
@@ -18073,19 +18081,20 @@
   "What cards are made from for `user-id`'s entity (known-ideas §2.1, §2.2).
    Post: nil when the entity is not the user's or has no material. Otherwise
          {:label :quotes [..] :questions [..] :topic-id :root-topic-id}:
-         each distinct citation quote of its roots, then each pin quote, every
-         one once; the non-blank pin questions; and the target topic, the
-         newest pin snapshot of a `learned` root, else of any root, whose root
-         topic is its repository node."
+         each distinct citation quote of its roots, in `oldest-root-first`
+         order, then each pin quote, every one once; the non-blank pin
+         questions; and the target topic, the newest pin snapshot of a
+         `learned` root, else of any root, whose root topic is its repository
+         node."
   [user-id entity-id]
   (let [opts {:builder-fn rs/as-unqualified-maps}
         roots (jdbc/execute! ds
-                ["SELECT r.id, r.status, r.citations, e.label, m.repo_topic_id
-                    FROM question_roots r
-                    JOIN question_maps m ON m.id = r.map_id
-                    JOIN kg_entities e ON e.id = r.entity_id
-                   WHERE m.user_id = ? AND e.user_id = ? AND r.entity_id = ?
-                   ORDER BY r.id"
+                [(str "SELECT r.id, r.status, r.citations, e.label, m.repo_topic_id
+                         FROM question_roots r
+                         JOIN question_maps m ON m.id = r.map_id
+                         JOIN kg_entities e ON e.id = r.entity_id
+                        WHERE m.user_id = ? AND e.user_id = ? AND r.entity_id = ?
+                        ORDER BY " oldest-root-first)
                  user-id user-id entity-id]
                 opts)
         pins (when (seq roots)
