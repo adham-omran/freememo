@@ -5079,50 +5079,77 @@
      user-id chat-id]
     {:builder-fn rs/as-unqualified-maps}))
 
+(def ^:private checkpoints-sql
+  "The checkpoints `cp` of an owned chat. Params: chat id, user id. A query
+   adds its own WHERE and ORDER BY.
+
+   A checkpoint's position is the position of `m`, the last message it covers:
+   (line.depth DESC, m.ord, m.id). `line` is the chat and its ancestors, and
+   the chat itself has depth 0. Each chat has its own `ord`, so the depth comes
+   first. The root's rows are the oldest. A message outside `line` gives a NULL
+   depth. DESC puts it first and ASC puts it last, so it is the oldest in both
+   directions. A checkpoint id does not follow time in a chat that sync filled,
+   so it only breaks a tie (plans/assistant-message-order.md)."
+  "WITH RECURSIVE line AS (
+     SELECT id, parent_chat_id, user_id, 0 AS depth
+       FROM assistant_chats WHERE id = ? AND user_id = ?
+     UNION ALL
+     SELECT c.id, c.parent_chat_id, c.user_id, line.depth + 1
+       FROM assistant_chats c JOIN line ON c.id = line.parent_chat_id
+      WHERE c.user_id = line.user_id)
+   SELECT cp.*, r.run_uuid
+     FROM assistant_checkpoints cp
+     JOIN line chat ON chat.id = cp.chat_id AND chat.depth = 0
+     JOIN assistant_runs r ON r.id = cp.run_id
+     JOIN assistant_messages m ON m.id = cp.covered_through_message_id
+     LEFT JOIN line ON line.id = m.chat_id ")
+
 (defn get-assistant-checkpoints
-  "Completed checkpoints for an owned chat, oldest first."
+  "Completed checkpoints for an owned chat, oldest first by position. A fork's
+   `inherited` checkpoints come before its `own` ones."
   [user-id chat-id]
   (jdbc/execute! ds
-    [(str "SELECT cp.*, r.run_uuid FROM assistant_checkpoints cp "
-       "JOIN assistant_runs r ON r.id = cp.run_id "
-       "JOIN assistant_chats c ON c.id = cp.chat_id "
-       "WHERE c.user_id = ? AND c.id = ? ORDER BY cp.id")
-     user-id chat-id]
+    [(str checkpoints-sql "ORDER BY line.depth DESC, m.ord, m.id, cp.id")
+     chat-id user-id]
     {:builder-fn rs/as-unqualified-maps}))
 
 (defn latest-assistant-checkpoint
-  "The newest completed checkpoint of `scope` for an owned chat, or nil.
-   `scope` is \"own\" (the chat's own rows) or \"inherited\" (the rows a fork
-   inherited), plans/assistant-chat-forks.md §4.1.2."
+  "The completed checkpoint of `scope` that covers the most of an owned chat,
+   or nil. `scope` is \"own\" (the chat's own rows) or \"inherited\" (the rows a
+   fork inherited), plans/assistant-chat-forks.md §4.1.2."
   [user-id chat-id scope]
   (jdbc/execute-one! ds
-    [(str "SELECT cp.*, r.run_uuid FROM assistant_checkpoints cp "
-       "JOIN assistant_runs r ON r.id = cp.run_id "
-       "JOIN assistant_chats c ON c.id = cp.chat_id "
-       "WHERE c.user_id = ? AND c.id = ? AND cp.scope = ? "
-       "ORDER BY cp.id DESC LIMIT 1")
-     user-id chat-id scope]
+    [(str checkpoints-sql
+       "WHERE cp.scope = ? "
+       "ORDER BY line.depth, m.ord DESC, m.id DESC, cp.id DESC LIMIT 1")
+     chat-id user-id scope]
     {:builder-fn rs/as-unqualified-maps}))
 
 (defn get-assistant-checkpoints-made-for
   "Checkpoints of OTHER chats that were compacted for an answer in the owned
-   chat `chat-id` (§4.1.3, §4.5.5), oldest first.
+   chat `chat-id` (§4.1.3, §4.5.5), oldest first by their place in it.
    Post: each row also carries :chat_title, the compacted chat's title, and
          :after_message_id, the newest message of `chat-id` written before the
-         checkpoint, or nil. That id places the row in `chat-id`'s transcript."
+         checkpoint, or nil. That id places the row in `chat-id`'s transcript.
+         At one place, each compacted chat's rows are together, in the order
+         of the last message they cover. Positions of two chats do not
+         compare, so the smallest checkpoint id orders the chats."
   [user-id chat-id]
   (jdbc/execute! ds
-    [(str "SELECT cp.*, r.run_uuid, src.title AS chat_title, "
-       "(SELECT m.id FROM assistant_messages m "
-       "  WHERE m.chat_id = cp.for_chat_id AND m.created_at <= cp.created_at "
-       "  ORDER BY m.ord DESC, m.id DESC LIMIT 1) "
-       "  AS after_message_id "
-       "FROM assistant_checkpoints cp "
-       "JOIN assistant_runs r ON r.id = cp.run_id "
-       "JOIN assistant_chats src ON src.id = cp.chat_id "
-       "JOIN assistant_chats c ON c.id = cp.for_chat_id "
-       "WHERE c.user_id = ? AND c.id = ? AND cp.chat_id <> cp.for_chat_id "
-       "ORDER BY cp.id")
+    ["SELECT cp.*, r.run_uuid, src.title AS chat_title, place.id AS after_message_id
+        FROM assistant_checkpoints cp
+        JOIN assistant_runs r ON r.id = cp.run_id
+        JOIN assistant_chats src ON src.id = cp.chat_id
+        JOIN assistant_chats c ON c.id = cp.for_chat_id
+        JOIN assistant_messages covered ON covered.id = cp.covered_through_message_id
+        LEFT JOIN LATERAL
+             (SELECT m.id, m.ord FROM assistant_messages m
+               WHERE m.chat_id = cp.for_chat_id AND m.created_at <= cp.created_at
+               ORDER BY m.ord DESC, m.id DESC LIMIT 1) place ON true
+       WHERE c.user_id = ? AND c.id = ? AND cp.chat_id <> cp.for_chat_id
+       ORDER BY place.ord NULLS FIRST, place.id,
+                min(cp.id) OVER (PARTITION BY place.id, cp.chat_id),
+                covered.ord, covered.id, cp.id"
      user-id chat-id]
     {:builder-fn rs/as-unqualified-maps}))
 

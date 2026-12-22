@@ -63,6 +63,29 @@
     (+ block-start 1) (+ block-start 2) 100)
   block-start)
 
+(defn- insert-checkpoint!
+  "A checkpoint of `chat-id` through message `through`, with its compaction
+   run, as either peer stores it. Its summary is `summary`. A nil id takes the
+   server's next sequence id. `:scope` is \"own\" by default. `:for-chat-id` is
+   the chat whose answer the compaction was made for. The checkpoint is
+   `:minutes-ago` old."
+  [id chat-id through summary & {:keys [scope for-chat-id minutes-ago]
+                                 :or {scope "own" minutes-ago 0}}]
+  (let [run-id (:id (jdbc/execute-one! db/ds
+                      ["INSERT INTO assistant_runs (id, run_uuid, chat_id, kind, status,
+                                                    provider_session_id)
+                        VALUES (coalesce(?, nextval('assistant_runs_id_seq')), ?, ?, 'compact',
+                                'completed', 'test')
+                        RETURNING id"
+                       id (str (random-uuid)) chat-id] opts))]
+    (jdbc/execute! db/ds
+      ["INSERT INTO assistant_checkpoints (id, chat_id, run_id, summary, covered_from_message_id,
+                                           covered_through_message_id, scope, for_chat_id,
+                                           created_at)
+        VALUES (coalesce(?, nextval('assistant_checkpoints_id_seq')), ?, ?, ?, ?, ?, ?, ?,
+                now() - ? * interval '1 minute')"
+       id chat-id run-id summary through through scope for-chat-id minutes-ago])))
+
 (defn- contents [rows]
   (mapv :assistant_messages/content rows))
 
@@ -180,5 +203,120 @@
           (is (= {:run_uuid run-uuid :kind "compact" :status "queued"}
                 (history/active-run-summary user-id chat-id)))
           (is (nil? (history/active-message-id user-id chat-id))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(deftest the-latest-checkpoint-covers-the-most-of-the-chat
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          block-start (+ sync-schema/client-id-floor
+                        (* sync-schema/block-size (+ 1000 (rand-int 1000000))))]
+      (try
+        (let [chat-id (insert-desktop-chat! user-id topic-id block-start)
+              _ (db/insert-assistant-message! chat-id "user" "server question" nil)
+              answer (db/insert-assistant-message! chat-id "assistant" "server answer" nil)]
+          (db/insert-assistant-message! chat-id "user" "next question" nil)
+          ;; The older checkpoint has the larger id.
+          (insert-checkpoint! (+ block-start 4) chat-id (+ block-start 2) "desktop summary")
+          (insert-checkpoint! nil chat-id answer "server summary")
+          (testing "the latest checkpoint is the server's"
+            (is (= "server summary"
+                   (:summary (db/latest-assistant-checkpoint user-id chat-id "own")))))
+          (testing "the model request carries that summary and only the turns after it"
+            (is (= {:head-messages ["# Conversation checkpoint\n\nserver summary"]
+                    :messages ["next question"]}
+                   (update-vals (#'assistant/request-transcript user-id
+                                  (db/get-assistant-chat user-id chat-id))
+                     #(mapv :content %))))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(deftest the-latest-inherited-checkpoint-is-the-one-nearest-the-fork
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          block-start (+ sync-schema/client-id-floor
+                        (* sync-schema/block-size (+ 1000 (rand-int 1000000))))]
+      (try
+        (let [root-id (insert-desktop-chat! user-id topic-id block-start)
+              child-id (db/create-assistant-fork! user-id root-id (+ block-start 2) "Fork")
+              fork-question (db/insert-assistant-message! child-id "user" "fork question" nil)
+              grandchild-id (db/create-assistant-fork! user-id child-id fork-question "Fork 2")]
+          ;; Each chat counts its own positions. The root's last turn is at
+          ;; position 2 and the child's only turn is at position 1, but the
+          ;; child's turn is later in the grandchild's transcript.
+          (insert-checkpoint! (+ block-start 4) grandchild-id (+ block-start 2)
+            "root summary" :scope "inherited")
+          (insert-checkpoint! nil grandchild-id fork-question
+            "root and fork summary" :scope "inherited")
+          (is (= "root and fork summary"
+                 (:summary (db/latest-assistant-checkpoint user-id grandchild-id "inherited")))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(deftest a-chats-checkpoints-are-oldest-first
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          block-start (+ sync-schema/client-id-floor
+                        (* sync-schema/block-size (+ 1000 (rand-int 1000000))))]
+      (try
+        (let [root-id (insert-desktop-chat! user-id topic-id block-start)
+              child-id (db/create-assistant-fork! user-id root-id (+ block-start 2) "Fork")
+              fork-question (db/insert-assistant-message! child-id "user" "fork question" nil)
+              grandchild-id (db/create-assistant-fork! user-id child-id fork-question "Fork 2")
+              question (db/insert-assistant-message! grandchild-id "user" "own question" nil)
+              answer (db/insert-assistant-message! grandchild-id "assistant" "own answer" nil)]
+          ;; Newest first, so each older checkpoint has a larger id.
+          (insert-checkpoint! nil grandchild-id answer "own answer summary")
+          (insert-checkpoint! (+ block-start 4) grandchild-id question "own question summary")
+          (insert-checkpoint! (+ block-start 5) grandchild-id fork-question
+            "fork summary" :scope "inherited")
+          (insert-checkpoint! (+ block-start 6) grandchild-id (+ block-start 2)
+            "root summary" :scope "inherited")
+          (let [expected ["root summary" "fork summary"
+                          "own question summary" "own answer summary"]]
+            (testing "the list reader"
+              (is (= expected
+                     (mapv :summary (db/get-assistant-checkpoints user-id grandchild-id)))))
+            (testing "the notices of the panel"
+              (is (= expected
+                     (into []
+                       (comp (filter #(= "compact" (:assistant_event/type %)))
+                         (map :assistant_messages/content))
+                       (:rows (assistant/transcript-page* nil user-id grandchild-id nil))))))))
+        (finally
+          (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
+
+(deftest checkpoints-made-for-a-chat-are-oldest-first
+  (if-not (db-up?)
+    (is true "PostgreSQL is unavailable; integration assertion skipped")
+    (let [user-id (create-user!)
+          topic-id (create-topic! user-id)
+          block-start (+ sync-schema/client-id-floor
+                        (* sync-schema/block-size (+ 1000 (rand-int 1000000))))
+          desktop-answer (+ block-start 2)]
+      (try
+        (let [chat-id (insert-desktop-chat! user-id topic-id block-start)
+              branch-id (db/create-assistant-fork! user-id chat-id desktop-answer "Branch")
+              [turn-1 turn-2 turn-3] (mapv #(db/insert-assistant-message! branch-id "user" % nil)
+                                       ["branch 1" "branch 2" "branch 3"])
+              _ (db/insert-assistant-message! chat-id "user" "server question" nil)
+              server-answer (db/insert-assistant-message! chat-id "assistant" "server answer" nil)]
+          ;; The desktop compacted the branch before the server's turn.
+          (insert-checkpoint! (+ block-start 4) branch-id turn-1 "through branch 1"
+            :for-chat-id chat-id :minutes-ago 58)
+          ;; Two slices for one later answer, the newer one with the smaller id.
+          (insert-checkpoint! nil branch-id turn-3 "through branch 3" :for-chat-id chat-id)
+          (insert-checkpoint! nil branch-id turn-2 "through branch 2" :for-chat-id chat-id)
+          (is (= [["through branch 1" desktop-answer]
+                  ["through branch 2" server-answer]
+                  ["through branch 3" server-answer]]
+                 (mapv (juxt :summary :after_message_id)
+                   (db/get-assistant-checkpoints-made-for user-id chat-id)))))
         (finally
           (jdbc/execute! db/ds ["DELETE FROM users WHERE id = ?" user-id]))))))
