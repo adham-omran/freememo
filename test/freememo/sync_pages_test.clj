@@ -9,7 +9,9 @@
 
    Opt-in, with the setup of `sync-crash-test`: a server JVM on
    SYNC_E2E_ORIGIN over SERVER_DB_NAME, and this JVM as a desktop
-   (FREEMEMO_PEER=desktop) on a fresh DB_NAME."
+   (FREEMEMO_PEER=desktop) on a fresh DB_NAME. Each test links a desktop account,
+   so give each test its own DB_NAME. Do not run two of them at the same time on
+   one PostgreSQL server: a download stops at the oldest open transaction there."
   (:require [clojure.test :refer [deftest is testing]]
             [cheshire.core :as json]
             [next.jdbc :as jdbc]
