@@ -35,6 +35,7 @@
             [freememo.sync-schema :as schema])
   (:import [java.nio.file Files]
            [java.sql Connection]
+           [org.postgresql PGStatement]
            [org.postgresql.util PGobject PSQLException]))
 
 ;; ── Table metadata ─────────────────────────────────────────────────
@@ -110,23 +111,46 @@
 
 ;; ── Reading rows (2.2, 2.3.1) ──────────────────────────────────────
 
+(defn- execute-planned-for-values!
+  "`jdbc/execute!`, but PostgreSQL plans the statement for these parameters on
+   each run. By default PgJDBC keeps a statement after 5 runs, and PostgreSQL
+   then stops looking at the values. It does not see how wide a usn window is.
+   A page of a full download then read every row that was left, and took 133 ms
+   and not 10 ms at 105214 rows. The plan costs about 0.4 ms."
+  [conn sql-params opts]
+  (jdbc/on-connection [c conn]
+    (with-open [statement (jdbc/prepare c sql-params)]
+      (.setPrepareThreshold ^PGStatement (.unwrap statement PGStatement) 0)
+      (jdbc/execute! statement nil opts))))
+
 (defn read-rows
   "Wire rows of `table` that `where` selects, with `t` as the table alias.
+   With `:limit`, only the first `limit` of them in key order. The subquery
+   picks those rows before the outer query builds any JSON. In one query,
+   PostgreSQL builds the JSON of every selected row before the sort.
+   With `:plan-for-values?`, PostgreSQL plans the query for these `params`. Use
+   it when the best plan depends on them.
    Pre:  `params` bind the placeholders in `where`.
    Post: each row's `r` holds only `:sent` columns; `b` maps each blob column
          that holds a value to {}."
-  [conn table where params]
-  (let [{:keys [name key sent-cols blob]} (table-meta conn table)
-        flags (for [[c _] blob] (format ", (t.%s IS NOT NULL) AS has_%s" c c))
-        sql (format "SELECT %s::text AS r%s FROM %s t WHERE %s"
-              (row-json sent-cols) (apply str flags) name where)]
-    (mapv (fn [rec]
-            (let [r (json/parse-string (:r rec))]
-              {"t" name
-               "k" (select-keys r key)
-               "r" r
-               "b" (into {} (for [[c _] blob :when (get rec (keyword (str "has_" c)))] [c {}]))}))
-      (jdbc/execute! conn (into [sql] params) {:builder-fn rs/as-unqualified-lower-maps}))))
+  ([conn table where params] (read-rows conn table where params {}))
+  ([conn table where params {:keys [limit plan-for-values?]}]
+   (let [{:keys [name key sent-cols blob]} (table-meta conn table)
+         flags (for [[c _] blob] (format ", (t.%s IS NOT NULL) AS has_%s" c c))
+         by-key (str " ORDER BY " (str/join ", " (map #(str "t." %) key)))
+         selected (str name " t WHERE " where)
+         from (if limit
+                (str "(SELECT t.* FROM " selected by-key " LIMIT " (long limit) ") t" by-key)
+                selected)
+         sql (format "SELECT %s::text AS r%s FROM %s" (row-json sent-cols) (apply str flags) from)
+         execute! (if plan-for-values? execute-planned-for-values! jdbc/execute!)]
+     (mapv (fn [rec]
+             (let [r (json/parse-string (:r rec))]
+               {"t" name
+                "k" (select-keys r key)
+                "r" r
+                "b" (into {} (for [[c _] blob :when (get rec (keyword (str "has_" c)))] [c {}]))}))
+       (execute! conn (into [sql] params) {:builder-fn rs/as-unqualified-lower-maps})))))
 
 (defn read-row
   "The wire row for one key, or nil."

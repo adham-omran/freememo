@@ -230,55 +230,96 @@
 
 ;; ── 4. rows down ───────────────────────────────────────────────────
 
-(defn- table-page
-  "Up to `limit` rows of one table in the usn window, after `after-key`."
-  [conn user-id table from to exclude after-key limit]
-  (let [{:keys [where]} (sync-scope table)
-        meta (apply/table-meta conn table)
-        key-cols (:key meta)
-        key-list (str/join ", " (map #(str "t." %) key-cols))
-        after (when after-key
+(defn- window
+  "The rows of `table` in one download: the account's rows with a usn in
+   [from, to), without the transactions in `exclude`. With `after-key`, only
+   the rows after that key.
+   Post: {:where sql :params values :wide? bool}, where `t` is the table alias.
+         `:wide?` is true when the window can hold many rows: it starts at 0,
+         or a page of this table came before."
+  [conn user-id table from to exclude after-key]
+  (let [key-cols (:key (apply/table-meta conn table))
+        cols (fn [alias] (str/join ", " (map #(str alias "." %) key-cols)))]
+    {:where (str "(" (:where (sync-scope table)) ") AND t.usn >= ? AND t.usn < ? AND NOT (t.usn = ANY(?))"
+              (when after-key
                 (format " AND (%s) > (SELECT %s FROM jsonb_populate_record(null::%s, ?::jsonb) k)"
-                  key-list (str/join ", " (map #(str "k." %) key-cols)) (name table)))]
-    (apply/read-rows conn table
-      (str "(" where ") AND t.usn >= ? AND t.usn < ? AND NOT (t.usn = ANY(?))"
-        after " ORDER BY " key-list " LIMIT " limit)
-      (concat (scope-params table user-id) [from to (long-array exclude)]
-        (when after-key [(json/generate-string after-key)])))))
+                  (cols "t") (cols "k") (name table))))
+     :params (concat (scope-params table user-id) [from to (long-array exclude)]
+               (when after-key [(json/generate-string after-key)]))
+     :wide? (or (zero? from) (some? after-key))}))
+
+(defn- table-page
+  "The first `limit` rows of `window`, in key order.
+   A wide window needs a plan of its own: a scan of the key index that stops at
+   the limit. A small sync does not. It reads every synced table each time, so
+   it keeps the cheap stored plan on the usn index."
+  [conn table {:keys [where params wide?]} limit]
+  (apply/read-rows conn table where params {:limit limit :plan-for-values? wide?}))
+
+(defn- window-count [conn table {:keys [where params]}]
+  (:n (jdbc/execute-one! conn (into [(format "SELECT count(*) AS n FROM %s t WHERE %s" (name table) where)] params)
+        opts)))
+
+(defn- requested-tables
+  "The tables that the `tables` list of a download names. A request with no
+   list gets every synced table.
+   Post: a set, or nil when the list is not a list of synced table names."
+  [body]
+  (if-some [names (get body "tables")]
+    (when (sequential? names)
+      (let [tables (map apply/synced-table names)]
+        (when (every? some? tables) (set tables))))
+    (set fmt/synced-tables)))
 
 (defn download-handler
   "Step 4, one page. The first page fixes `to`; later pages pass it back, so a
    multi-page download reads one consistent window.
+   `tables` in the body names the only tables to send. A client sends the same
+   list with each page. The cursor counts in `fmt/synced-tables`, not in the
+   list, so it names the same place whatever the list holds.
    Post: {:to :rows :graves :cursor}. `cursor` is nil after the last page.
          Graves come with the first page, for the window after the graves
-         step's `to`; a download from 0 (a full download) carries none."
+         step's `to`; a download from 0 (a full download) carries none.
+         The first page also has `total_rows`, the rows of the whole window. The
+         pages can hold fewer, because a row that changes during the download
+         leaves the window. They never hold more: no row can enter it.
+         400 for a list that names an unknown table: to leave it out in
+         silence would look like an empty table."
   [request]
   (with-access request :download
     (fn [{:keys [user-id]} body _]
-      (let [from (long (get body "from" 0))
-            to (or (some-> (get body "to") long) (snapshot-xmin db/ds))
-            exclude (mapv long (get body "exclude" []))
-            [start-index after-key] (or (some-> (get body "cursor") ((juxt #(get % "table") #(get % "after"))))
-                                      [0 nil])
-            tables fmt/synced-tables]
-        (loop [i start-index after after-key rows []]
-          (cond
-            (>= i (count tables))
-            (json-response 200 {:to to :rows rows :cursor nil
-                                :graves (when (and (nil? (get body "cursor")) (pos? from))
-                                          (server-graves db/ds user-id (get body "graves_from" from) to))})
-
-            (>= (count rows) page-rows)
-            (json-response 200 {:to to :rows rows :cursor {:table i :after after}
-                                :graves (when (and (nil? (get body "cursor")) (pos? from))
-                                          (server-graves db/ds user-id (get body "graves_from" from) to))})
-
-            :else
-            (let [table (nth tables i)
-                  page (table-page db/ds user-id table from to exclude after (- page-rows (count rows)))]
-              (if (< (count page) (- page-rows (count rows)))
-                (recur (inc i) nil (into rows page))
-                (recur i (get (peek page) "k") (into rows page))))))))))
+      (if-let [requested (requested-tables body)]
+        (let [from (long (get body "from" 0))
+              to (or (some-> (get body "to") long) (snapshot-xmin db/ds))
+              exclude (mapv long (get body "exclude" []))
+              first? (nil? (get body "cursor"))
+              [start-index after-key] (if first? [0 nil] ((juxt #(get % "table") #(get % "after")) (get body "cursor")))
+              tables fmt/synced-tables
+              window-of (fn [table after] (window db/ds user-id table from to exclude after))
+              count-after (fn [{i :table after :after}]
+                            (reduce + (for [table (drop i tables) :when (requested table)]
+                                        (window-count db/ds table
+                                          (window-of table (when (= table (nth tables i)) after))))))
+              answer (fn [rows cursor]
+                       (json-response 200
+                         (cond-> {:to to :rows rows :cursor cursor
+                                  :graves (when (and first? (pos? from))
+                                            (server-graves db/ds user-id (get body "graves_from" from) to))}
+                           ;; A small sync fits in one page and runs no count.
+                           first? (assoc :total_rows (+ (count rows) (if cursor (count-after cursor) 0))))))]
+          (loop [i start-index after after-key rows []]
+            (cond
+              (>= i (count tables)) (answer rows nil)
+              (>= (count rows) page-rows) (answer rows {:table i :after after})
+              (not (requested (nth tables i))) (recur (inc i) nil rows)
+              :else
+              (let [table (nth tables i)
+                    limit (- page-rows (count rows))
+                    page (table-page db/ds table (window-of table after) limit)]
+                (if (< (count page) limit)
+                  (recur (inc i) nil (into rows page))
+                  (recur i (get (peek page) "k") (into rows page)))))))
+        (json-response 400 {:error "bad-tables"})))))
 
 (defn blob-get-handler
   "GET /api/sync/blob?t=&k=&c= — the bytes of one blob column, streamed.
