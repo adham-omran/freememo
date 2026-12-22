@@ -36,7 +36,8 @@
 
 (defn- restore!
   "Apply the inverse of entry. Returns the db result map for documents
-   (carries :over-quota?), nil otherwise."
+   (carries :over-quota?), {:refused str} when it restored nothing and the user
+   can do something about it, nil otherwise."
   [user-id entry]
   (case (:action_type entry)
     ;; Map snapshot = cards plus any group the delete destroyed, restored group
@@ -54,7 +55,8 @@
     "delete-document" (db/restore-staged-document! user-id entry)
     "delete-curriculum" (curriculum/restore-staged-curriculum! user-id entry)
     "delete-assistant-chat" (do (db/restore-staged-assistant-chat! user-id entry) nil)
-    "move-topic"      (do (db/restore-topic-parent! entry) nil)
+    "move-topic"      (when-not (db/restore-topic-parent! entry)
+                        {:refused "The old parent is now inside this topic. Move it out first."})
     "split-article"   (article-split/undo-batch! user-id entry)
     "reject-question" (do (db/restore-rejected-question! (:snapshot entry)) nil)
     "reject-fact"     (do (db/restore-rejected-fact! (:snapshot entry)) nil)
@@ -133,13 +135,16 @@
                           "Topics removed. Source highlights were kept because the article changed.")
                         (when over-quota?
                           "Document restored. You are now over your storage quota."))]
-          (db/mark-undone! entry-id)
-          (log/audit! {:id ::undo :user-id user-id :action :restore
-                       :entity (keyword (:entity_type entry)) :entity-id entry-id})
-          (bump-views! user-id entry)
-          (cond-> {:ok? true :success true :over-quota? over-quota?}
-            warning (assoc :warning warning :warning? true)
-            source-highlights-kept? (assoc :source-highlights-kept? true)))))
+          (if-let [why (:refused result)]
+            (fail why)
+            (do
+              (db/mark-undone! entry-id)
+              (log/audit! {:id ::undo :user-id user-id :action :restore
+                           :entity (keyword (:entity_type entry)) :entity-id entry-id})
+              (bump-views! user-id entry)
+              (cond-> {:ok? true :success true :over-quota? over-quota?}
+                warning (assoc :warning warning :warning? true)
+                source-highlights-kept? (assoc :source-highlights-kept? true)))))))
     (catch Exception e
       (tel/error! {:id ::undo-entry} e)
       {:ok? false :success false :error "Undo failed"})))

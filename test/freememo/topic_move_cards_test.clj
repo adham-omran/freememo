@@ -7,11 +7,15 @@
 
    Each test moves with `topic-move/move-topic!`, and deletes with the staged
    delete and the purge, as the app does. Needs PostgreSQL. The tests skip when
-   it is down."
+   it is down.
+
+   The last tests are for moves that would put a topic inside itself
+   (plans/sync-correctness ticket 06)."
   (:require [clojure.test :refer [deftest is testing]]
             [freememo.cards :as cards]
             [freememo.db :as db]
             [freememo.staged-delete :as staged-delete]
+            [freememo.statement-limit :refer [with-statement-limit]]
             [freememo.topic-move :as topic-move]
             [freememo.undo :as undo]
             [next.jdbc :as jdbc]
@@ -199,3 +203,97 @@
       (move-without-cards! b)
       (delete-for-good! u a)
       (is (= #{"in B" "in G"} (cards-of b))))))
+
+;; ── No topic is inside itself (plans/sync-correctness ticket 06) ───
+
+(defn- tree [& ids]
+  (into {} (map (juxt :id :parent_id))
+    (jdbc/execute! db/ds ["SELECT id, parent_id FROM topics WHERE id = ANY(?)" (long-array ids)] opts)))
+
+(deftest an-undo-that-would-make-a-loop-tells-why-and-changes-nothing
+  (when (db-up?)
+    (with-statement-limit
+      (fn []
+        (let [{:keys [u a b g]} (library)
+              {:keys [entry-id]} (topic-move/move-topic! u b nil)
+              offered? (fn [] (some #(and (= entry-id (:id %)) (nil? (:undone_at %))) (db/get-undo-entries u)))]
+          (topic-move/move-topic! u a b)
+          (is (= {:ok? false :error "The old parent is now inside this topic. Move it out first."}
+                 (select-keys (undo/undo-entry! u entry-id) [:ok? :error])))
+          (is (= {a b b nil g b} (tree a b g)))
+          (is (= #{"in A" "in B" "in G"} (cards-of b)))
+          (is (offered?) "the entry stays in the list")
+          (testing "after the user moves the old parent out, the undo works"
+            (topic-move/move-topic! u a nil)
+            (is (:ok? (undo/undo-entry! u entry-id)))
+            (is (= {a nil b a g b} (tree a b g)))
+            (is (= #{"in A" "in B" "in G"} (cards-of a)))
+            (is (not (offered?)))))))))
+
+(defn- in-the-middle-of-a-move
+  "Run `(move)`, and start `(other)` on a second connection just before the
+   transaction of the move ends. Returns both results. The move waits 1 s for
+   `(other)`, which has to wait for the move when both take the same lock."
+  [move other]
+  (let [prune! db/prune-undo-log!
+        second-result (promise)]
+    (with-redefs [db/prune-undo-log! (fn [& args]
+                                       (when-not (realized? second-result)
+                                         (let [f (future (other))]
+                                           (deliver second-result f)
+                                           (deref f 1000 nil)))
+                                       (apply prune! args))]
+      (let [first-result (move)]
+        [first-result (deref @second-result 10000 :stuck)]))))
+
+(deftest one-of-two-moves-at-the-same-moment-is-refused-when-they-make-a-loop
+  (when (db-up?)
+    (with-statement-limit
+      (fn []
+        (let [u (user!) x (topic! u nil "X") y (topic! u nil "Y")
+              ;; `move-topic!` answers nil for a refusal and for an error.
+              results (in-the-middle-of-a-move #(db/reparent-topic! u x y) #(db/reparent-topic! u y x))]
+          (is (= [true false] (mapv #(some? (:entry-id %)) results)) "the second move sees the first one")
+          (is (= {x y y nil} (tree x y))))
+        (testing "an undo is a move too"
+          (let [u (user!) x (topic! u nil "X") y (topic! u nil "Y")
+                _ (topic-move/move-topic! u x y)
+                {:keys [entry-id]} (topic-move/move-topic! u x nil)
+                [_ undone] (in-the-middle-of-a-move #(topic-move/move-topic! u y x)
+                             #(undo/undo-entry! u entry-id))]
+            (is (= {:ok? false :error "The old parent is now inside this topic. Move it out first."}
+                   (select-keys undone [:ok? :error])))
+            (is (= {x nil y x} (tree x y)))))))))
+
+(defn- sqlstate
+  "Run one statement. Returns the SQLSTATE of its error, or nil."
+  [sql & params]
+  (try
+    (jdbc/execute! db/ds (into [sql] params))
+    nil
+    (catch org.postgresql.util.PSQLException e (.getSQLState e))))
+
+(defn- place!
+  "Write only the places `parents`, {topic parent}, in one statement and with no check."
+  [parents]
+  (sqlstate "UPDATE topics t SET parent_id = p.parent_id
+             FROM unnest(?::bigint[], ?::bigint[]) p(id, parent_id) WHERE t.id = p.id"
+    (into-array Long (keys parents)) (into-array Long (vals parents))))
+
+(deftest the-database-refuses-a-topic-inside-itself
+  (when (db-up?)
+    (with-statement-limit
+      (fn []
+        (let [{:keys [u a b g]} (library)]
+          (is (= "TL001" (place! {a a}) (place! {a b}) (place! {a g})) "a loop of one, two and three topics")
+          (is (= "TL001" (sqlstate "INSERT INTO topics (id, user_id, parent_id, title) SELECT n, ?, n, 'T'
+                                    FROM (SELECT max(id) + 1000 AS n FROM topics) m" u))
+            "a new topic inside itself")
+          (is (= {a nil b a g b} (tree a b g)))
+          (testing "a change of places in one statement is not a loop"
+            (is (nil? (place! {a b, b nil})))
+            (is (= {a b b nil g b} (tree a b g)))
+            (is (= {b 3} (into {} (map (juxt :root_topic_id :total_items))
+                           (jdbc/execute! db/ds ["SELECT root_topic_id, total_items FROM document_summaries
+                                                  WHERE root_topic_id = ANY(?)" (long-array [a b])] opts)))
+              "B is the only document, and it holds the three topics")))))))

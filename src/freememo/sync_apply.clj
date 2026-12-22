@@ -5,16 +5,18 @@
    One `apply-rows!` has two callers: the server's upload route and the
    desktop's download (2.4.1). They differ only in `ctx`:
 
-   | key        | server                          | desktop                  |
-   |------------|---------------------------------|--------------------------|
-   | :peer      | :server                         | :desktop                 |
-   | :user-id   | the token's account             | the signed-in account    |
-   | :base-usn  | the client's checkpoint (2.4.2) | unused                   |
-   | :graves-to | the `to` of its last graves     | unused                   |
-   |            | exchange (2.4.2)                |                          |
-   | :deleting  | early upload: the topics that   | early download: the same |
-   |            | the client deletes next (2.3)   | for the server           |
-   | :blob-file | the uploaded blob for a row     | the downloaded blob      |
+   | key          | server                          | desktop                  |
+   |--------------|---------------------------------|--------------------------|
+   | :peer        | :server                         | :desktop                 |
+   | :user-id     | the token's account             | the signed-in account    |
+   | :base-usn    | the client's checkpoint (2.4.2) | unused                   |
+   | :graves-to   | the `to` of its last graves     | unused                   |
+   |              | exchange (2.4.2)                |                          |
+   | :deleting    | early upload: the topics that   | early download: the same |
+   |              | the client deletes next (2.3)   | for the server           |
+   | :keep-place? | true in the last round of an    | true on the last page of |
+   |              | upload (2.4.5)                  | a download               |
+   | :blob-file   | the uploaded blob for a row     | the downloaded blob      |
 
    A wire row is `{\"t\" table \"k\" key \"r\" row \"b\" blobs}`. `r` holds
    column values as `to_jsonb` writes them, so `jsonb_populate_record` reads
@@ -31,6 +33,7 @@
             [cheshire.core :as json]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
+            [taoensso.telemere :as tel]
             [freememo.account-import :as import]
             [freememo.account-transfer-format :as fmt]
             [freememo.db :as db]
@@ -540,6 +543,25 @@
                               WHERE id = ? RETURNING next_ordinal - 1 AS o" group-id]
         {:builder-fn rs/as-unqualified-lower-maps})))
 
+(def ^:private waits
+  "The answers of `apply-row!` for a row that a later pass can apply, each with the
+   reason of the refusal when no pass did.
+   - ::retry: a parent is not here yet.
+   - ::parent-inside: the new parent is still inside the topic. In a change of places,
+     the row that takes it out comes later. An older client keeps a row that is refused
+     for an `invalid:` reason, and it deletes the row for most other reasons."
+  {::retry "parent-deleted"
+   ::parent-inside "invalid:parent-inside"})
+
+(def waiting-reasons
+  "The reasons of a refusal that a later batch or a later page can undo."
+  (set (vals waits)))
+
+(defn- wait-for
+  "Which of `waits` the error `e` of a write is, or nil."
+  [^PSQLException e]
+  (get {"23503" ::retry db/topic-loop-sqlstate ::parent-inside} (.getSQLState e)))
+
 (declare apply-row! finish!)
 
 (defn- part-to-apply
@@ -565,7 +587,7 @@
    old one is a topic in `:deleting`, because the row would go with that topic.
    A topic with no owner also gets the owner that `r` names, because a document
    needs one (`db/set-topic-parent!`).
-   Post: the next state, or ::retry as `apply-row!`. The row keeps its `mtime`, so
+   Post: the next state, or one of `waits`. The row keeps its `mtime`, so
          the ordinary upload that follows still finds the newer text."
   [^Connection tx {:keys [deleting]} state row {:keys [table name place] :as meta} key-map r existing]
   (let [cols (filter #(contains? r %) place)
@@ -585,9 +607,18 @@
           (-> state (update :applied inc) (update :touched conj table))
           (catch PSQLException e
             (.rollback tx sp)
-            (if (= "23503" (.getSQLState e))
-              ::retry
+            (or (wait-for e)
               (reject state row (str "invalid:" (.getSQLState e) ":" (.getMessage e))))))))))
+
+(defn- keep-place
+  "`r`, but with the place that the stored topic `existing` has here (2.4.5). When
+   that place is in `:deleting`, the topic would go with it, so it gets the top level.
+   A topic at the top level needs an owner (`db/set-topic-parent!`)."
+  [{:keys [user-id deleting]} r existing]
+  (let [old (get-in existing [:r "parent_id"])
+        place (when-not (contains? deleting old) old)]
+    (cond-> (assoc r "parent_id" place)
+      (nil? place) (assoc "user_id" user-id))))
 
 (defn- on-unique-violation
   "A unique constraint other than the key refused the row."
@@ -627,8 +658,8 @@
       :else (reject state row (str "duplicate:" constraint)))))
 
 (defn- apply-row!
-  "Apply one wire row. Returns the next state, or ::retry when a parent row is
-   missing and a later pass may supply it (2.4)."
+  "Apply one wire row. Returns the next state, or one of `waits` when a later pass
+   may apply the row (2.4)."
   [^Connection tx {:keys [peer user-id base-usn] :as ctx} state row]
   (if-let [table (synced-table (get row "t"))]
     (let [meta (table-meta tx table)
@@ -637,6 +668,7 @@
       (if (not= (count key-map) (count (:key meta)))
         (reject state row "invalid:key")
         (let [existing (existing-row tx ctx meta key-map r)
+              r (if (::keep-place row) (keep-place ctx r existing) r)
               refusal (or (when (= peer :server) (server-refusal tx ctx meta key-map r existing))
                           (when (= table :study_schedules)
                             (schedule-refusal user-id (:r existing) r)))]
@@ -682,15 +714,17 @@
                         (.releaseSavepoint tx sp)
                         (cond-> (-> state (update :applied inc) (update :touched conj table))
                           (= table :flashcards) (update :restamp conj (get r "id"))
+                          (= table :card_versions) (update :versions conj (get r "id"))
                           loser (update :corrections conj loser)
-                          (or (not= original r) (:concurrent existing) (::reminted row) (seq (:remaps state)))
+                          (or (not= original r) (:concurrent existing) (::reminted row) (::keep-place row)
+                            (seq (:remaps state)))
                           (update :corrections conj [table key-map]))))))
                 (catch PSQLException e
                   (.rollback tx sp)
-                  (case (.getSQLState e)
-                    "23503" ::retry
-                    "23505" (on-unique-violation tx ctx state row r e)
-                    (reject state row (str "invalid:" (.getSQLState e) ":" (.getMessage e)))))
+                  (or (wait-for e)
+                    (if (= "23505" (.getSQLState e))
+                      (on-unique-violation tx ctx state row r e)
+                      (reject state row (str "invalid:" (.getSQLState e) ":" (.getMessage e))))))
                 (catch clojure.lang.ExceptionInfo e
                   (.rollback tx sp)
                   (if (quota/quota-error? (ex-data e))
@@ -701,58 +735,88 @@
 ;; ── Batches ────────────────────────────────────────────────────────
 
 (def empty-result
-  {:applied 0 :rejected [] :corrections #{} :remaps {} :touched #{} :restamp #{}})
+  {:applied 0 :rejected [] :corrections #{} :remaps {} :touched #{} :restamp #{} :versions #{} :kept []})
+
+(defn- inside?
+  "True for a `[row reason]` whose new parent is inside the topic."
+  [[_ reason]]
+  (= reason (::parent-inside waits)))
 
 (defn apply-rows!
   "Apply wire `rows` in FK order (2.4), with retry passes for parents that
-   arrive later in the same batch, such as a forked chat's message.
+   arrive later in the same batch, such as a forked chat's message, and for a
+   change of places (2.4.5). With `:keep-place?`, a topic whose new parent is still
+   inside it then keeps the place that it has here, and the rest of its row applies.
    Pre:  `tx` is from `with-apply-tx`.
    Post: every row is applied, merged, or in `:rejected` with a reason. A row
-         whose parent never arrived is rejected as `parent-deleted` (2.4.4).
+         that no pass applied has its reason from `waits` (2.4.4).
          `:corrections` lists the keys whose stored state differs from what
-         the sender holds; `:remaps` lists class 4 merges, `{table {from to}}`."
-  [tx ctx rows]
+         the sender holds; `:remaps` lists class 4 merges, `{table {from to}}`.
+         `:kept` has the rows that kept their place here."
+  [tx {:keys [peer user-id keep-place?] :as ctx} rows]
+  ;; A move of the user at the same moment does not see these rows (2.4.5).
+  (when (some #(= "topics" (get % "t")) rows)
+    (db/lock-topic-tree! tx user-id))
   (loop [pending (sort-by #(table-rank (synced-table (get % "t")) -1) rows)
          state empty-result]
     (let [{:keys [state retry]}
           (reduce (fn [{:keys [state retry]} row]
                     (let [next-state (apply-row! tx ctx state row)]
-                      (if (= ::retry next-state)
-                        {:state state :retry (conj retry row)}
+                      (if-let [reason (and (keyword? next-state) (waits next-state))]
+                        {:state state :retry (conj retry [row reason])}
                         {:state next-state :retry retry})))
             {:state state :retry []}
             pending)]
       (cond
         (empty? retry) (finish! tx ctx state)
-        (< (count retry) (count pending)) (recur retry state)
-        :else (finish! tx ctx (reduce #(reject %1 %2 "parent-deleted") state retry))))))
+        (< (count retry) (count pending)) (recur (map first retry) state)
+        ;; No row can move out of the way now, so this is a real loop.
+        (and keep-place? (some inside? retry))
+        (do (tel/log! {:level :info :id ::kept-place
+                       :data {:peer peer :user-id user-id
+                              :topics (mapv #(get-in % [0 "k" "id"]) (filter inside? retry))}}
+              "Topics kept their old place, because their new parent is inside them")
+            (recur (map (fn [[row _ :as waiting]] (cond-> row (inside? waiting) (assoc ::keep-place true))) retry)
+              (update state :kept into (map first) (filter inside? retry))))
+        :else (finish! tx ctx (reduce (fn [state [row reason]] (reject state row reason)) state retry))))))
 
 (defn- correct-roots!
-  "Point the uploaded cards at the document that their topic is in here. A card
-   names the document of its topic on the desktop. When the move of that topic lost
-   the merge, the topic is still in its old document.
-   Pre:  the topics of this upload are final, because the client sends them first.
-   Post: each card that changed is in `:corrections`."
-  [tx state]
-  (let [changed (jdbc/execute! tx
-                  ["UPDATE flashcards f SET root_topic_id = root.id
-                    FROM topics root
-                    WHERE f.id = ANY(?) AND root.id = freememo_root_topic_id(f.topic_id)
-                      AND root.user_id IS NOT NULL AND f.root_topic_id IS DISTINCT FROM root.id
-                    RETURNING f.id"
-                   (long-array (:restamp state))]
-                  {:builder-fn rs/as-unqualified-lower-maps})]
-    (update state :corrections into (map (fn [{:keys [id]}] [:flashcards {"id" id}])) changed)))
+  "Point the uploaded cards, and the uploaded versions of cards, at the document that
+   their topic is in here. The desktop names the document of the topic there. When the
+   move of that topic lost the merge, or made a loop (2.4.5), the topic is still in its
+   old document. Each row that names a document goes when that document goes.
+   Pre:  the topics of this upload are final, because the client sends them first. The
+         cards of a version come before the version, for the same reason.
+   Post: each row that changed is in `:corrections`."
+  [tx {:keys [restamp versions] :as state}]
+  (let [correct! (fn [state table ids sql]
+                   (if (empty? ids)
+                     state
+                     (update state :corrections into (map (fn [{:keys [id]}] [table {"id" id}]))
+                       (jdbc/execute! tx [sql (long-array ids)] {:builder-fn rs/as-unqualified-lower-maps}))))]
+    (-> state
+      (correct! :flashcards restamp
+        "UPDATE flashcards f SET root_topic_id = root.id
+         FROM topics root
+         WHERE f.id = ANY(?) AND root.id = freememo_root_topic_id(f.topic_id)
+           AND root.user_id IS NOT NULL AND f.root_topic_id IS DISTINCT FROM root.id
+         RETURNING f.id")
+      (correct! :card_versions versions
+        "UPDATE card_versions v SET root_topic_id = f.root_topic_id
+         FROM flashcards f
+         WHERE v.id = ANY(?) AND v.root_topic_id <> f.root_topic_id
+           AND ((v.scope_type = 'card' AND f.id = v.scope_id)
+             OR (v.scope_type = 'occlusion_group' AND f.occlusion_group_id = v.scope_id)
+             OR (v.scope_type = 'score_group' AND f.score_group_id = v.scope_id))
+         RETURNING v.id"))))
 
 (defn- finish!
   "Recompute class 6 columns for what the batch wrote (2.5)."
   [tx {:keys [peer deleting]} state]
-  (if (empty? (:restamp state))
-    state
-    (do
-      (db/restamp-card-digests! tx (vec (:restamp state)))
-      ;; In the early upload, a topic can still wait for its new parent.
-      (cond->> state (and (= peer :server) (nil? deleting)) (correct-roots! tx)))))
+  (when (seq (:restamp state))
+    (db/restamp-card-digests! tx (vec (:restamp state))))
+  ;; In the early upload, a topic can still wait for its new parent.
+  (cond->> state (and (= peer :server) (nil? deleting)) (correct-roots! tx)))
 
 (def ^:private removed-cards
   "The cards `f` that go when the row `t` of a table is deleted. `:topics` is
@@ -810,6 +874,9 @@
    Pre:  `tx` is from `with-apply-tx`.
    Post: returns {:deleted n :touched #{table}}."
   [tx {:keys [peer user-id]} graves]
+  ;; Before the first row lock, because `apply-rows!` can need it later in `tx`.
+  (when (seq graves)
+    (db/lock-topic-tree! tx user-id))
   (reduce
     (fn [acc grave]
       (let [table (synced-table (get grave "t"))

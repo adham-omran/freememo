@@ -10,6 +10,7 @@
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
             [freememo.db :as db]
+            [freememo.statement-limit :refer [limited with-statement-limit]]
             [freememo.sync-apply :as apply]
             [freememo.sync-schema :as schema]))
 
@@ -126,9 +127,11 @@
           c (card! old "q")
           v (:id (one db/ds "INSERT INTO card_versions (root_topic_id, scope_type, scope_id, kind, question)
                              VALUES (?, 'card', ?, 'basic', 'first text') RETURNING id" old c))
+          moved-card (-> (wire :flashcards {"id" c})
+                       (update "r" assoc "topic_id" new "root_topic_id" new "mtime" (at 60000)))
           moved (-> (wire :card_versions {"id" v})
                   (update "r" assoc "root_topic_id" new "question" "rewritten" "mtime" (at 60000)))]
-      (upload! u (+ (xmin) 1000000) [moved])
+      (upload! u (+ (xmin) 1000000) [moved-card moved])
       (is (= {:root_topic_id new :question "first text"}
              (one db/ds "SELECT root_topic_id, question FROM card_versions WHERE id = ?" v))
         "only its document changes"))))
@@ -176,6 +179,36 @@
       (let [result (upload! u base [moved-card])]
         (is (= old (:root_topic_id (one db/ds "SELECT root_topic_id FROM flashcards WHERE id = ?" c))))
         (is (contains? (:corrections result) [:flashcards {"id" c}]) "and the sender hears of it")))))
+
+(deftest a-version-follows-its-card-when-the-move-lost-the-merge
+  ;; The desktop moved T to the top level, and the server keeps it in OLD. So the version
+  ;; names T. It would go with T, and nothing repairs it later.
+  (when (db-up?)
+    (let [{u :user} (account!)
+          old (topic! u) t (topic! u :parent old)
+          image (:id (one db/ds "INSERT INTO media (user_id, kind, sha256, mime_type, byte_size, bytes)
+                                 VALUES (?, 'image', ?, 'image/png', 1, '\\x00') RETURNING id" u (sha64)))
+          group (:id (one db/ds "INSERT INTO occlusion_groups (anki_key, image_media_id, mode, geometry)
+                                 VALUES (?, ?, 'hide-all', '[]'::jsonb) RETURNING id" (str (random-uuid)) image))
+          card! (fn [root group]
+                  (:id (one db/ds "INSERT INTO flashcards (topic_id, root_topic_id, question, answer, kind, occlusion_group_id)
+                                   VALUES (?, ?, ?, 'a', 'basic', ?) RETURNING id" t root (str (random-uuid)) group)))
+          version! (fn [scope id]
+                     (:id (one db/ds "INSERT INTO card_versions (root_topic_id, scope_type, scope_id, kind, question)
+                                      VALUES (?, ?, ?, 'basic', 'first text') RETURNING id" t scope id)))
+          of-card (version! "card" (card! old nil))
+          _ (card! old group)
+          of-group (version! "occlusion_group" group)
+          of-a-card-with-no-document (version! "card" (card! nil nil))
+          rows (mapv #(wire :card_versions {"id" %}) [of-card of-group of-a-card-with-no-document])
+          result (upload! u (+ (xmin) 1000000) rows)]
+      (is (= [] (:rejected result)))
+      (is (= {of-card old of-group old of-a-card-with-no-document t}
+             (into {} (map (juxt :id :root_topic_id))
+               (jdbc/execute! db/ds ["SELECT id, root_topic_id FROM card_versions WHERE id = ANY(?)"
+                                     (long-array [of-card of-group of-a-card-with-no-document])] opts))))
+      (is (= #{[:card_versions {"id" of-card}] [:card_versions {"id" of-group}]} (:corrections result))
+        "and the sender hears of it"))))
 
 ;; ── The early upload (2.3, step 2) ─────────────────────────────────
 
@@ -691,3 +724,127 @@
       (doseq [[conn peer] [[server :server] [desktop :desktop]]]
         (is (= 1 (:deleted (delete! conn peer u))))
         (is (= 0 (:deleted (delete! conn peer u))))))))
+
+;; ── A topic inside itself (2.4.5, plans/sync-correctness ticket 06) ─
+
+(defn- on-each-peer
+  "Run `(f peer)` for the server and for the desktop. Each statement has a time limit.
+   `peer` has :conn, :user and two functions. `(topic! parent)` adds a topic that both
+   peers have, and `(apply! rows & ctx)` applies rows that this peer did not change."
+  [f]
+  (when (db-up?)
+    (with-statement-limit
+      (fn []
+        (testing "on the server"
+          (let [{u :user} (account!)]
+            (f {:conn db/ds :user u
+                :topic! (fn [parent] (topic! u :parent parent))
+                :apply! (fn [rows & {:as ctx}]
+                          (apply/with-apply-tx db/ds
+                            #(apply/apply-rows! % (merge {:peer :server :user-id u :base-usn (+ (xmin) 1000000)
+                                                          :graves-to (+ (xmin) 1000000) :blob-file (constantly nil)} ctx)
+                               rows)))}))))))
+  (when (desktop-up?)
+    (testing "on the desktop"
+      (let [d (limited (or (System/getenv "DESKTOP_DB_NAME") "fm_desktop"))
+            u (:id (one d "INSERT INTO users (username) VALUES (?) RETURNING id" (str "desk-" (System/nanoTime))))]
+        (desktop-id-block! d)
+        (f {:conn d :user u
+            :topic! (fn [parent]
+                      (apply/with-apply-tx d
+                        #(:id (one % "INSERT INTO topics (user_id, parent_id, title, usn) VALUES (?, ?, 'T', 5) RETURNING id"
+                                u parent))))
+            :apply! (fn [rows & {:as ctx}]
+                      (apply/with-apply-tx d
+                        #(apply/apply-rows! % (merge {:peer :desktop :user-id u :blob-file (constantly nil)} ctx) rows)))})))))
+
+(defn- moved
+  "The wire row of the topic `id`, as the other peer sends it after a move to `parent`."
+  [conn id parent]
+  (-> (apply/read-row conn :topics {"id" id})
+    (update "r" assoc "parent_id" parent "mtime" (at 60000))))
+
+(defn- places [conn & ids]
+  (into {} (map (juxt :id :parent_id))
+    (jdbc/execute! conn ["SELECT id, parent_id FROM topics WHERE id = ANY(?)" (long-array ids)] opts)))
+
+(deftest a-change-of-places-applies-in-each-order
+  (on-each-peer
+    (fn [{:keys [conn topic! apply!]}]
+      (doseq [in-order [identity reverse]]
+        (let [a (topic! nil) b (topic! a) c (topic! b)
+              ;; C is now the document, B is in C, and A is in B.
+              result (apply! (in-order [(moved conn a b) (moved conn b c) (moved conn c nil)]))]
+          (is (= {a b b c c nil} (places conn a b c)))
+          (is (= [] (:rejected result))))))))
+
+(deftest a-topic-whose-new-parent-is-inside-it-waits-or-keeps-its-place
+  (on-each-peer
+    (fn [{:keys [conn topic! apply!]}]
+      ;; B is in A, or in M, and M is in A. The other peer moved A into B, and it does
+      ;; not know that B is in A.
+      (doseq [between [0 1]]
+        (testing (str (+ 2 between) " topics")
+          (let [old (topic! nil) a (topic! old)
+                b (topic! (if (= 0 between) a (topic! a)))
+                before (places conn old a b)
+                rows [(-> (moved conn a b) (assoc-in ["r" "title"] "new title"))]
+                title #(:title (one conn "SELECT title FROM topics WHERE id = ?" a))]
+            (testing "with no last round, the row is refused"
+              (is (= ["invalid:parent-inside"] (map #(get % "reason") (:rejected (apply! rows)))))
+              (is (= before (places conn old a b)))
+              (is (= "T" (title))))
+            (testing "in the last round, the rest of the row applies"
+              (let [result (apply! rows :keep-place? true)]
+                (is (= [] (:rejected result)))
+                (is (= before (places conn old a b)))
+                (is (= "new title" (title)))
+                (is (contains? (:corrections result) [:topics {"id" a}])
+                  "the sender takes the place of this peer")))))))))
+
+(deftest a-topic-does-not-keep-a-place-that-goes-next
+  ;; In the early upload and the early download, `:deleting` holds the topics that the
+  ;; sender deletes after these rows (2.3).
+  (on-each-peer
+    (fn [{:keys [conn user topic! apply!]}]
+      (doseq [edited-here? [false true]]
+        (testing (if edited-here? "the topic also changed here" "the topic did not change here")
+          (let [old (topic! nil) a (topic! old) b (topic! a)
+                ;; A child can have no owner, because the document above it has one.
+                _ (apply/with-apply-tx conn #(one % "UPDATE topics SET user_id = NULL WHERE id = ?" a))
+                row (-> (moved conn a b) (assoc-in ["r" "title"] "new title"))]
+            (when edited-here? (one conn "UPDATE topics SET title = 'edited here' WHERE id = ?" a))
+            (is (= [] (:rejected (apply! [row] :deleting #{old} :keep-place? true
+                                   :base-usn (if edited-here? 0 (+ (xmin) 1000000))))))
+            (is (= {old nil a nil b a} (places conn old a b)) "it goes to the top level")
+            (is (= {:user_id user :title (if edited-here? "edited here" "new title")}
+                   (one conn "SELECT user_id, title FROM topics WHERE id = ?" a))
+              "with an owner")))))))
+
+(deftest an-apply-and-a-move-of-the-user-at-the-same-moment-make-no-loop
+  (on-each-peer
+    (fn [{:keys [conn user topic! apply!]}]
+      (with-redefs [db/ds conn]
+        (let [x (topic! nil) d (topic! x) y (topic! nil)
+              move (promise)
+              ;; D is in X. The user moves Y into D after X went into Y, and before the
+              ;; commit. The two transactions share no row, so no row lock helps.
+              result (with-redefs [apply/finish! (let [finish! @#'apply/finish!]
+                                                   (fn [& args]
+                                                     (deliver move (future (db/reparent-topic! user y d)))
+                                                     (deref @move 1000 nil)
+                                                     (apply finish! args)))]
+                       (apply! [(moved conn x y)]))]
+          (is (= [] (:rejected result)))
+          (is (nil? (deref @move 10000 :stuck)) "the move sees the apply, and it is refused")
+          (is (= {x y d x y nil} (places conn x d y))))))))
+
+(deftest a-new-topic-inside-itself-is-refused
+  ;; No client makes such a row, but the server does not trust an upload.
+  (when (db-up?)
+    (with-statement-limit
+      (fn []
+        (let [{u :user id :block-start} (account!)
+              row (-> (moved db/ds (topic! u) id) (assoc-in ["k" "id"] id) (assoc-in ["r" "id"] id))]
+          (is (= ["invalid:parent-inside"] (map #(get % "reason") (:rejected (upload! u (xmin) [row])))))
+          (is (= {} (places db/ds id))))))))

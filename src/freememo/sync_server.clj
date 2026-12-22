@@ -212,6 +212,9 @@
   "Step 3. Apply the desktop's pending rows in one transaction (2.4).
    With `deleting`, the ids of the topics that the desktop deletes next, this is
    the early upload of step 2 (`sync-apply/part-to-apply`).
+   `keep_place` says that these rows came before and no other row can help them. Then
+   a topic whose new parent is inside it keeps its place here (2.4.5). Without it, such
+   a row is refused, because the row that takes the parent out can be in a later batch.
    Post: {:xid :rejected :remaps :corrections}. `xid` is this transaction,
          which the next download skips (2.3.1). `corrections` are the rows the
          desktop must take back because the server's state differs from what
@@ -225,6 +228,7 @@
                  ;; An older client sends one base for both.
                  :graves-to (long (get body "graves_to" base))
                  :deleting (let [ids (get body "deleting")] (when (sequential? ids) (set ids)))
+                 :keep-place? (true? (get body "keep_place"))
                  :blob-file (fn [row col] (let [f (blob-file user-id (get-in row ["b" col "sha256"]))]
                                             (when (and f (.exists f)) f)))}
             {:keys [xid result corrections]}

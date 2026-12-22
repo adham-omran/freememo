@@ -2737,6 +2737,59 @@
     )"])
   (run-once! "2026-10-14-pin-numbering" retire-legacy-pin-labels!))
 
+(def topic-loop-sqlstate
+  "The SQLSTATE of a write that would put a topic inside itself. PostgreSQL and the
+   SQL standard do not use this class."
+  "TL001")
+
+(defn- setup-schema-topic-tree!
+  "Refuse a parent that is the topic itself or inside it, on both peers. The queries
+   that walk the tree use UNION ALL, so on a loop they never end. The first one is in
+   the summary triggers of `topics`.
+
+   Pre:  `topics.parent_id` has its final type.
+   Post: a write that makes a loop throws `topic-loop-sqlstate`. An INSERT of one topic
+         can only name the topic itself, because nothing is inside a new topic yet.
+   Invariant: these are AFTER ROW triggers. They fire before the statement triggers of the
+   summaries, and after the statement wrote each of its rows. So a change of places in one
+   statement passes. They do not see a move in another open transaction. For this, a move
+   takes `lock-topic-tree!`."
+  []
+  (jdbc/execute! ds [(format "
+    CREATE OR REPLACE FUNCTION freememo_refuse_topic_loop()
+    RETURNS TRIGGER
+    LANGUAGE plpgsql
+    AS $$
+    BEGIN
+      IF EXISTS (
+        WITH RECURSIVE above AS (
+          SELECT id, parent_id FROM topics WHERE id = NEW.parent_id
+          UNION
+          SELECT parent.id, parent.parent_id
+          FROM topics parent
+          JOIN above child ON parent.id = child.parent_id
+        )
+        SELECT 1 FROM above WHERE id = NEW.id
+      ) THEN
+        RAISE EXCEPTION 'Topic %% cannot be inside itself. The new parent was topic %%.', NEW.id, NEW.parent_id
+          USING ERRCODE = '%s';
+      END IF;
+      RETURN NULL;
+    END
+    $$" topic-loop-sqlstate)])
+  (jdbc/execute! ds ["
+    CREATE OR REPLACE TRIGGER freememo_refuse_topic_loop
+    AFTER UPDATE OF parent_id ON topics
+    FOR EACH ROW
+    WHEN (NEW.parent_id IS DISTINCT FROM OLD.parent_id)
+    EXECUTE FUNCTION freememo_refuse_topic_loop()"])
+  (jdbc/execute! ds ["
+    CREATE OR REPLACE TRIGGER freememo_refuse_topic_loop_insert
+    AFTER INSERT ON topics
+    FOR EACH ROW
+    WHEN (NEW.parent_id = NEW.id)
+    EXECUTE FUNCTION freememo_refuse_topic_loop()"]))
+
 (defn- setup-schema-document-summaries!
   "Install the maintained root-document progress read model.
 
@@ -3929,6 +3982,8 @@
   (run-schema-step! #'setup-schema-flashcard-uniqueness!)
   ;; After every table exists: it converts ids and triggers all of them.
   (run-schema-step! #'setup-schema-sync!)
+  ;; After setup-schema-sync!, which cannot convert topics.parent_id while a trigger names it.
+  (run-schema-step! #'setup-schema-topic-tree!)
   ;; After setup-schema-sync!, which adds credit_orders.kind; the index reads it.
   (run-schema-step! #'setup-schema-receipts!)
 
@@ -6345,11 +6400,29 @@
       (long-array topic-ids)]
      {:builder-fn rs/as-unqualified-maps})))
 
+(def ^:private topic-tree-lock
+  "The first key of the lock of `lock-topic-tree!`. PostgreSQL keeps locks with two
+   keys apart from locks with one key, such as the one of `freememo.comprehension-ocr`."
+  6)
+
+(defn lock-topic-tree!
+  "Wait until no other transaction moves topics of `user-id`, and keep them out until
+   `tx` ends. Two moves at the same moment do not see each other. Each one passes its
+   check, and together they can put a topic inside itself.
+   Pre:  `tx` read no topic for its check yet, and it holds no lock on a row that a
+         move writes. Otherwise a move and `tx` can wait for each other.
+   Post: a second call in the same `tx` changes nothing."
+  [tx user-id]
+  ;; A lock key is an int4. Two accounts with the same key only wait for each other.
+  (jdbc/execute-one! tx ["SELECT pg_advisory_xact_lock(?::int, ?::int)" topic-tree-lock (unchecked-int user-id)])
+  nil)
+
 (defn set-topic-parent!
   "Move a topic of `user-id` under `parent-id` (nil: the top level), with its cards.
    Each move from one document to another goes through here, because it owes
    `reroot-cards!`. A child can have no owner of its own, and a document needs one.
-   Pre: the caller checked the owner and the cycle."
+   Pre: the caller checked the owner and the cycle, under `lock-topic-tree!` when the
+        new place can be in the tree of the topic."
   [tx user-id topic-id parent-id]
   (jdbc/execute-one! tx
     ["UPDATE topics SET parent_id = ?, user_id = COALESCE(user_id, ?) WHERE id = ?"
@@ -11704,6 +11777,8 @@
 ;; parent_id update; the whole subtree follows (children reference the node,
 ;; not its ancestors). Cycle-guarded because the recursive CTEs above have no
 ;; visited check — a cycle would loop them forever, not just corrupt display.
+;; `lock-topic-tree!` makes the guard hold for two moves at the same moment, and
+;; the trigger of `setup-schema-topic-tree!` refuses what gets past it.
 ;; ---------------------------------------------------------------------------
 
 ;; `structural-kinds` is defined above, beside the review queues that share it.
@@ -11723,6 +11798,7 @@
    {:entry-id _ :old-parent-id _ :new-parent-id _}."
   [user-id topic-id new-parent-id]
   (jdbc/with-transaction [tx ds]
+    (lock-topic-tree! tx user-id)
     (when (= user-id (subtree-owner tx topic-id))
       (let [{old-parent-id :parent_id kind :kind}
             (jdbc/execute-one! tx
@@ -11743,12 +11819,19 @@
 (defn restore-topic-parent!
   "Undo a move: set topic's parent_id back to the snapshot's :old-parent-id.
    The cards of the topic go back to the old document.
-   Idempotent, so it is safe to replay. `entry` is a parsed undo_log row."
+   Idempotent, so it is safe to replay. `entry` is a parsed undo_log row.
+   Post: false, with nothing written, when a later move put the old parent inside
+         this topic. Otherwise true."
   [entry]
   (let [{:keys [topic-id old-parent-id]} (:snapshot entry)]
-    (when topic-id
+    (if (nil? topic-id)
+      true
       (jdbc/with-transaction [tx ds]
-        (set-topic-parent! tx (:user_id entry) topic-id old-parent-id)))))
+        (lock-topic-tree! tx (:user_id entry))
+        (if (some #{old-parent-id} (subtree-topic-ids tx topic-id))
+          false
+          (do (set-topic-parent! tx (:user_id entry) topic-id old-parent-id)
+              true))))))
 
 (defn push-bibliography-to-descendants!
   "Copy topic-id's effective bibliography into every descendant extract as a

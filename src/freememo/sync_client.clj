@@ -274,10 +274,11 @@
   [graves]
   (into #{} (keep (fn [{:strs [t k]}] (when (= "topics" t) (get k "id")))) graves))
 
-(defn- parent-missing-keys
-  "The rows an apply refused only because their parent had not arrived."
+(defn- waiting-keys
+  "The rows an apply refused only because another row must come first: their parent, or
+   the row that takes their new parent out of them (2.4.5)."
   [result]
-  (into #{} (comp (filter #(= "parent-deleted" (get % "reason"))) (map row-key)) (:rejected result)))
+  (into #{} (comp (filter #(apply/waiting-reasons (get % "reason"))) (map row-key)) (:rejected result)))
 
 (defn- take-moves!
   "The early download (2.3, step 2): take the moves of the server since `from`,
@@ -302,8 +303,8 @@
                         :json-body {:from from :to Long/MAX_VALUE :tables place-tables :cursor cursor})
               :early-download)
             batch (into waiting (filter wanted?) rows)
-            result (apply/apply-rows! tx ctx batch)
-            waits? (if next-cursor (parent-missing-keys result) #{})
+            result (apply/apply-rows! tx (assoc ctx :keep-place? (nil? next-cursor)) batch)
+            waits? (if next-cursor (waiting-keys result) #{})
             refused (remove (comp waits? row-key) (:rejected result))
             touched (into touched (:touched result))]
         ;; Such a row keeps its old place, so the delete that follows can take it.
@@ -412,13 +413,13 @@
          again meanwhile (their mtime moved). Rejected rows are in the conflict
          report, and gone locally unless `kept-local` (D8). Merged ids point at
          the server's row (2.9.1). Corrections replace the local copies.
-         With `wait-for-parents?`, a row refused only for a missing parent
-         stays pending instead, because its parent may be in a later batch.
+         With `wait-for-parents?`, a row of `waiting-keys` stays pending
+         instead, because the row that it needs may be in a later batch.
          Returns {:waiting :behind?}: the keys of those waiting rows, and whether
          a correction did not apply here, as when it names a topic that this
          desktop does not have yet."
   [user-id sent {:strs [xid rejected remaps corrections]} wait-for-parents?]
-  (let [waiting (if wait-for-parents? (parent-missing-keys {:rejected rejected}) #{})
+  (let [waiting (if wait-for-parents? (waiting-keys {:rejected rejected}) #{})
         rejected-keys (set (map (juxt #(get % "t") #(get % "k")) rejected))
         rejected (remove #(waiting [(get % "t") (get % "k")]) rejected)
         files (fetch-blobs corrections)]
@@ -426,6 +427,8 @@
       (let [result
             (apply/with-apply-tx db/ds
               (fn [tx]
+                ;; Before the first row lock, because `apply-rows!` needs it below.
+                (db/lock-topic-tree! tx user-id)
                 (doseq [{:strs [t k r]} sent
                         :when (not (rejected-keys [t k]))
                         :let [meta (apply/table-meta tx (apply/synced-table t))]]
@@ -462,13 +465,13 @@
    Returns {:xids :waiting}. `xids` are the uploads that the download can leave
    out. An upload whose corrections did not all apply here is not one of them, so
    the download brings those rows again, after their parents. `waiting` holds the
-   keys of rows refused only for a missing parent, left pending when
-   `wait-for-parents?`."
+   keys of `waiting-keys`, left pending when `wait-for-parents?`. Without it, this
+   is the last round, and a topic in a loop keeps its place on the server (2.4.5)."
   [user-id seen rows wait-for-parents?]
   (reduce (fn [acc batch]
             (let [batch (upload-blobs! batch)
                   answer (ok-body! (call! :post "/api/sync/upload"
-                                     :json-body (assoc seen :rows batch))
+                                     :json-body (assoc seen :rows batch :keep_place (not wait-for-parents?)))
                            :upload)
                   {:keys [waiting behind?]} (settle-upload! user-id batch answer wait-for-parents?)]
               (swap! !status update-in [:progress :uploaded] (fnil + 0) (count batch))
@@ -480,9 +483,9 @@
 (defn- upload-tables!
   "Upload every pending row of `tables` in FK order. Returns the xids of
    `upload-round!`.
-   A child whose parent is in a later batch is refused the first time, since
-   the server applies one batch per transaction. It waits, pending, and goes
-   again in the next round, when its parent is there. A round that applies
+   A row that needs a row of a later batch (`waiting-keys`) is refused the first
+   time, since the server applies one batch per transaction. It waits, pending, and
+   goes again in the next round, when that row is there. A round that applies
    none of the waiting rows is the last: what it still refuses goes to the
    conflict report."
   [user-id seen tables]
@@ -514,8 +517,9 @@
 (defn- send-moves!
   "The early upload (2.3, step 2): tell the server where the pending topics, cards
    and versions are now.
-   `sources` go too, because a topic can name a new one. A row whose parent is in a
-   later batch goes again, as in `upload-tables!`.
+   `sources` go too, because a topic can name a new one. A row that needs a row of a
+   later batch goes again, as in `upload-tables!`. In the last round, a topic in a loop
+   keeps its place on the server (2.4.5).
    Pre:  `seen` is as in `upload-step!`. `deleting` holds the ids of the topics that
          this desktop deletes next. With them, the server takes only the place of a
          row that changed there. So this cannot overwrite a newer text.
@@ -523,14 +527,15 @@
          again, and only that upload decides about a text or a refusal. So a sync
          that stops here loses nothing."
   [seen deleting]
-  (loop [rows (into [] (mapcat #(pending-rows db/ds %)) place-tables)]
+  (loop [rows (into [] (mapcat #(pending-rows db/ds %)) place-tables)
+         last? false]
     (let [send! #(ok-body! (call! :post "/api/sync/upload"
-                               :json-body (assoc seen :deleting deleting :rows %))
-                     :moves)
-          waiting (into #{} (mapcat #(parent-missing-keys {:rejected (get (send! %) "rejected")})) (batches rows))
-          again (filterv #(waiting [(get % "t") (get % "k")]) rows)]
-      (when (< 0 (count again) (count rows))
-        (recur again)))))
+                             :json-body (assoc seen :deleting deleting :rows % :keep_place last?))
+                   :moves)
+          waiting (into #{} (mapcat #(waiting-keys {:rejected (get (send! %) "rejected")})) (batches rows))
+          again (filterv (comp waiting row-key) rows)]
+      (when (and (seq again) (not last?))
+        (recur again (= (count again) (count rows)))))))
 
 (defn- graves-step!
   "Exchange the deletions (2.3, step 2).
@@ -557,12 +562,14 @@
 
 (defn- download-step!
   "Download and apply every row in [from, to) except this sync's uploads.
-   A row whose parent sits in a later page, such as a forked chat whose fork
-   message downloads after every chat, waits with its files and applies with
-   that later page. Only a parent that never arrives makes it a refusal.
+   A row that needs a row of a later page (`waiting-keys`), such as a forked chat
+   whose fork message downloads after every chat, waits with its files and applies
+   with that later page. Only a parent that never arrives makes it a refusal.
    Post: one transaction holds the whole download, so an interrupted one
          leaves nothing applied and the checkpoint unmoved. Returns {:to
-         :touched}.
+         :next-checkpoint :touched}. `:next-checkpoint` is `:to`, or the first row
+         that kept its old place here (2.4.5). The next sync must bring such a row
+         again: the row that lets it move can still be on its way.
    With `on-commit`, a page that leaves no row waiting also ends its
    transaction. `(on-commit tx {:cursor c})` runs in that transaction first,
    so whatever it records commits with exactly the rows before `c`, and a
@@ -587,8 +594,9 @@
                       files (merge waiting-files (fetch-blobs rows))
                       batch (into waiting rows)
                       grave-touched (when first? (apply-server-graves! tx user-id from graves))
-                      r (apply/apply-rows! tx {:peer :desktop :user-id user-id :blob-file (blob-lookup files)} batch)
-                      missing (parent-missing-keys r)
+                      r (apply/apply-rows! tx {:peer :desktop :user-id user-id :blob-file (blob-lookup files)
+                                               :keep-place? (nil? next-cursor)} batch)
+                      missing (waiting-keys r)
                       still-waiting (if next-cursor (filterv #(missing [(get % "t") (get % "k")]) batch) [])
                       kept-files (select-keys files (blob-keys still-waiting))
                       refused (if next-cursor
@@ -602,7 +610,9 @@
                   (swap! !status update-in [:progress :downloaded] (fnil + 0) (count rows))
                   (commands/bump-channels! user-id #{:desktop-mutations})
                   (cond
-                    (nil? next-cursor) {:to to :touched touched}
+                    (nil? next-cursor)
+                    {:to to :touched touched
+                     :next-checkpoint (transduce (map #(get-in % ["r" "usn"])) min to (:kept r))}
 
                     (and on-commit (empty? still-waiting))
                     (do (on-commit tx {:cursor next-cursor})
@@ -724,16 +734,18 @@
         ;; With the later `graves-to` as the base, an old edit here would win over
         ;; each newer edit on the web (6.1).
         xids (if full? (upload-step! user-id {:base checkpoint :graves_to graves-to}) [])
-        {:keys [to touched]} (download-step! user-id checkpoint {:exclude xids :graves-from graves-to})
+        {:keys [to next-checkpoint touched]} (download-step! user-id checkpoint {:exclude xids :graves-from graves-to})
         touched (into (set graves-touched) touched)]
-    (record! {:checkpoint to})
+    (record! {:checkpoint next-checkpoint})
     (when (seq touched)
       (commands/bump-channels! user-id (apply/channels-for touched)))
     ;; 2.6 — once more before calling it a mismatch. To an older server, a write
     ;; on the web between the download and the count looks the same as lost data.
+    ;; The check needs the end of the download, and not the checkpoint.
     (when-not (sane? user-id to xids)
-      (let [{retry-to :to retry-touched :touched} (download-step! user-id to {})]
-        (record! {:checkpoint retry-to})
+      (let [{retry-to :to retry-checkpoint :next-checkpoint retry-touched :touched}
+            (download-step! user-id next-checkpoint {})]
+        (record! {:checkpoint retry-checkpoint})
         (when (seq retry-touched)
           (commands/bump-channels! user-id (apply/channels-for retry-touched)))
         (when-not (sane? user-id retry-to xids)
