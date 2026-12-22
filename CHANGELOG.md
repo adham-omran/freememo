@@ -9,6 +9,75 @@ Format contract (see freememo.changelog):
   `### Technical` never leaves the repo — put developer-facing notes there.
 -->
 
+## v20261222-22266469
+
+### For users
+
+- Bug fix: **a topic that you moved out of a document could lose its cards.**
+  When you deleted the old document, the cards went with it 12 hours later.
+  A topic now takes its cards with it. Cards of topics that you moved before
+  show in the correct document again.
+- Bug fix: **a topic that you moved into a deleted document went with it.**
+  This could happen when you deleted the document in another tab or in the
+  desktop app. The topic and its cards now stay, at the top level of your
+  library.
+- **Undo of a move now says why it cannot run.** When the old parent is inside
+  the topic, move the old parent out first, then undo again.
+- **Desktop app sync loses less and asks less.** The desktop app needs its next
+  update for all of these fixes.
+  - Bug fix: **an older offline edit replaced a newer edit from the web.** The
+    newer edit now wins.
+  - Bug fix: **a moved topic, its child topics and its cards were lost** when
+    you deleted the document that it came from.
+  - Bug fix: **the app asked for a full sync when nothing was missing**,
+    because another account had a long import at that moment.
+  - Bug fix: **a card that you deleted in the desktop app stayed in Anki.** The
+    next Anki sync on freememo.net now removes it.
+  - **The first download is much faster for a large library.** With about
+    59,000 topics, the server needed 4 minutes. It now needs 10 seconds.
+
+### Known issues
+
+- **The desktop app downloads its update by itself.** Restart the app to use
+  it. Until then, sync before you move or delete the same document in two
+  places.
+- **A topic can still go with a document that you deleted on the web.** This
+  happens when you move the topic out of it in the desktop app in the next
+  12 hours. Undo the delete on the web first, then move the topic.
+- **A card that you restore after a sync can go to Sync conflicts**, in
+  Settings under Desktop App. Choose a document and **Restore** there.
+- **The desktop app can still ask for a full sync with no good reason.** It can
+  do this when you delete something during a sync, or when you edit a new
+  document on the web during a long import. Choose **Keep freememo.net's
+  copy**. A card that you deleted during the sync then comes back.
+- **An edit in the desktop app can undo a move from the web**, when you edit
+  the moved topic before the app synced. Move the topic again.
+
+### Technical
+
+- **Moves.** `db/set-topic-parent!` moves a topic with its cards. It updates
+  `root_topic_id` of the cards and their versions (`reroot-cards!`).
+  `repair-card-roots!` corrects earlier moves at each start and before each
+  purge.
+- **Loops.** The triggers `freememo_refuse_topic_loop` and
+  `freememo_refuse_topic_loop_insert` refuse a topic inside itself with
+  SQLSTATE `TL001`. Each move and each sync apply takes a lock on the account
+  (`lock-topic-tree!`).
+- **New column `topics.new_in_delete_id`.** It names the delete that already
+  hid the parent when the topic was added. The purge uses it to keep a topic
+  that moved in.
+- **Sync.** An upload sends its checkpoint as the base. The Sync Protocol
+  stays 1, so an older desktop app still syncs.
+- **Sync download.** It takes an optional `tables` list and returns
+  `total_rows` with the first page. It picks the rows of a page before it
+  builds their JSON. A sync request with a form content type gets 415.
+- **browser app.** `freememo.browser-app` serves the folder `BROWSER_APP_DIR` at
+  `/app/`. The folder is empty in production, so `/app/` answers 404.
+- **Assistant.** A streamed answer runs one query less for each token.
+- **Jetty 9.** Its entry points, its alias and its shadow builds are gone.
+- **CI.** The test job runs each suite a second time with a new PostgreSQL
+  container. Eight suites that were red there are repaired.
+
 ## v20261220-7494476f
 
 ### For users
