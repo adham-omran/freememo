@@ -258,6 +258,8 @@
                           VALUES (?, ?, ?, 'Image') RETURNING id" owner t (str "import-" (System/nanoTime))))
           msg (:id (one "INSERT INTO assistant_messages (chat_id, role, content)
                          VALUES (?, 'user', 'What is this?') RETURNING id" chat))
+          answer (:id (one "INSERT INTO assistant_messages (chat_id, role, content)
+                            VALUES (?, 'assistant', '') RETURNING id" chat))
           _ (one "INSERT INTO assistant_message_images (message_id, media_id, ord) VALUES (?, ?, 0) RETURNING id" msg m)
           snapshot (fn [media-id]
                      {"messages" [{"role" "user"
@@ -265,9 +267,9 @@
                                               {"type" "image_url"
                                                "image_url" {"url" (str "/api/media/" media-id)}}]}]})
           _ (one "INSERT INTO assistant_runs (run_uuid, chat_id, kind, status, user_message_id,
-                                              provider_session_id, request_snapshot)
-                  VALUES (?, ?, 'answer', 'failed', ?, 's', ?::jsonb) RETURNING id"
-              (str (random-uuid)) chat msg (json/generate-string (snapshot m)))
+                                              assistant_message_id, provider_session_id, request_snapshot)
+                  VALUES (?, ?, 'answer', 'failed', ?, ?, 's', ?::jsonb) RETURNING id"
+              (str (random-uuid)) chat msg answer (json/generate-string (snapshot m)))
           out (ByteArrayOutputStream.)
           _ (export/write-archive! db/ds owner out "https://test")
           ^File dir (archive/extract-to-temp-dir! (.toByteArray out) {:prefix "import-images-test"})]

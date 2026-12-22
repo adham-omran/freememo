@@ -3221,8 +3221,12 @@
 (defn- history-message-views
   "Project one bounded set of owned messages and their cited evidence."
   [user-id ids]
-  (let [evidence (group-by :run_uuid (history/cited-evidence user-id ids))
-        images (db/get-assistant-message-images ids)]
+  (let [rows (history/message-rows user-id ids)
+        evidence (group-by :run_uuid (history/cited-evidence user-id ids))
+        ;; Only a user message has Attached Images. The live answer reads this
+        ;; on each token, so it must not pay for an image query.
+        images (db/get-assistant-message-images
+                 (keep #(when (= "user" (:role %)) (:id %)) rows))]
     (into {}
       (map (fn [row]
              (let [message (cond-> {:assistant_messages/id (:id row)
@@ -3242,7 +3246,7 @@
                              (assoc :assistant_messages/image_media_ids
                                (vec (get images (:id row)))))]
                [(:id row) (transcript-message-view message)])))
-      (history/message-rows user-id ids))))
+      rows)))
 
 (defn transcript-page*
   "Read and project a fixed transcript page away from the session reactor."

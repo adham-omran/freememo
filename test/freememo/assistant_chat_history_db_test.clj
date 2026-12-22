@@ -184,7 +184,7 @@
             (is (nil? (:chat-id result)))))
         (is (zero? (chat-count))))
       (testing "2.9.1: a throw"
-        (with-redefs [assistant/start-answer-run!
+        (with-redefs [assistant/start-answer!
                       (fn [& _] (throw (ex-info "boom" {})))]
           (is (thrown? Exception
                 (assistant/ensure-and-start-answer-run!

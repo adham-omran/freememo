@@ -66,13 +66,14 @@
           chat (:id (one "INSERT INTO assistant_chats (user_id, root_topic_id, provider_session_id)
                           VALUES (?, ?, ?) RETURNING id" u t (str "export-" (System/nanoTime))))
           msg (:id (one "INSERT INTO assistant_messages (chat_id, role, content) VALUES (?, 'user', 'What is this?') RETURNING id" chat))
+          answer (:id (one "INSERT INTO assistant_messages (chat_id, role, content) VALUES (?, 'assistant', '') RETURNING id" chat))
           img (:id (one "INSERT INTO assistant_message_images (message_id, media_id, ord) VALUES (?, ?, 0) RETURNING id" msg m))
           snapshot {"messages" [{"role" "user"
                                  "content" [{"type" "text" "text" "What is this?"}
                                             {"type" "image_url" "image_url" {"url" (str "/api/media/" m)}}]}]}
-          _ (one "INSERT INTO assistant_runs (run_uuid, chat_id, kind, status, user_message_id, provider_session_id, request_snapshot)
-                  VALUES (?, ?, 'answer', 'failed', ?, 's', ?::jsonb) RETURNING id"
-              (str (random-uuid)) chat msg (json/generate-string snapshot))
+          _ (one "INSERT INTO assistant_runs (run_uuid, chat_id, kind, status, user_message_id, assistant_message_id, provider_session_id, request_snapshot)
+                  VALUES (?, ?, 'answer', 'failed', ?, ?, 's', ?::jsonb) RETURNING id"
+              (str (random-uuid)) chat msg answer (json/generate-string snapshot))
           out (File/createTempFile "export" ".zip")]
       (try
         (with-open [os (FileOutputStream. out)]

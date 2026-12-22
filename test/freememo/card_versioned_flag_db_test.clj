@@ -51,6 +51,8 @@
     (println "SKIP card-versioned-flag-db-test: no database")
     (with-card
       (fn [{:keys [user-id card-id]}]
+        ;; A new card has no updated_at, and a comparison with NULL is NULL.
+        (one "UPDATE flashcards SET updated_at = now() - interval '1 hour' WHERE id = ?" card-id)
         (let [before (card-row card-id)]
           (is (= {:updated? true :versioned? false}
                  (db/update-flashcard-versioned! user-id card-id {:answer "a1"}

@@ -115,7 +115,7 @@
             (is (thrown? Exception (db/insert-flashcards-for-entity! other entity
                                      [(basic-row file repo "q4")])))
             (is (zero? (:count (jdbc/execute-one! db/ds
-                                 ["SELECT count(*) FROM flashcards WHERE question = 'q4'"] opts)))))
+                                 ["SELECT count(*) FROM flashcards WHERE question = 'q4' AND topic_id = ?" file] opts)))))
           (testing "§1.4: a check draws every card, due or not, and only the owner's"
             (is (= (mapv (fn [id] [:card id 0]) (sort ids)) (db/draw-card-check u ids)))
             (is (empty? (db/draw-card-check other ids))))

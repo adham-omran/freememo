@@ -173,6 +173,8 @@
                                 VALUES (?, ?, ?) RETURNING id" u t (str "sync-apply-" (System/nanoTime))))
           message (:id (one db/ds "INSERT INTO assistant_messages (chat_id, role, content)
                                    VALUES (?, 'user', 'What is this?') RETURNING id" chat))
+          answer (:id (one db/ds "INSERT INTO assistant_messages (chat_id, role, content)
+                                  VALUES (?, 'assistant', '') RETURNING id" chat))
           server-media (:id (one db/ds "INSERT INTO media (user_id, kind, sha256, mime_type, byte_size, bytes)
                                         VALUES (?, 'image', ?, 'image/png', 1, '\\x00') RETURNING id" u sha))
           desktop-media (+ start 1)
@@ -187,7 +189,8 @@
                           "mtime" (at 0) "usn" -1}}
           run-row {"t" "assistant_runs" "k" {"id" desktop-run}
                    "r" {"id" desktop-run "run_uuid" (str (random-uuid)) "chat_id" chat "kind" "answer"
-                        "status" "failed" "user_message_id" message "provider_session_id" "s"
+                        "status" "failed" "user_message_id" message "assistant_message_id" answer
+                        "provider_session_id" "s"
                         "request_snapshot"
                         {"messages" [{"role" "user"
                                       "content" [{"type" "text" "text" "What is this?"}

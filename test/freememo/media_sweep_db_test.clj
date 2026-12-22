@@ -53,8 +53,9 @@
 
 (defn- chat-with-image! [user-id topic-id media-id]
   (let [chat (:id (jdbc/execute-one! db/ds
-                    ["INSERT INTO assistant_chats (user_id, root_topic_id, title) VALUES (?, ?, 'Image')
-                      RETURNING id" user-id topic-id] opts))
+                    ["INSERT INTO assistant_chats (user_id, root_topic_id, title, provider_session_id)
+                      VALUES (?, ?, 'Image', ?) RETURNING id"
+                     user-id topic-id (str "sweep-" (random-uuid))] opts))
         msg (:id (jdbc/execute-one! db/ds
                    ["INSERT INTO assistant_messages (chat_id, role, content) VALUES (?, 'user', '')
                      RETURNING id" chat] opts))]
