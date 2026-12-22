@@ -654,9 +654,36 @@
     (db/restamp-card-digests! tx (vec (:restamp state))))
   state)
 
+(def ^:private removed-cards
+  "The cards `f` that go when the row `t` of a table is deleted. `:topics` is
+   not here, because `db/subtree-synced-cards` reads a whole subtree.
+   Each condition must use an index of `flashcards`. `:media` takes arrays,
+   because `IN (SELECT …) OR IN (SELECT …)` reads every card on the server."
+  {:flashcards "f.id = t.id"
+   :occlusion_groups "f.occlusion_group_id = t.id"
+   :score_groups "f.score_group_id = t.id"
+   :media "(f.occlusion_group_id = ANY(ARRAY(SELECT g.id FROM occlusion_groups g WHERE g.image_media_id = t.id))
+            OR f.score_group_id = ANY(ARRAY(SELECT g.id FROM score_groups g WHERE g.clip_media_id = t.id)))"})
+
+(defn- anki-cards-removed
+  "The cards in Anki that the delete of one row removes. Read it before the
+   delete: afterwards there is nothing left to read."
+  [tx {:keys [table name] :as meta} key-map]
+  (if (= :topics table)
+    (db/subtree-synced-cards tx (get key-map "id"))
+    (when-let [removed (removed-cards table)]
+      (jdbc/execute! tx [(format "SELECT f.anki_note_id, f.anki_baseline_digest
+                                  FROM %s t JOIN flashcards f ON %s
+                                  WHERE f.anki_note_id IS NOT NULL AND %s"
+                           name removed (key-match meta))
+                         (->json key-map)]))))
+
 (defn apply-graves!
   "Delete the rows `graves` name (1.4). The server deletes only rows the
    account owns and returns their storage. Graves for absent rows are no-ops.
+   The server also records an Anki tombstone for each card in Anki that a grave
+   removes, also through a cascade. The grave trigger must not do this: a full
+   upload deletes every card, and then the Local Install sends them again.
    Pre:  `tx` is from `with-apply-tx`.
    Post: returns {:deleted n :touched #{table}}."
   [tx {:keys [peer user-id]} graves]
@@ -690,7 +717,8 @@
                                 nil)]
                     (when (and bytes (pos? bytes))
                       (jdbc/execute! tx ["UPDATE users SET usage_bytes = GREATEST(0, usage_bytes - ?)
-                                          WHERE id = ?" bytes user-id]))))
+                                          WHERE id = ?" bytes user-id])))
+                  (db/record-anki-tombstones! tx user-id (anki-cards-removed tx meta key-map)))
                 (jdbc/execute! tx [(format "DELETE FROM %s t WHERE %s" (:name meta) (key-match meta))
                                    (->json key-map)])
                 (-> acc (update :deleted inc) (update :touched conj table))))))))

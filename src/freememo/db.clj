@@ -6368,7 +6368,11 @@
 
    Read BEFORE a cascading delete, for the reason `subtree-large-object-oids`
    is: afterwards there is nothing left to read. Returns rows carrying
-   `anki_note_id` and `anki_baseline_digest`."
+   `anki_note_id` and `anki_baseline_digest`.
+
+   The subtree goes in as an array, so PostgreSQL uses the two topic indexes.
+   With `IN (SELECT …) OR IN (SELECT …)` it read every card on the server, and
+   sync calls this once for each deleted topic."
   [conn topic-id]
   (jdbc/execute! conn
     ["WITH RECURSIVE subtree AS (
@@ -6379,8 +6383,8 @@
       SELECT DISTINCT f.anki_note_id, f.anki_baseline_digest
       FROM flashcards f
       WHERE f.anki_note_id IS NOT NULL
-        AND (f.root_topic_id IN (SELECT id FROM subtree)
-             OR f.topic_id IN (SELECT id FROM subtree))"
+        AND (f.root_topic_id = ANY(ARRAY(SELECT id FROM subtree))
+             OR f.topic_id = ANY(ARRAY(SELECT id FROM subtree)))"
      topic-id]))
 
 (defn- delete-repo-clones!
@@ -8640,13 +8644,18 @@
      (count entries))))
 
 (defn list-anki-tombstones
-  "Every outstanding tombstone for `user-id`, oldest first.
+  "Every outstanding tombstone for `user-id`, oldest first. A tombstone waits
+   while a live card holds its note, because the reconcile deletes the note.
+   Two cards can hold one note, and a full upload can send a deleted card again.
    post: rows with :anki_note_tombstones/anki_note_id and /anki_baseline_digest."
   [user-id]
   (jdbc/execute! ds
-    (sql/format {:select [:*] :from [:anki_note_tombstones]
-                 :where [:= :user_id user-id]
-                 :order-by [[:deleted_at :asc]]})))
+    ["SELECT n.* FROM anki_note_tombstones n
+      WHERE n.user_id = ?
+        AND NOT EXISTS (SELECT 1 FROM flashcards f JOIN topics t ON t.id = f.root_topic_id
+                        WHERE f.anki_note_id = n.anki_note_id AND t.user_id = n.user_id)
+      ORDER BY n.deleted_at"
+     user-id]))
 
 (defn drop-anki-tombstones!
   "Forget tombstones whose work is finished — the note is gone from Anki.

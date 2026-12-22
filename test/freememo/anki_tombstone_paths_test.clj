@@ -12,7 +12,10 @@
    deleting path writes one.
 
    A new deleting path fails here until it either calls
-   `db/record-anki-tombstones!` or is added to `exempt-fns` with a reason."
+   `db/record-anki-tombstones!` or is added to `exempt-fns` with a reason.
+
+   Sync deletes a card in `sync-apply/apply-graves!`, by table name, so this
+   scan cannot see it. `anki-tombstone-graves-test` covers that path."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [clojure.java.io :as io]))
