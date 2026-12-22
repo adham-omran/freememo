@@ -15355,7 +15355,11 @@
    source-id keeps questions with ANY linked fact in that document; entity-id
    keeps questions with a linked fact touching that entity (subject or object).
    Neither is a stored column on kg_questions — both route via kg_question_facts
-   → kg_facts. Newest first.
+   → kg_facts.
+
+   Newest first, by `made-at-sql`. A synced id is not a time, so it only breaks a
+   tie. The order is total. It does not use `mtime` alone, because each flag, edit
+   and review moves that. `made-at-sql` states the limit for peers in two zones.
 
    The bank is the unflag/unsuspend surface, so a suspended question MUST stay
    visible here — this is the one question query that does not apply
@@ -15390,7 +15394,7 @@
                                         :where [:and [:= :qf2.question_id :q.id]
                                                 [:or [:= :f2.subject_entity_id entity-id]
                                                      [:= :f2.object_entity_id entity-id]]]}])]
-                    :order-by [[:q.id :desc]]})
+                    :order-by [[[:raw (made-at-sql "q")] :desc-nulls-last] [:q.id :desc]]})
        {:builder-fn rs/as-unqualified-maps}))))
 
 (defn fact-clusters-without-question
