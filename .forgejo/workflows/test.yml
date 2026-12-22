@@ -59,9 +59,10 @@ jobs:
       # stayed unseen for weeks. This step runs every suite against a new
       # PostgreSQL. ci-runner stops when the database does not answer, and it
       # skips only a suite that needs the client build.
-      # The daemon is the production host. So this step runs after the first
-      # one, not beside it, the database has a memory limit, and no port is
-      # published: the suites share the network of the database container.
+      # The runner is fedora-dev, which also builds the image of a deploy. So this
+      # step runs after the first one, not beside it, the database has a memory
+      # limit, and no port is published: the suites share the network of the
+      # database container.
       - name: Run every suite with PostgreSQL
         if: ${{ !cancelled() }}
         run: |
