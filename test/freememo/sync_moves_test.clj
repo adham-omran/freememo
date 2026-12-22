@@ -10,8 +10,8 @@
             [freememo.db :as db]
             [freememo.sync-client :as client]
             [freememo.sync-e2e
-             :refer [card! delete-for-good! desktop-user e2e? on-both one roots server-ds sync!
-                     synced-library! take-conflicts! topic! tree version-roots]]
+             :refer [all card! delete-for-good! desktop-user e2e? on-both on-the-web one roots server-ds
+                     sync! synced-library! take-conflicts! topic! tree version-roots]]
             [freememo.topic-move :as topic-move]
             [freememo.undo :as undo]
             [next.jdbc :as jdbc]))
@@ -90,6 +90,22 @@
       (sync!)
       (is (= {b nil g b} (tree a b g)))
       (is (= {added b} (roots added)) "the card is in B on both peers"))))
+
+(deftest the-history-that-the-web-added-to-a-moved-card-stays
+  (when (e2e?)
+    (let [{:keys [a b g in-b in-g]} (synced-library!)]
+      (on-the-web #(db/update-flashcard-versioned! @desktop-user in-b {:question "from the web"}))
+      (topic-move/move-topic! @desktop-user b nil)
+      (delete-for-good! a)
+      (sync!)
+      (is (= {b nil g b} (tree a b g)))
+      (is (= {in-b b in-g b} (roots in-b in-g)))
+      (is (= #{["old in B" b] ["in B" b] ["from the web" b]}
+             (on-both #(into #{} (map (juxt :question :root_topic_id))
+                         (all % "SELECT question, root_topic_id FROM card_versions
+                                 WHERE scope_type = 'card' AND scope_id = ?" in-b))))
+        "the text of before the web edit, and the web text that the newer move replaced")
+      (is (= [] (take-conflicts!)) "the conflict report is empty"))))
 
 (deftest a-newer-edit-on-the-web-does-not-undo-the-move
   (when (e2e?)

@@ -119,12 +119,14 @@
   [[:after-meta #'client/graves-step! 1]
    [:before-moves #'client/send-moves! 1]
    [:after-moves #'client/exchange-graves! 2]
-   [:inside-graves-apply #'apply/apply-graves! 1]
+   ;; The first exchange takes the moves of the web, and then it applies the graves.
+   [:inside-early-download #'apply/apply-rows! 1]
+   [:after-early-download #'apply/apply-graves! 1]
    [:inside-topic-graves-apply #'apply/apply-graves! 2]
    [:after-topic-upload-commit #'client/settle-upload! 1]
    [:after-card-upload-commit #'client/settle-upload! 2]
-   [:inside-settle #'apply/apply-rows! 1]
-   [:inside-download #'apply/apply-rows! 2]
+   [:inside-settle #'apply/apply-rows! 2]
+   [:inside-download #'apply/apply-rows! 4]
    [:before-checkpoint #'client/record! 2]
    [:inside-sanity #'client/sane? 1]])
 
@@ -135,10 +137,13 @@
       (doseq [[[step v n] round] (map vector stops (range))]
         (testing (name step)
           (let [[_ moved child :as library] (library! u round)
-                _ (is (= :idle (:state (client/sync-now!))) "both peers have the document")
-                _ (work! u round library)
+                [_ web-moved web-child :as web-library] (library! u (str round " web"))
+                _ (is (= :idle (:state (client/sync-now!))) "both peers have the documents")
+                _ (work! u round (into library web-library))
                 _ (move-out! u library)
+                _ (with-redefs [db/ds @server-ds] (move-out! u web-library))
                 _ (edit-both! child)
+                _ (one db/ds "UPDATE topics SET content = 'edited here' WHERE id = ? RETURNING id" web-moved)
                 stopped (with-redefs-fn {v (stop-on-call @v n)} client/sync-now!)
                 _ (one db/ds "UPDATE flashcards SET answer = 'edited after the stop' WHERE topic_id = ? RETURNING id" moved)
                 resumed (client/sync-now!)
@@ -149,13 +154,17 @@
             (is (= (:topics serv) (:topics desk)) "same topics on both peers")
             (is (= (:cards serv) (:cards desk)) "same cards on both peers")
             (is (= [nil moved] (map #(second (get (:topics serv) %)) [moved child])) "the moved topic kept its child")
-            (is (every? (set (vals (:cards serv))) [(str "card in moved " round) (str "card in child " round)])
+            (is (= [nil web-moved] (map #(second (get (:topics serv) %)) [web-moved web-child]))
+              "and so did the topic that the web moved")
+            (is (every? (set (vals (:cards serv))) (for [r [round (str round " web")] t ["moved" "child"]]
+                                                     (str "card in " t " " r)))
               "and their cards")
             (is (zero? (:n (one db/ds "SELECT count(*) AS n FROM topics WHERE usn = -1"))) "nothing left pending")
             (is (zero? (:n (one db/ds "SELECT count(*) AS n FROM sync_conflicts"))) "no row was refused")
             (is (= (count (:cards serv)) (count (set (vals (:cards serv))))) "no card duplicated")
             (doseq [[peer ds] [["desktop" db/ds] ["web" @server-ds]]]
               (is (= "web, newer" (:content (one ds "SELECT content FROM topics WHERE id = ?" child))) peer)
+              (is (= "edited here" (:content (one ds "SELECT content FROM topics WHERE id = ?" web-moved))) peer)
               (is (= ["desktop, older"] (mapv :content (all ds "SELECT content FROM topic_versions WHERE topic_id = ?" child)))
                 (str peer ": the older edit is in the history once"))
               ;; The server cannot tell an upload of the stopped sync from an edit

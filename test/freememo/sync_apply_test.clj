@@ -228,6 +228,45 @@
       (is (nil? (one db/ds "SELECT id FROM topic_versions WHERE topic_id = ?" moved))
         "nobody else wrote the row, so nothing was lost"))))
 
+(deftest an-early-upload-gives-a-new-document-its-owner
+  (when (db-up?)
+    (let [{u :user} (account!)
+          base (xmin)
+          old (topic! u) moved (topic! u :parent old)
+          row (-> (wire :topics {"id" moved}) (update "r" assoc "parent_id" nil "mtime" (at -60000)))]
+      (jdbc/execute! db/ds ["UPDATE topics SET user_id = NULL WHERE id = ?" moved])
+      (upload! u base [row] :deleting #{old})
+      (is (= {:parent_id nil :user_id u} (one db/ds "SELECT parent_id, user_id FROM topics WHERE id = ?" moved))))))
+
+(deftest a-delete-keeps-the-cards-and-versions-of-a-topic-that-moved-out
+  (when (db-up?)
+    (let [{u :user} (account!)
+          old (topic! u) a (topic! u) b (topic! u) c (topic! u)
+          media (:id (one db/ds "INSERT INTO media (user_id, kind, sha256, mime_type, byte_size, bytes)
+                                 VALUES (?, 'image', ?, 'image/png', 1, ?) RETURNING id" u (sha64) (.getBytes "x")))
+          group (:id (one db/ds "INSERT INTO occlusion_groups (anki_key, image_media_id, mode, geometry)
+                                 VALUES (?, ?, 'hide-all', '[]') RETURNING id" (sha64) media))
+          version! (fn [scope id]
+                     (:id (one db/ds "INSERT INTO card_versions (root_topic_id, scope_type, scope_id, kind, question)
+                                      VALUES (?, ?, ?, 'basic', 'before') RETURNING id" old scope id)))
+          roots (fn [table ids]
+                  (into {} (map (juxt :id :root_topic_id))
+                    (jdbc/execute! db/ds [(str "SELECT id, root_topic_id FROM " table " WHERE id = ANY(?)")
+                                          (long-array ids)] opts)))
+          ;; Each row below names the old document. Only the last card is still in it.
+          in-a (card! a "the card names the old document")
+          in-b (card! b "only its version does")
+          in-c (card! c "only the version of its group does")
+          in-old (card! old "in the old document")
+          _ (one db/ds "UPDATE flashcards SET root_topic_id = ? WHERE id = ? RETURNING id" old in-a)
+          _ (one db/ds "UPDATE flashcards SET occlusion_group_id = ? WHERE id = ? RETURNING id" group in-c)
+          [of-a of-b of-c :as versions]
+          [(version! "card" in-a) (version! "card" in-b) (version! "occlusion_group" group) (version! "card" in-old)]]
+      (apply/with-apply-tx db/ds
+        #(apply/apply-graves! % {:peer :server :user-id u} [{"t" "topics" "k" {"id" old}}]))
+      (is (= {in-a a in-b b in-c c} (roots "flashcards" [in-a in-b in-c in-old])))
+      (is (= {of-a a of-b b of-c c} (roots "card_versions" versions))))))
+
 (deftest a-file-that-lost-the-merge-costs-no-storage
   (when (db-up?)
     (let [{u :user} (account!)

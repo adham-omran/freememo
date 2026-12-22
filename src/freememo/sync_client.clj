@@ -4,7 +4,7 @@
    One sync runs these steps (2.3):
    0. top up id blocks below 20 % (1.2.5),
    1. `meta`: protocol, epoch and license (2.3.2),
-   2. graves both ways,
+   2. graves both ways, and before the grave of a topic, the moves out of it,
    3. pending rows up, then the server's corrections back,
    4. rows down since the checkpoint, skipping this sync's own uploads,
    5. apply, in one transaction per download,
@@ -255,10 +255,75 @@
 
 (defn- pending-graves
   "Every deletion that this desktop did not send yet, as wire graves."
-  []
+  [conn]
   (mapv (fn [g] {"t" (:table_name g) "k" (json/parse-string (:row_key g))})
-    (jdbc/execute! db/ds ["SELECT table_name, row_key::text AS row_key FROM sync_graves
-                           WHERE usn = -1"] opts)))
+    (jdbc/execute! conn ["SELECT table_name, row_key::text AS row_key FROM sync_graves
+                          WHERE usn = -1"] opts)))
+
+(def ^:private place-tables
+  "The tables of the early upload and of the early download (2.3, step 2): the
+   rows that have a place, and `sources`, because a topic can name a new one."
+  [:sources :topics :flashcards :card_versions])
+
+(def ^:private row-key
+  "What names a wire row or a wire grave: its table and its key."
+  (juxt #(get % "t") #(get % "k")))
+
+(defn- grave-topic-ids
+  "The ids of the topics that wire `graves` name."
+  [graves]
+  (into #{} (keep (fn [{:strs [t k]}] (when (= "topics" t) (get k "id")))) graves))
+
+(defn- parent-missing-keys
+  "The rows an apply refused only because their parent had not arrived."
+  [result]
+  (into #{} (comp (filter #(= "parent-deleted" (get % "reason"))) (map row-key)) (:rejected result)))
+
+(defn- take-moves!
+  "The early download (2.3, step 2): take the moves of the server since `from`,
+   before the topics `deleting` go here. The delete of a topic takes everything
+   that is still in it, and the server sends only the rows that changed. So an
+   unchanged child of a moved topic would go, and no download would bring it back.
+   The request has no upper limit. A long transaction can hold back the move of a
+   topic, but not the grave of its old document (2.2).
+   Pre:  `tx` is from `with-apply-tx`.
+   Post: returns the tables that changed. The normal download brings the same rows
+         again, and it decides about every row that did not apply here."
+  [tx user-id from deleting]
+  (let [place-table? (into #{} (map name) place-tables)
+        ;; An insert takes back the grave of its row, and this delete would be lost.
+        deleted-here (into #{} (map row-key) (pending-graves tx))
+        ;; An older server ignores `tables`.
+        wanted? #(and (place-table? (get % "t")) (not (deleted-here (row-key %))))
+        ctx {:peer :desktop :user-id user-id :deleting deleting :blob-file (constantly nil)}]
+    (loop [cursor nil waiting [] touched #{}]
+      (let [{:strs [rows] next-cursor "cursor"}
+            (ok-body! (call! :post "/api/sync/download"
+                        :json-body {:from from :to Long/MAX_VALUE :tables place-tables :cursor cursor})
+              :early-download)
+            batch (into waiting (filter wanted?) rows)
+            result (apply/apply-rows! tx ctx batch)
+            waits? (if next-cursor (parent-missing-keys result) #{})
+            refused (remove (comp waits? row-key) (:rejected result))
+            touched (into touched (:touched result))]
+        ;; Such a row keeps its old place, so the delete that follows can take it.
+        (when (seq refused)
+          (tel/log! {:level :warn :id ::early-download-rejected :data {:rejected (map #(dissoc % "r") refused)}}
+            "Some rows of the early download did not apply"))
+        (if next-cursor
+          (recur next-cursor (filterv (comp waits? row-key) batch) touched)
+          touched)))))
+
+(defn- apply-server-graves!
+  "Delete here what the server deleted. Before a topic goes, take what the web moved
+   out of it since `from` (`take-moves!`).
+   Pre:  `tx` is from `with-apply-tx`.
+   Post: returns the tables that changed."
+  [tx user-id from graves]
+  (let [deleting (grave-topic-ids graves)
+        here? (jdbc/execute-one! tx ["SELECT 1 FROM topics WHERE id = ANY(?) LIMIT 1" (long-array deleting)])
+        moved (when here? (take-moves! tx user-id from deleting))]
+    (into (:touched (apply/apply-graves! tx {:peer :desktop :user-id user-id} graves)) moved)))
 
 (defn- exchange-graves!
   "Send the local deletions `local`, apply the server's.
@@ -267,13 +332,13 @@
   (let [{:strs [graves to]} (ok-body! (call! :post "/api/sync/graves"
                                         :json-body {:checkpoint checkpoint :graves local})
                               :graves)
-        result (apply/with-apply-tx db/ds
-                 (fn [tx]
-                   (doseq [g local]
-                     (jdbc/execute! tx ["DELETE FROM sync_graves WHERE table_name = ? AND row_key = ?::jsonb
-                                         AND usn = -1" (get g "t") (json/generate-string (get g "k"))]))
-                   (apply/apply-graves! tx {:peer :desktop :user-id user-id} graves)))]
-    {:to to :touched (:touched result)}))
+        touched (apply/with-apply-tx db/ds
+                  (fn [tx]
+                    (doseq [g local]
+                      (jdbc/execute! tx ["DELETE FROM sync_graves WHERE table_name = ? AND row_key = ?::jsonb
+                                          AND usn = -1" (get g "t") (json/generate-string (get g "k"))]))
+                    (apply-server-graves! tx user-id checkpoint graves)))]
+    {:to to :touched touched}))
 
 ;; ── 3. Upload ──────────────────────────────────────────────────────
 
@@ -330,12 +395,6 @@
   "Rejections that leave the local row pending for the next sync: the row is
    sound, only the server could not take it now."
   #(or (= "storage-quota" %) (str/starts-with? % "invalid:")))
-
-(defn- parent-missing-keys
-  "The rows an apply refused only because their parent had not arrived."
-  [result]
-  (into #{} (keep #(when (= "parent-deleted" (get % "reason")) [(get % "t") (get % "k")]))
-    (:rejected result)))
 
 (defn settlement-channels
   "The channels for what the server decided about an upload. The next download
@@ -464,7 +523,7 @@
          again, and only that upload decides about a text or a refusal. So a sync
          that stops here loses nothing."
   [seen deleting]
-  (loop [rows (into [] (mapcat #(pending-rows db/ds %)) [:sources :topics :flashcards :card_versions])]
+  (loop [rows (into [] (mapcat #(pending-rows db/ds %)) place-tables)]
     (let [send! #(ok-body! (call! :post "/api/sync/upload"
                                :json-body (assoc seen :deleting deleting :rows %))
                      :moves)
@@ -481,9 +540,9 @@
    pending card can need the text of a deleted one: it is unique in a topic.
    Post: returns {:to :touched}. The download starts its graves at `:to`."
   [user-id checkpoint]
-  (let [graves (pending-graves)
+  (let [graves (pending-graves db/ds)
         of? (fn [table] #(= table (get % "t")))
-        deleting (into [] (comp (filter (of? "topics")) (map #(get-in % ["k" "id"]))) graves)]
+        deleting (grave-topic-ids graves)]
     (if (seq deleting)
       (let [{:keys [to touched]} (exchange-graves! user-id checkpoint (filterv (of? "flashcards") graves))]
         (send-moves! {:base checkpoint :graves_to to} deleting)
@@ -527,7 +586,7 @@
                       to (get page "to")
                       files (merge waiting-files (fetch-blobs rows))
                       batch (into waiting rows)
-                      g (when first? (apply/apply-graves! tx {:peer :desktop :user-id user-id} (or graves [])))
+                      grave-touched (when first? (apply-server-graves! tx user-id from graves))
                       r (apply/apply-rows! tx {:peer :desktop :user-id user-id :blob-file (blob-lookup files)} batch)
                       missing (parent-missing-keys r)
                       still-waiting (if next-cursor (filterv #(missing [(get % "t") (get % "k")]) batch) [])
@@ -535,7 +594,7 @@
                       refused (if next-cursor
                                 (remove #(missing [(get % "t") (get % "k")]) (:rejected r))
                                 (:rejected r))
-                      touched (into touched (concat (:touched g) (:touched r)))]
+                      touched (into touched (concat grave-touched (:touched r)))]
                   (delete-files! (apply dissoc files (keys kept-files)))
                   (when (seq refused)
                     (tel/log! {:level :warn :id ::download-rejected :data {:rejected (map #(dissoc % "r") refused)}}

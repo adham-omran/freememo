@@ -78,6 +78,11 @@
                          WHERE action_type = 'delete-document'"])
   (db/purge-staged-documents!))
 
+(defn on-the-web
+  "Run `(f)` on the database of the server, as the web app does."
+  [f]
+  (with-redefs [db/ds @server-ds] (f)))
+
 (defn sync! []
   (let [status (client/sync-now!)]
     (is (= :idle (:state status)) (str "the sync completes: " (:error status)))

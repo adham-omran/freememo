@@ -12,8 +12,8 @@
    | :base-usn  | the client's checkpoint (2.4.2) | unused                   |
    | :graves-to | the `to` of its last graves     | unused                   |
    |            | exchange (2.4.2)                |                          |
-   | :deleting  | early upload: the topics that   | unused                   |
-   |            | the client deletes next (2.3)   |                          |
+   | :deleting  | early upload: the topics that   | early download: the same |
+   |            | the client deletes next (2.3)   | for the server           |
    | :blob-file | the uploaded blob for a row     | the downloaded blob      |
 
    A wire row is `{\"t\" table \"k\" key \"r\" row \"b\" blobs}`. `r` holds
@@ -543,10 +543,10 @@
 (declare apply-row! finish!)
 
 (defn- part-to-apply
-  "How much of an uploaded row the server takes: :all, :place or :nothing.
-   The ordinary upload is always :all. The early upload (2.3, step 2) comes before
-   the client's topic graves, and it has `:deleting`.
-   - A row that did not change here since the checkpoint goes whole. With only its
+  "How much of a row this peer takes: :all, :place or :nothing.
+   The ordinary upload and download are always :all. The early ones (2.3, step 2)
+   come before the topic graves of the sender, and they have `:deleting`.
+   - A row that did not change here since the last sync goes whole. With only its
      place, the ordinary upload that follows would find a row that changed.
    - A row that changed here gives only its place. The ordinary upload decides
      about its text.
@@ -563,6 +563,8 @@
   "Give the stored row `existing` the place that `r` names, and change nothing
    else. The newer write wins, as for any column. The new place also wins when the
    old one is a topic in `:deleting`, because the row would go with that topic.
+   A topic with no owner also gets the owner that `r` names, because a document
+   needs one (`db/set-topic-parent!`).
    Post: the next state, or ::retry as `apply-row!`. The row keeps its `mtime`, so
          the ordinary upload that follows still finds the newer text."
   [^Connection tx {:keys [deleting]} state row {:keys [table name place] :as meta} key-map r existing]
@@ -574,7 +576,10 @@
       (let [sp (.setSavepoint tx)]
         (try
           (jdbc/execute! tx [(format "UPDATE %s t SET %s FROM jsonb_populate_record(null::%s, ?::jsonb) p WHERE %s"
-                               name (str/join ", " (map #(str % " = p." %) cols)) name (key-match meta))
+                               name
+                               (str/join ", " (cond-> (map #(str % " = p." %) cols)
+                                                (= :topics table) (conj "user_id = COALESCE(t.user_id, p.user_id)")))
+                               name (key-match meta))
                              (->json r) (->json key-map)])
           (.releaseSavepoint tx sp)
           (-> state (update :applied inc) (update :touched conj table))
@@ -774,16 +779,23 @@
                          (->json key-map)]))))
 
 (defn- keep-moved-cards!
-  "Point the cards that name the document `topic-id`, but are in another one, at
-   that one. The web can add a card to a topic that a desktop moved offline. The
-   desktop does not know that card, so its move does not carry it.
-   Pre:  `topic-id` is about to go, and each card that names it would go too.
-   Post: true when a card changed."
+  "Point the cards and the card versions that name the document `topic-id`, but are
+   in another one, at that one. One peer can add a card, or a version of a card, to
+   a topic that the other peer moved. The move does not carry what is new here.
+   Pre:  `topic-id` is about to go, and each row that names it would go too.
+   Post: true when a row changed."
   [tx topic-id]
   (let [topics (jdbc/execute! tx
-                 ["SELECT topic_id FROM (SELECT DISTINCT topic_id FROM flashcards
-                                         WHERE root_topic_id = ? AND topic_id IS NOT NULL) c
-                   WHERE freememo_root_topic_id(topic_id) <> ?" topic-id topic-id]
+                 ["WITH scopes AS (SELECT DISTINCT scope_type, scope_id FROM card_versions WHERE root_topic_id = ?),
+                        named AS (
+                          SELECT topic_id FROM flashcards WHERE root_topic_id = ?
+                          UNION SELECT f.topic_id FROM scopes s JOIN flashcards f ON f.id = s.scope_id
+                                WHERE s.scope_type = 'card'
+                          UNION SELECT f.topic_id FROM scopes s JOIN flashcards f ON f.occlusion_group_id = s.scope_id
+                                WHERE s.scope_type = 'occlusion_group'
+                          UNION SELECT f.topic_id FROM scopes s JOIN flashcards f ON f.score_group_id = s.scope_id
+                                WHERE s.scope_type = 'score_group')
+                   SELECT topic_id FROM named WHERE freememo_root_topic_id(topic_id) <> ?" topic-id topic-id topic-id]
                  {:builder-fn rs/as-unqualified-lower-maps})]
     (when (seq topics)
       (db/reroot-cards! tx (map :topic_id topics))
@@ -816,8 +828,7 @@
                           {:builder-fn rs/as-unqualified-lower-maps})]
             (if-not (and owned? present)
               acc
-              (let [moved-cards? (and (= peer :server) (= :topics table)
-                                   (keep-moved-cards! tx (get key-map "id")))]
+              (let [moved? (and (= :topics table) (keep-moved-cards! tx (get key-map "id")))]
                 (when (= peer :server)
                   (let [bytes (case table
                                 :topics (when (:live present) (db/subtree-file-bytes tx (get key-map "id")))
@@ -834,7 +845,7 @@
                 (jdbc/execute! tx [(format "DELETE FROM %s t WHERE %s" (:name meta) (key-match meta))
                                    (->json key-map)])
                 (cond-> (-> acc (update :deleted inc) (update :touched conj table))
-                  moved-cards? (update :touched conj :flashcards))))))))
+                  moved? (update :touched conj :flashcards :card_versions))))))))
     {:deleted 0 :touched #{}}
     graves))
 
