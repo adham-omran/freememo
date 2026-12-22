@@ -615,12 +615,17 @@
 
 ;; ── 6. Sanity (2.6) ────────────────────────────────────────────────
 
-(defn- sane? [user-id]
+(defn- sane?
+  "Ask the server if both peers hold the same number of rows in each table.
+   `to` is the end of the last download, and `xids` are the uploads of this sync
+   that the download left out. The server needs both to find a change that this
+   desktop cannot have yet. An older server ignores them."
+  [user-id to xids]
   (let [{:keys [counts pending]} (local-counts db/ds user-id)]
     (if (> (reduce + (map count (vals pending))) pending-key-cap)
       true
       (get (ok-body! (call! :post "/api/sync/finish"
-                       :json-body {:counts counts :pending pending})
+                       :json-body {:counts counts :pending pending :to to :xids xids})
              :finish)
         "ok"))))
 
@@ -724,14 +729,14 @@
     (record! {:checkpoint to})
     (when (seq touched)
       (commands/bump-channels! user-id (apply/channels-for touched)))
-    ;; 2.6 — once more before calling it a mismatch, because a write on the
-    ;; web between the download and the count looks the same as lost data.
-    (when-not (sane? user-id)
+    ;; 2.6 — once more before calling it a mismatch. To an older server, a write
+    ;; on the web between the download and the count looks the same as lost data.
+    (when-not (sane? user-id to xids)
       (let [{retry-to :to retry-touched :touched} (download-step! user-id to {})]
         (record! {:checkpoint retry-to})
         (when (seq retry-touched)
           (commands/bump-channels! user-id (apply/channels-for retry-touched)))
-        (when-not (sane? user-id)
+        (when-not (sane? user-id retry-to xids)
           (record! {:full_sync_required true})
           (throw (ex-info "The device and freememo.net disagree. A full sync is required."
                    {:type ::full-sync-required})))))))

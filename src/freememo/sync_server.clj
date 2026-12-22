@@ -412,8 +412,34 @@
                         opts))]]
       [(name table) n])))
 
+(def ^:private counted-by
+  "Tables whose rows count only while a row of another table names them
+   (`fmt/entity-scopes`). So the delete of the last card of a group lowers the
+   count of the groups, and the group itself does not change. A delete in any
+   other table that a scope reads cascades to the counted rows."
+  {:occlusion_groups :flashcards
+   :score_groups :flashcards})
+
+(defn- changed-after?
+  "True when the account has a change that can alter the count of `table`, and that
+   a client cannot have yet: a row or a grave at or after `to`, the end of its last
+   download. A row that an upload in `xids` wrote is not such a change, because
+   this client sent it."
+  [conn user-id table to xids]
+  (boolean
+    (some (fn [table]
+            (or (pos? (window-count conn table (window conn user-id table to Long/MAX_VALUE xids nil)))
+              (jdbc/execute-one! conn ["SELECT 1 FROM sync_graves
+                                        WHERE user_id = ? AND table_name = ? AND usn >= ? LIMIT 1"
+                                       user-id (name table) to])))
+      (cons table (some-> (counted-by table) list)))))
+
 (defn finish-handler
   "Steps 6 and 7. Compare the desktop's row counts with the server's.
+   `to` in the body is the end of the desktop's last download, and `xids` are its
+   uploads that this download left out. With them, a table waits for the next sync
+   when it has a change that the desktop cannot have yet. An older desktop sends no
+   `to`, and then no table waits.
    Post: {:ok true} or {:ok false :mismatches {table [desktop server]}}. The
          desktop retries once and then marks a full sync required (2.6)."
   [request]
@@ -421,14 +447,23 @@
     (fn [{:keys [user-id]} body _]
       (let [counts (get body "counts" {})
             server (server-counts db/ds user-id (get body "pending" {}))
-            mismatches (into {} (for [[t n] server
-                                      :let [d (get counts t)]
-                                      :when (and (some? d) (not= (long d) (long n)))]
-                                  [t [d n]]))]
+            different (into {} (for [[t n] server
+                                     :let [d (get counts t)]
+                                     :when (and (some? d) (not= (long d) (long n)))]
+                                 [t [d n]]))
+            to (some-> (get body "to") long)
+            xids (mapv long (get body "xids" []))
+            ;; Read the changes after the counts. A change that commits between the
+            ;; two reads then makes a table wait, and never makes a mismatch.
+            waits? (fn [[t _]] (and (some? to) (changed-after? db/ds user-id (keyword t) to xids)))
+            {waiting true mismatches false} (group-by waits? different)]
+        (when (seq waiting)
+          (tel/log! {:level :info :id ::sanity-waits :data {:user-id user-id :to to :tables (into {} waiting)}}
+            "Desktop sync sanity check waits for changes that the desktop cannot have yet"))
         (when (seq mismatches)
-          (tel/log! {:level :warn :id ::sanity-mismatch :data {:user-id user-id :mismatches mismatches}}
+          (tel/log! {:level :warn :id ::sanity-mismatch :data {:user-id user-id :mismatches (into {} mismatches)}}
             "Desktop sync sanity check found different row counts"))
-        (json-response 200 (if (empty? mismatches) {:ok true} {:ok false :mismatches mismatches}))))))
+        (json-response 200 (if (empty? mismatches) {:ok true} {:ok false :mismatches (into {} mismatches)}))))))
 
 ;; ── Full sync (2.8) ────────────────────────────────────────────────
 
