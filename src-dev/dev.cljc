@@ -208,7 +208,7 @@
                      (wrap-resource "public") ; 5. serve assets from disk.
                      (wrap-content-type {:mime-types {"webmanifest" "application/manifest+json"}}) ; 4. boilerplate – to server assets with correct mime/type.
                      (wrap-no-store) ; 4b. dev: never cache static assets (so CSS/HTML edits show on reload)
-                     (browser-app/wrap-browser-app (System/getenv "BROWSER_APP_DIR")) ; 4c. the browser app at /app/, with its own cache headers
+                     (browser-app/wrap-browser-app (browser-app/configured-dir)) ; 4c. the browser app at /app/, with its own cache headers
                      (electric-ring/wrap-electric-websocket ; 3. install Electric server.
                        (fn [ring-request] (electric-boot ring-request))) ; boot server-side Electric process
                      (wrap-api-routes) ; 2. API routes

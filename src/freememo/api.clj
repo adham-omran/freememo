@@ -1535,6 +1535,8 @@
    {:method :post :path "/api/sync/upload"      :handler #'sync-server/upload-handler   :body :small}
    {:method :post :path "/api/sync/download"    :handler #'sync-server/download-handler :body :small}
    {:method :post :path "/api/sync/finish"      :handler #'sync-server/finish-handler   :body :small}
+   {:method :post :path "/api/sync/conflicts"   :handler #'sync-server/conflicts-handler :body :small}
+   {:method :post :path "/api/sync/counts"      :handler #'sync-server/counts-handler   :body :small}
    {:method :post :path "/api/sync/full/upload" :handler #'sync-server/full-upload-handler :body :small}
    {:method :post :path "/api/sync/full/download" :handler #'sync-server/full-download-handler :body :small}
    ;; A blob PUT is not a POST, so `wrap-route-body-size` does not cap it; the

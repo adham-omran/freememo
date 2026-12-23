@@ -163,7 +163,7 @@
       (str "prefix " prefix))))
 
 (deftest a-settings-key-with-no-topic-id-is-untouched
-  (doseq [k ["theme" "model" "card_count" "anki_deck" "fsrs_retention"]]
+  (doseq [k ["theme" "model" "card_count" "anki_deck" "fsrs_retention" "try_browser_app"]]
     (is (= k (remap-settings-key k topic-map)))))
 
 (deftest a-settings-key-naming-an-unimported-topic-is-dropped

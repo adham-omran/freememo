@@ -132,6 +132,13 @@
     (is (not-found? (get-uri h "/app/version.json")))
     (is (= 299 (:status (get-uri h "/"))))))
 
+(deftest a-server-has-the-app-only-when-the-folder-has-a-page
+  (is (true? (browser-app/served? (folder {"index.html" "page"}))))
+  (is (false? (browser-app/served? (folder {}))) "production has an empty folder before the first publish")
+  (is (false? (browser-app/served? "/no/such/folder")))
+  (is (false? (browser-app/served? "")))
+  (is (false? (browser-app/served? nil)) "a Local Install names no folder"))
+
 (deftest a-browser-revalidates-version-json-by-its-bytes
   ;; The middleware of `prod/start-server!` that reads or changes these headers.
   (let [dir (folder {"index.html" "page" "version.json" "{\"archive\":\"B\"}"})

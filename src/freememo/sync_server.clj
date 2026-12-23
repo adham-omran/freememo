@@ -11,6 +11,8 @@
    | POST /api/sync/download     | 4          | :download        |
    | GET  /api/sync/blob         | 4          | :blob            |
    | POST /api/sync/finish       | 6, 7       | :finish          |
+   | POST /api/sync/conflicts    | browser app   | :finish          |
+   | POST /api/sync/counts       | browser app   | :finish          |
    | POST /api/sync/full/upload  | 2.8        | :full-upload     |
    | POST /api/sync/full/download| 2.8        | :full-download   |
 
@@ -35,6 +37,7 @@
             [freememo.desktop-auth :as desktop-auth]
             [freememo.desktop-license :as license]
             [freememo.desktop-version :as desktop-version]
+            [freememo.browser-beta :as browser-beta]
             [freememo.largeobj :as lo]
             [freememo.quota :as quota]
             [freememo.sync-apply :as apply]
@@ -232,7 +235,7 @@
          history row (D4)."
   [request]
   (with-access request :upload
-    (fn [{:keys [user-id]} body _]
+    (fn [{:keys [user-id] :as holder} body _]
       (let [base (long (get body "base" 0))
             ctx {:peer :server :user-id user-id :base-usn base
                  ;; An older client sends one base for both.
@@ -252,6 +255,9 @@
         (doseq [row (get body "rows" []) [_ b] (get row "b")]
           (some-> (blob-file user-id (get b "sha256")) .delete))
         (log-upload! user-id (get body "rows" []) (:rejected result))
+        (when (desktop-auth/browser? holder)
+          (browser-beta/log-rejected! holder (:rejected result)
+            {:early? (some? (:deleting ctx)) :last-round? (:keep-place? ctx)}))
         (when (seq (:touched result))
           (commands/bump-channels! user-id (apply/channels-for (:touched result))))
         (json-response 200 {:xid xid
@@ -408,10 +414,11 @@
 
 (defn server-counts
   "Rows per synced table in the account's scope, minus the rows the desktop
-   still holds as pending edits (it does not count those)."
-  [conn user-id pending]
+   still holds as pending edits (it does not count those). `tables` are the tables to
+   count, and the default is all of them."
+  [conn user-id pending & [tables]]
   (into {}
-    (for [table fmt/synced-tables
+    (for [table (or tables fmt/synced-tables)
           :let [{:keys [where]} (sync-scope table)
                 meta (apply/table-meta conn table)
                 keys-json (json/generate-string (get pending (name table) []))
@@ -459,7 +466,7 @@
          desktop retries once and then marks a full sync required (2.6)."
   [request]
   (with-access request :finish
-    (fn [{:keys [user-id]} body _]
+    (fn [{:keys [user-id kind]} body _]
       (let [counts (get body "counts" {})
             server (server-counts db/ds user-id (get body "pending" {}))
             different (into {} (for [[t n] server
@@ -476,9 +483,51 @@
           (tel/log! {:level :info :id ::sanity-waits :data {:user-id user-id :to to :tables (into {} waiting)}}
             "Desktop sync sanity check waits for changes that the desktop cannot have yet"))
         (when (seq mismatches)
-          (tel/log! {:level :warn :id ::sanity-mismatch :data {:user-id user-id :mismatches (into {} mismatches)}}
+          (tel/log! {:level :warn :id ::sanity-mismatch :data {:user-id user-id :kind kind :mismatches (into {} mismatches)}}
             "Desktop sync sanity check found different row counts"))
         (json-response 200 (if (empty? mismatches) {:ok true} {:ok false :mismatches (into {} mismatches)}))))))
+
+;; ── The beta of the browser app (`freememo.browser-beta`) ────────────────
+
+(def ^:private conflicts-per-request 500)
+
+(defn- conflict-row? [row]
+  (and (map? row) (apply/synced-table (get row "t")) (map? (get row "k")) (string? (get row "reason"))))
+
+(defn conflicts-handler
+  "Log the rows that a browser put in its conflict list: `rows`, each with its table
+   \"t\", its key \"k\" and its \"reason\", and no other value of the row.
+   Post: 400 for more than `conflicts-per-request` rows, or for something else than rows."
+  [request]
+  (with-access request :finish
+    (fn [holder body _]
+      (let [rows (get body "rows")]
+        (if (and (sequential? rows) (<= (count rows) conflicts-per-request) (every? conflict-row? rows))
+          (do (browser-beta/log-conflicts! holder rows)
+              (json-response 200 {:ok true}))
+          (json-response 400 {:error "bad-rows"}))))))
+
+(defn counts-handler
+  "Compare the `counts` of a browser with those of the server, {table rows}, and log the
+   result. A browser sends them once a day, when each of its rows is sent. `to` is the end of
+   its last download.
+   Post: {:compared false} and no log line when the account has a row or a grave at or above
+         `to` in one of these tables. The browser cannot have it yet, so it tries again later.
+         400 when a table is not synced, or with no `to`."
+  [request]
+  (with-access request :finish
+    (fn [{:keys [user-id] :as holder} body _]
+      (let [{:strs [to counts]} body
+            tables (when (map? counts) (map apply/synced-table (keys counts)))]
+        (if (and (integer? to) (seq tables) (every? some? tables) (every? integer? (vals counts)))
+          (let [server (server-counts db/ds user-id {} tables)
+                ;; After the counts, as in `finish-handler`.
+                compared? (not-any? #(changed-after? db/ds user-id % to []) tables)]
+            (when compared?
+              (browser-beta/log-counts! holder (reduce + (vals counts))
+                (into {} (for [[table n] counts :when (not= n (server table))] [table [n (server table)]]))))
+            (json-response 200 {:compared compared?}))
+          (json-response 400 {:error "bad-counts"}))))))
 
 ;; ── Full sync (2.8) ────────────────────────────────────────────────
 

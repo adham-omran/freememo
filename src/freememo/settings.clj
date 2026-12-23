@@ -78,6 +78,8 @@
 (def ASSISTANT_MODEL "assistant_model")
 (def ASSISTANT_REASONING "assistant_reasoning")
 (def ASSISTANT_FULL_HEIGHT "assistant_full_height")
+;; Account-wide and carries no topic id, so account transfer needs no prefix entry.
+(def TRY_BROWSER_APP "try_browser_app")
 (def FSRS_RETENTION "fsrs_retention")
 (def FSRS_NEW_PER_DAY "fsrs_new_per_day")
 (def FSRS_REVIEW_PER_DAY "fsrs_review_per_day")
@@ -207,6 +209,19 @@
     (catch Exception e
       (tel/error! {:id ::save-email-updates} e)
       {:success false :error "Failed to save email updates preference"})))
+
+(defn get-try-browser-app
+  "Whether Settings shows the account a link to the browser app at `/app/`."
+  [user-id]
+  (= "true" (db/get-setting user-id TRY_BROWSER_APP)))
+
+(defn save-try-browser-app [user-id value]
+  (try
+    (db/set-setting user-id TRY_BROWSER_APP (str (boolean value)))
+    {:success true}
+    (catch Exception e
+      (tel/error! {:id ::save-try-browser-app} e)
+      {:success false :error "Failed to save the browser app setting"})))
 
 (defn get-video-transcribe-on-upload
   "Whether an uploaded video is transcribed as part of its pipeline (§15.3 1.2).
