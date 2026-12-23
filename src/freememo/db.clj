@@ -3982,9 +3982,62 @@
              "Repaired cards that named an old document"))
          n)))))
 
-(defn setup-schema []
-  (tel/log! :info "Setting up database schema")
+(def ^:private schema-setup-lock
+  "The two keys of the lock of `with-schema-setup-lock`. The first key is not the one of
+   `topic-tree-lock`."
+  [7 0])
 
+(def ^:private schema-setup-poll-ms 250)
+
+(def ^:private schema-setup-wait-ms
+  "How long a server waits for the setup of another one. A setup took 70 s on a busy disk."
+  (* 10 60 1000))
+
+(defn- with-schema-setup-lock
+  "Run `f` while no other server sets up the schema of this database.
+   Docker starts both colors at the same moment after a restart of the host. Two setups at
+   the same moment break each other: both drop a constraint, then both add it, and the
+   second one fails.
+
+   The lock belongs to a connection of its own, so a server that dies gives it up.
+
+   A server that waits asks again and again. It must not wait inside pg_advisory_lock.
+   CREATE INDEX CONCURRENTLY (`setup-schema-undo!`) waits for each statement that runs, and
+   that wait is one. Then both servers wait forever. PostgreSQL does not see the loop,
+   because the setup does not run on the connection that holds the lock.
+
+   Pre:  this thread does not hold the lock.
+   Post: returns what `f` returns. Throws after `schema-setup-wait-ms` with no lock. Then the
+         server stops, and Docker starts it again."
+  [f]
+  (let [[k1 k2] schema-setup-lock
+        ask! (fn [conn sql-fn]
+               (:ok (jdbc/execute-one! conn [(format "SELECT %s(?::int, ?::int) AS ok" sql-fn) k1 k2]
+                      {:builder-fn rs/as-unqualified-lower-maps})))
+        started (System/nanoTime)
+        waited-ms #(quot (- (System/nanoTime) started) 1000000)]
+    (with-open [conn (jdbc/get-connection ds)]
+      (loop [first-try? true]
+        (when-not (ask! conn "pg_try_advisory_lock")
+          (when first-try?
+            (tel/log! {:level :info :id ::schema-setup-wait} "Another server sets up the schema. Waiting for it"))
+          (when (> (waited-ms) schema-setup-wait-ms)
+            (throw (ex-info "Another server still sets up the schema" {:waited-ms (waited-ms)})))
+          (Thread/sleep (long schema-setup-poll-ms))
+          (recur false)))
+      (try
+        (f)
+        (finally
+          ;; The pool keeps the connection open, so the lock does not end with `with-open`. A
+          ;; failure here means that the connection is gone, and the lock with it. It must not
+          ;; hide the exception of `f`.
+          (try
+            (ask! conn "pg_advisory_unlock")
+            (catch java.sql.SQLException e
+              (tel/log! {:level :warn :id ::schema-setup-unlock :data {:error (ex-message e)}}
+                "Could not give up the schema setup lock"))))))))
+
+(defn- run-schema-steps! []
   (run-schema-step! #'setup-schema-core!)
   (run-schema-step! #'setup-schema-topics!)
   (run-schema-step! #'setup-schema-poem!)
@@ -4046,8 +4099,14 @@
   (run-schema-step! #'repair-card-roots!)
 
   ;; Hourly purge of staged documents whose undo window has elapsed.
-  (run-schema-step! #'start-purge-scheduler!)
+  (run-schema-step! #'start-purge-scheduler!))
 
+(defn setup-schema
+  "Bring the schema of the database up to date. Each boot runs all of it.
+   Two servers on one database take turns (`with-schema-setup-lock`)."
+  []
+  (tel/log! :info "Setting up database schema")
+  (with-schema-setup-lock run-schema-steps!)
   (tel/log! :info "Database ready"))
 
 ;; ---------------------------------------------------------------------------
