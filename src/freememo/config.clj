@@ -138,6 +138,13 @@
     desktop-proxy-key
     (env-or-config "PLATFORM_OPENROUTER_API_KEY" [:secrets :platform-openrouter-api-key])))
 
+(defn openrouter-base-url
+  "Where the model calls go. A test server sets OPENROUTER_BASE_URL to a stand-in, so
+   that no test reaches the provider, which costs money."
+  []
+  (or (env-or-config "OPENROUTER_BASE_URL" [:deployment :openrouter-base-url])
+      "https://openrouter.ai/api/v1"))
+
 (defn wayl-merchant-token []
   (env-or-config "WAYL_MERCHANT_TOKEN" [:secrets :wayl-merchant-token]))
 

@@ -2452,6 +2452,31 @@
       PRIMARY KEY (user_id, session_id)
     )"]))
 
+(defn- setup-schema-browser-jobs!
+  "One row per job that a browser started with an id of its own
+   (`freememo.browser-jobs`). The id is the primary key with its account, so the
+   insert decides which request starts the job.
+
+   `alive_at` is a heartbeat of the process that runs the job. A job that runs with
+   an old heartbeat belongs to a process that ended.
+
+   `state` has no CHECK, as `activities.type` has none: the namespace owns the words."
+  []
+  (jdbc/execute! ds ["
+    CREATE TABLE IF NOT EXISTS browser_jobs (
+      user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      id UUID NOT NULL,
+      kind TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'running',
+      message TEXT,
+      reason TEXT,
+      alive_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, id)
+    )"])
+  ;; The sweep deletes old rows.
+  (jdbc/execute! ds ["CREATE INDEX IF NOT EXISTS idx_browser_jobs_created ON browser_jobs(created_at)"]))
+
 (defn- setup-schema-reading-positions!
   "Where a reader left each scrollable surface of a topic
    (plans/reading-position-memory.md §4.1). Must run after setup-schema-topics!.
@@ -4029,6 +4054,7 @@
   (run-schema-step! #'setup-schema-document-summaries!)
   (run-schema-step! #'setup-schema-reading-positions!)
   (run-schema-step! #'setup-schema-learn-sessions!)
+  (run-schema-step! #'setup-schema-browser-jobs!)
   (run-schema-step! #'setup-schema-question-pins!)
   (run-schema-step! #'setup-schema-walkthroughs!)
   (run-schema-step! #'setup-schema-known-ideas!)

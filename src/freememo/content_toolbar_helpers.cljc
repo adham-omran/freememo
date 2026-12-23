@@ -262,10 +262,44 @@
                :else
                (save-cards-for-topic user-id topic-id root-topic-id card-type
                  (:cards gen-result) entity-id
-                 (when-let [attempt (:run item)] #(run/commit! attempt %)))))))
+                 (when-let [attempt (:run item)]
+                   (let [commit! (:commit! item (fn [write!] (write!)))]
+                     (fn [write!] (run/commit! attempt #(commit! write!))))))))))
        (catch Exception e
          (log/log-error (str "generate-and-save! failed: " (.getMessage e)))
          {:success false :error (.getMessage e)}))))
+
+(def nothing-to-generate-from "Extract text first to generate flashcards.")
+
+#?(:clj
+   (defn topic-item
+     "The item of `enqueue-card-gen!` that generates from the whole text of `topic`, with the
+      saved settings of `user-id`: the values from which the toolbar seeds its own controls
+      (content_toolbar.cljc).
+      Pre : `user-id` owns `topic`.
+      Post: nil when the topic has nothing to generate from."
+     [user-id topic]
+     (let [id (:topics/id topic)
+           page? (= "page" (:topics/kind topic))
+           code? (some? (:topics/repo_path topic))
+           content-text (or (:topics/content_text topic) "")
+           root-id (if page? (:topics/parent_id topic) (db/get-root-topic-id id))]
+       (when (or code? (not (str/blank? content-text)))
+         (merge
+           (build-gen-context*
+             {:selection-html nil
+              :content-text content-text
+              :context-mode (if page? :page :extract)
+              :use-context (settings/get-context-enabled user-id)
+              :context-window (settings/get-context-pages user-id)
+              :topic-id id :root-topic-id root-id
+              :page-number (:topics/page_number topic)
+              :is-code? code? :user-id user-id})
+           {:id (str (random-uuid))
+            :card-type (settings/get-card-type user-id)
+            :card-count (settings/get-card-count user-id)
+            :user-id user-id :topic-id id :root-topic-id root-id
+            :pre-prompt nil :pre-prompt-mode nil})))))
 
 #?(:clj
    (defn- capacity-limits []
@@ -298,6 +332,22 @@
          state))))
 
 #?(:clj
+   (defn run-started?
+     "Whether a worker has the generation of `attempt`, so the model gets its question."
+     [attempt]
+     (queue/running? card-gen-queue (:id attempt))))
+
+#?(:clj
+   (defn cancel-run!
+     "Cancel the generation of `attempt` alone. The other runs of the topic go on."
+     [uid tid attempt]
+     (let [scheduler card-gen-queue]
+       (locking (:state scheduler)
+         (run/cancel! attempt)
+         (sync-topic-status! scheduler uid tid)))
+     nil))
+
+#?(:clj
    (defn cancel-card-generation! [scheduler uid tid]
      (locking (:state scheduler)
        (queue/cancel-topic! scheduler uid tid)
@@ -305,9 +355,15 @@
        (sync-topic-status! scheduler uid tid))
      nil))
 
-(defn enqueue-card-gen! [item]
+(defn enqueue-card-gen!
+  "Queue one card generation. `item` can hold three keys for a caller that follows it:
+   `:run`, the attempt that the caller started, `:commit!`, which runs the insert that it
+   gets and can refuse it, and `:on-settled`, which gets the result of a run that a
+   worker took. A run that was cancelled before that has no result (`run/on-cancel!`).
+   Post: :enqueued, or a refusal {:ok false :error :error-type}."
+  [item]
   #?(:clj
-     (let [attempt (run/start)
+     (let [attempt (or (:run item) (run/start))
            item (assoc item :request-id (:id item) :id (:id attempt) :run attempt)
            tid (:topic-id item) uid (:user-id item)
            outcome (queue/admit! card-gen-queue item
@@ -332,7 +388,7 @@
      (m/via m/blk (generate-and-save! item))))
 
 #?(:clj
-   (defn- generation-summary
+   (defn generation-summary
      "Counts only: what a finished run added. Never a failure."
      [result]
      (let [n (count (:ids result))]
@@ -366,7 +422,8 @@
            (:cancelled? result)
            (log/log-info (str "Card gen cancelled topic=" tid))
            :else
-           (log/log-warn (str "Card gen failed topic=" tid " error=" (:error result))))))))
+           (log/log-warn (str "Card gen failed topic=" tid " error=" (:error result)))))
+       (when-let [on-settled (:on-settled item)] (on-settled result)))))
 
 #?(:clj
    (defn- generation-worker [scheduler]

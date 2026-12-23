@@ -20,6 +20,13 @@
     (when (= :active @(:state run))
       (reset! (:state run) :cancelled))))
 
+(defn on-cancel!
+  "Call `f` when this attempt is cancelled, on the thread that cancels it. `f` must not throw."
+  [run f]
+  (add-watch (:state run) ::on-cancel
+    (fn [_ _ before after]
+      (when (and (= :active before) (= :cancelled after)) (f)))))
+
 (defn commit!
   "Serialize cancellation and the final write for this attempt."
   [run write!]

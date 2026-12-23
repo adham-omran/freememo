@@ -3,7 +3,7 @@
    (plans/electron-local-db-sync.md 4.10, D7).
 
    A desktop sends each OpenRouter request here, with its desktop token, and
-   this namespace forwards it to openrouter.ai with the platform key. Three
+   this namespace forwards it to OpenRouter with the platform key. Three
    things happen here and nowhere on the desktop (4.10.2):
    - the license gate (13.4, O13: AI needs a covering license or the trial),
    - the credit gate and the charge, from the usage.cost OpenRouter reports,
@@ -29,8 +29,6 @@
             [freememo.sync-server :as sync-server])
   (:import [java.io BufferedReader InputStreamReader OutputStream]
            [java.nio.charset StandardCharsets]))
-
-(def ^:private upstream "https://openrouter.ai/api/v1")
 
 (def ^:private video-model "openai/whisper-large-v3")
 
@@ -103,7 +101,7 @@
   [user-id path body]
   (let [model (:model body)
         stream? (true? (:stream body))
-        response (http/post (str upstream path)
+        response (http/post (str (config/openrouter-base-url) path)
                    {:headers {"Authorization" (str "Bearer " (config/platform-openrouter-api-key))
                               "X-OpenRouter-Metadata" "enabled"}
                     :content-type :json
@@ -162,10 +160,10 @@
     (sync-server/with-access request (if (= path "/models") :meta :ai)
       (fn [_ _ _]
         (case path
-          "/models" (let [r (http/get (str upstream "/models") {:as :byte-array :throw-exceptions false})]
+          "/models" (let [r (http/get (str (config/openrouter-base-url) "/models") {:as :byte-array :throw-exceptions false})]
                       {:status (:status r) :headers {"Content-Type" "application/json"}
                        :body (io/input-stream ^bytes (:body r))})
-          "/generation" (let [r (http/get (str upstream "/generation")
+          "/generation" (let [r (http/get (str (config/openrouter-base-url) "/generation")
                                   {:headers {"Authorization" (str "Bearer " (config/platform-openrouter-api-key))}
                                    :query-params {:id (get-in request [:params "id"])}
                                    :as :byte-array :throw-exceptions false})]

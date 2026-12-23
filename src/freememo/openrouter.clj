@@ -1,6 +1,6 @@
 (ns freememo.openrouter
   "Single transport for OpenRouter calls (chat completions + audio transcription).
-   base-url + bearer auth live here only. `post!` returns HTTP status as data
+   The bearer auth lives here only. `post!` returns HTTP status as data
    (never throws on 4xx/5xx); the typed helpers map a non-200 to an ::api-error
    ex-info carrying the provider's error message.
 
@@ -15,6 +15,7 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [taoensso.telemere :as tel]
+   [freememo.config :as config]
    [freememo.desktop-link :as link]
    [freememo.desktop-version :as desktop-version]
    [freememo.logging :as log]
@@ -23,13 +24,11 @@
    [java.io BufferedReader InputStreamReader]
    [java.nio.charset StandardCharsets]))
 
-(def ^:private base-url "https://openrouter.ai/api/v1")
-
 (defn- endpoint
   "Where one OpenRouter call goes, and with which credentials
    (plans/electron-local-db-sync.md 4.10.1). This is the only seam: every
    model call in the app reaches OpenRouter through the four requests below.
-   Server: openrouter.ai with `api-key` (nil sends no Authorization).
+   Server: `config/openrouter-base-url` with `api-key` (nil sends no Authorization).
    Desktop: the freememo.net proxy with the desktop token, which bills credits
    and enforces the model allowlist there (4.10.2). Offline, it
    throws the message the user sees (4.6, O5)."
@@ -39,7 +38,7 @@
         [(str (link/origin) "/api/desktop/ai" path)
          (assoc (desktop-version/request-headers)
            "Authorization" (str "Bearer " (link/token)))])
-    [(str base-url path)
+    [(str (config/openrouter-base-url) path)
      (if api-key {"Authorization" (str "Bearer " api-key)} {})]))
 
 (defn- path->feature

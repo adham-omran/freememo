@@ -20,6 +20,8 @@
    [freememo.commands :as commands]
    [freememo.user-state :as us]
    [freememo.biblio-import :as biblio-import]
+   [freememo.browser-generate :as browser-generate]
+   [freememo.browser-jobs :as browser-jobs]
    [freememo.browser-sign-in :as browser-sign-in]
    [freememo.content-type :as ct]
    [freememo.input-check :as input]
@@ -1527,6 +1529,10 @@
    {:method :post :path "/api/web/sign-out"     :handler #'browser-sign-in/sign-out-handler :body :small}
    {:method :get  :path "/api/web/sign-ins"     :handler #'browser-sign-in/list-handler}
    {:method :post :path "/api/web/sign-ins/revoke" :handler #'browser-sign-in/revoke-handler :body :small}
+   ;; The jobs that a browser starts with an id of its own (freememo.browser-jobs).
+   {:method :get  :path "/api/web/jobs"         :handler #'browser-jobs/list-handler}
+   {:method :post :path "/api/web/jobs/cancel"  :handler #'browser-jobs/cancel-handler :body :small}
+   {:method :post :path "/api/web/jobs/generate-cards" :handler #'browser-generate/start-handler :body :small}
    {:method :get  :path "/api/desktop/feed"     :handler #'update-feed/feed-handler}
    {:method :post :path "/api/desktop/id-block" :handler #'desktop-auth/id-block-handler :body :small}
    {:method :post :path "/api/announcements"    :handler #'announcements/handler :body :small}

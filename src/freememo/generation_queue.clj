@@ -126,6 +126,9 @@
        :active-count (count (filter #(= :running (:phase %)) entries))
        :active-id (:id (:item (first (filter #(= :running (:phase %)) entries))))})))
 
+(defn running? [scheduler id]
+  (= :running (get-in @(:state scheduler) [:items id :phase])))
+
 (defn snapshot [scheduler]
   (locking (:state scheduler)
     (let [entries (vals (:items @(:state scheduler)))]

@@ -242,39 +242,17 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- enqueue-generation!
-  "Queue card generation for `topic` with the user's saved settings — the
-   values the toolbar seeds its own controls from (content_toolbar.cljc).
+  "Queue card generation for `topic` with the user's saved settings
+   (`helpers/topic-item`).
 
    Pre : `user-id` owns `topic`.
    Post: :enqueued, or a refusal when the topic has nothing to generate from."
   [user-id topic]
-  (let [id (:topics/id topic)
-        page? (= "page" (:topics/kind topic))
-        code? (some? (:topics/repo_path topic))
-        content-text (or (:topics/content_text topic) "")
-        root-id (if page? (:topics/parent_id topic) (db/get-root-topic-id id))]
-    (if (and (str/blank? content-text) (not code?))
-      (refuse "Extract text first to generate flashcards.")
-      (let [{:keys [content context]}
-            (helpers/build-gen-context*
-              {:selection-html nil
-               :content-text content-text
-               :context-mode (if page? :page :extract)
-               :use-context (settings/get-context-enabled user-id)
-               :context-window (settings/get-context-pages user-id)
-               :topic-id id :root-topic-id root-id
-               :page-number (:topics/page_number topic)
-               :is-code? code? :user-id user-id})]
-        (let [outcome (helpers/enqueue-card-gen!
-                        {:id (str (random-uuid))
-                         :content content :context context
-                         :card-type (settings/get-card-type user-id)
-                         :card-count (settings/get-card-count user-id)
-                         :user-id user-id :enc-key (enc-key-for user-id)
-                         :topic-id id :root-topic-id root-id
-                         :pre-prompt nil :pre-prompt-mode nil})]
-          (if (= :enqueued outcome) {:ok? true}
-              {:ok? false :error (or (not-empty (str (:error outcome))) "Could not start card generation.")}))))))
+  (if-let [item (helpers/topic-item user-id topic)]
+    (let [outcome (helpers/enqueue-card-gen! (assoc item :enc-key (enc-key-for user-id)))]
+      (if (= :enqueued outcome) {:ok? true}
+          {:ok? false :error (or (not-empty (str (:error outcome))) "Could not start card generation.")}))
+    (refuse helpers/nothing-to-generate-from)))
 
 (defmethod opt/run-command! :generate-cards-for-topic [user-id {:keys [payload]}]
   (let [topic (owned-topic user-id (first (subject-ids payload)))]
