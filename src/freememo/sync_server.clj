@@ -184,7 +184,7 @@
          than the account's free storage is refused before it is read."
   [request]
   (with-access request :upload
-    (fn [{:keys [user-id]} _ _]
+    (fn [{:keys [user-id] :as holder} _ _]
       (let [sha (last (str/split (:uri request) #"/"))
             target (blob-file user-id sha)
             length (some-> (get-in request [:headers "content-length"]) parse-long)
@@ -193,7 +193,9 @@
           (nil? target) (json-response 400 {:error "bad-sha256"})
           (nil? length) (json-response 411 {:error "length-required"})
           (or (> length max-blob-bytes) (and remaining (> length remaining)))
-          (json-response 413 {:error "storage-quota"})
+          (do (when (desktop-auth/browser? holder)
+                (browser-beta/log-rejected-file! holder sha length))
+              (json-response 413 {:error "storage-quota"}))
           :else
           (let [tmp (File/createTempFile "blob" ".part" (doto (.getParentFile target) .mkdirs))
                 md (MessageDigest/getInstance "SHA-256")]

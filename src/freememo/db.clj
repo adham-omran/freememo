@@ -6069,6 +6069,19 @@
                              (assoc :metadata
                                [:cast (json/generate-string metadata) :jsonb]))]}))))
 
+(defn insert-first-user-event!
+  "Record `event-type` for `user-id`, unless the user has such an event already.
+   Post: true when this call wrote the row. Two calls at the same moment write one row."
+  [user-id event-type]
+  (jdbc/with-transaction [tx ds]
+    ;; The table has no unique key, so the two calls wait for each other here.
+    (jdbc/execute! tx ["SELECT 1 FROM users WHERE id = ? FOR NO KEY UPDATE" user-id])
+    (some? (jdbc/execute-one! tx
+             ["INSERT INTO user_events (user_id, event_type)
+               SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM user_events WHERE user_id = ? AND event_type = ?)
+               RETURNING id"
+              user-id event-type user-id event-type]))))
+
 ;; ---------------------------------------------------------------------------
 ;; Utility
 ;; ---------------------------------------------------------------------------
