@@ -627,7 +627,9 @@
 
           :else
           ;; Not authenticated: render landing page
-          (LandingPage auth-error (e/server (config/auth-mode))))))))
+          (LandingPage auth-error
+            (e/server (get-in ring-request [:session :deleted-copy-ms]))
+            (e/server (config/auth-mode))))))))
 
 (defn electric-boot
   "Boot this app's Electric process. Every entrypoint in src-dev and src-prod

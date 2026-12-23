@@ -36,10 +36,12 @@
 
 (defn- call
   "The answer of the app's routes to one request, with its JSON body read.
-   `:session` is the web session and `:token` goes out as a bearer token."
-  [method uri & {:keys [session token body]}]
+   `:session` is the web session, `:token` goes out as a bearer token, and `:cookie`
+   is the value of the cookie of `/app/`."
+  [method uri & {:keys [session token body cookie]}]
   (let [response (api/api-routes
                    {:request-method method :uri uri :session session
+                    :cookies (if cookie {browser/cookie-name {:value cookie}} {})
                     :headers (cond-> {"content-type" "application/json" "user-agent" chrome-on-linux}
                                token (assoc "authorization" (str "Bearer " token)))
                     :body (some-> body json/generate-string (.getBytes "UTF-8") ByteArrayInputStream.)})]
@@ -52,6 +54,13 @@
   (call :post "/api/web/token" :session {:user-id (:id user)} :body (or body {})))
 
 (defn- token-of [response] (get-in response [:json :access_token]))
+
+(defn- cookie-of [response] (get-in response [:cookies browser/cookie-name :value]))
+
+(defn- live?
+  "True while the server takes `token`. This call is a use of the token."
+  [token]
+  (= 200 (:status (call :post "/api/sync/meta" :token token :body {:protocol 1}))))
 
 ;; ── The token ──────────────────────────────────────────────────────
 
@@ -68,7 +77,7 @@
       (is (= "no-store" (get-in response [:headers "Cache-Control"])))
       (testing "the cookie lives long, no script reads it, and it holds the row id and not the token"
         (let [cookie (get-in response [:cookies browser/cookie-name])]
-          (is (= (str (:id row)) (:value cookie)))
+          (is (str/starts-with? (:value cookie) (str (:id row) ".")))
           (is (= {:http-only true :same-site :lax :path "/"} (select-keys cookie [:http-only :same-site :path])))
           (is (< (* 365 24 3600) (:max-age cookie))))
         (is (not (str/includes? (pr-str (:cookies response)) (token-of response))))))))
@@ -179,7 +188,6 @@
 (deftest a-new-token-replaces-the-one-that-the-browser-had
   (when (db-up?)
     (let [ada (user!) bob (user!)
-          live? (fn [token] (= 200 (:status (call :post "/api/sync/meta" :token token :body {:protocol 1}))))
           first-token (token-of (sign-in! ada))
           elsewhere (token-of (sign-in! ada))]
       (testing "an answer with no token ends nothing"
@@ -195,6 +203,82 @@
         (let [desktop (:token (desktop-auth/mint-token! db/ds (:id ada) "desktop" "Laptop" {}))]
           (call :post "/api/web/token" :token desktop :session {:user-id (:id ada)} :body {})
           (is (live? desktop)))))))
+
+;; ── A browser that deleted its copy of the data ────────────────────
+
+(defn- deleted-copy
+  "A browser of `user` that synced, and that then lost its data but not its cookie.
+   `last-use` is the time of its last sync, as SQL."
+  [user last-use]
+  (let [response (sign-in! user)]
+    (live? (token-of response))
+    (one (str "UPDATE desktop_tokens SET last_used_at = " last-use " WHERE token_hash = ? RETURNING id")
+      (desktop-auth/sha256-hex (token-of response)))
+    {:token (token-of response) :cookie (cookie-of response)}))
+
+(deftest a-browser-that-deleted-its-copy-learns-when-it-last-synced
+  (when (db-up?)
+    (let [ada (user!) bob (user!)
+          start (fn [user cookie & [body]]
+                  (call :post "/api/web/token" :session {:user-id (:id user)} :cookie cookie :body (or body {:empty true})))
+          last-use "timestamptz '2026-12-20 10:30:00+00'"]
+      (testing "the time is the last use of the old token, and the new token ends the old one"
+        (let [old (deleted-copy ada last-use)
+              elsewhere (token-of (sign-in! ada))
+              response (start ada (:cookie old))]
+          (is (= [200 1797762600000] [(:status response) (get-in response [:json :deleted_copy_ms])]))
+          (is (not (live? (:token old))))
+          (is (live? (token-of response)))
+          (is (live? elsewhere) "the other browsers of the account stay signed in")
+          (testing "and the next start with the new cookie names the new token"
+            (is (not= (:cookie old) (cookie-of response))))))
+      (testing "a token that was revoked before the deletion still has the time"
+        (let [old (deleted-copy ada last-use)]
+          (one "UPDATE desktop_tokens SET revoked_at = now() WHERE token_hash = ? RETURNING id" (desktop-auth/sha256-hex (:token old)))
+          (is (= 1797762600000 (get-in (start ada (:cookie old)) [:json :deleted_copy_ms])))))
+      (testing "another account hears nothing of the deleted copy, and the old token ends too"
+        (let [old (deleted-copy ada last-use)
+              response (start bob (:cookie old))]
+          (is (= 200 (:status response)))
+          (is (not (contains? (:json response) :deleted_copy_ms)))
+          (is (not (live? (:token old))))))
+      (testing "a token with no use had no data, because the browser closed before it kept the token"
+        (let [unused (sign-in! ada)
+              response (start ada (cookie-of unused))]
+          (is (not (contains? (:json response) :deleted_copy_ms)))
+          (is (not (live? (token-of unused))))))
+      (testing "a browser that holds data, and one with no cookie, hear nothing, and no token ends"
+        (let [old (deleted-copy ada last-use)]
+          (doseq [response [(start ada (:cookie old) {:account (:id ada)}) (start ada (:cookie old) {}) (start ada nil)]]
+            (is (= 200 (:status response)))
+            (is (not (contains? (:json response) :deleted_copy_ms))))
+          (is (live? (:token old)))))
+      (testing "a cookie that the server did not make names no sign-in"
+        (let [old (deleted-copy ada last-use)
+              [id proof] (str/split (:cookie old) #"\.")]
+          (doseq [forged [id (str id ".") (str id "." (str/reverse proof)) (str "99999999999999999999." proof) "x" ""]]
+            (is (not (contains? (:json (start ada forged)) :deleted_copy_ms)) forged))
+          (is (live? (:token old))))))))
+
+(deftest the-sign-in-page-says-that-the-browser-deleted-its-copy
+  (when (db-up?)
+    (let [ada (user!)
+          old (deleted-copy ada "timestamptz '2026-12-20 10:30:00+00'")
+          start (fn [body] (call :post "/api/web/token" :session {} :cookie (:cookie old) :body body))
+          refused (start {:empty true})
+          page (call :get "/app/sign-in" :session (:session refused))
+          post (fn [session password]
+                 (with-redefs [auth/authenticate (fn [_ password] (if (= "right" password) {:success true :user-id 7} {:success false :error "Wrong"}))]
+                   (api/login-post-handler {:session session :params {"user" "ada" "password" password}})))]
+      (is (= 401 (:status refused)))
+      (is (= {:deleted-copy-ms 1797762600000 :desktop-return "/app/"} (:session page)))
+      (testing "also after a wrong password, and no more after the sign-in"
+        (let [wrong (post (:session page) "wrong")]
+          (is (= 1797762600000 (:deleted-copy-ms (:session wrong))))
+          (is (= {:user-id 7} (:session (post (:session wrong) "right"))))))
+      (testing "a browser that holds data does not get the text"
+        (is (nil? (:deleted-copy-ms (:session (start {:account (:id ada)}))))))
+      (is (live? (:token old)) "only a new token ends the old one"))))
 
 ;; ── Who sends a request ────────────────────────────────────────────
 

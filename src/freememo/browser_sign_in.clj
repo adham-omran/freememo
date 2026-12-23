@@ -14,9 +14,11 @@
    | GET  /api/web/sign-ins         | the token or session  | the browsers of the account               |
    | POST /api/web/sign-ins/revoke  | the token or session  | revokes one, and answers with the rest    |
 
-   **The cookie** holds the id of the token's row, never the token. A browser can
+   **The cookie** holds the id of the token's row and a part of the token's hash,
+   never the token. A browser can
    delete the data of a page and keep the cookies. So the cookie with no data tells
-   the page that this happened."
+   the server that this happened (`old-sign-in`). The page then says when the old
+   token was last used. A change that was not sent before that time can be lost."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [freememo.commands :as commands]
@@ -33,6 +35,12 @@
 (def ^:private cookie-seconds
   "400 days, the longest life that a browser gives a cookie."
   (* 400 24 60 60))
+
+(defn- cookie-value
+  "The id of the row of `token`, and a part of its hash. An id is easy to guess, and
+   the hash shows that this browser had the token. No one can make the token of it."
+  [token token-id]
+  (str token-id "." (subs (desktop-auth/sha256-hex token) 0 32)))
 
 (defn- cookie [value max-age]
   {cookie-name {:value value :max-age max-age :path "/" :http-only true :same-site :lax
@@ -65,15 +73,41 @@
   [user-id]
   (commands/bump-channels! user-id #{:desktop-mutations}))
 
+(defn- old-sign-in
+  "The sign-in that the cookie of `request` names, or nil: {:user_id :id :used_ms}.
+   `:used_ms` is its last use, or nil. The sign-in can be revoked."
+  [request]
+  (when-let [[_ id proof] (re-matches #"(\d{1,18})\.([0-9a-f]{32})"
+                            (str (get-in request [:cookies cookie-name :value])))]
+    (jdbc/execute-one! db/ds ["SELECT id, user_id, (extract(epoch FROM last_used_at) * 1000)::bigint AS used_ms
+                               FROM desktop_tokens WHERE id = ? AND kind = 'web' AND left(token_hash, 32) = ?"
+                              (parse-long id) proof] opts)))
+
+(defn- no-session
+  "The 401 answer for a browser with no web session. `old` is the sign-in of a copy
+   that the browser deleted, or nil. The session keeps the last use of its token, and
+   the sign-in page shows it (`landing-page/Hero`)."
+  [request old]
+  (cond-> unauthorized
+    (:used_ms old) (assoc :session (assoc (:session request) :deleted-copy-ms (:used_ms old)))))
+
+(defn- revoke!
+  "End the sign-in `token-id` of `user-id`."
+  [user-id token-id]
+  (desktop-auth/revoke-token! user-id token-id)
+  (refresh-settings! user-id))
+
 (defn token-handler
   "POST /api/web/token — trade the web session for a token.
    `account` in the body is the account whose data this browser holds. A browser
-   with no data sends none.
+   with no data sends `empty`. If it has the cookie of an older sign-in, the
+   browser deleted its copy of the data. A sign-in with no use had no data yet.
    Post: 200 with the token and the account, and the cookie. With `account`, the
          answer also has a new id block: a browser with no data takes its first
          block after the first download.
          A token that the request carries is revoked, because the new one replaces
-         it in this browser.
+         it in this browser. So is the token of a deleted copy. If that copy was of
+         the same account, `deleted_copy_ms` is the last use of its token.
          401 without a session. 409 `other-account`, with the name of the session's
          account and no token, when `account` is a different one: the data of two
          accounts never mixes in one browser."
@@ -81,9 +115,10 @@
   (let [user-id (get-in request [:session :user-id])
         username (when user-id
                    (:username (jdbc/execute-one! db/ds ["SELECT username FROM users WHERE id = ?" user-id] opts)))
-        {:strs [account]} (desktop-auth/request-params request)]
+        {:strs [account empty]} (desktop-auth/request-params request)
+        old (when empty (old-sign-in request))]
     (cond
-      (nil? user-id) unauthorized
+      (nil? user-id) (no-session request old)
       ;; The account is gone. With its session, `/` would show no sign-in form.
       (nil? username) (assoc unauthorized :session nil)
       (and account (not= account user-id)) (json-response 409 {:error "other-account" :username username})
@@ -95,12 +130,14 @@
               (let [sign-in (desktop-auth/mint-token! tx user-id "web" device request)]
                 [sign-in (when account (desktop-auth/allocate-block! tx user-id (:token-id sign-in)))]))]
         (when (desktop-auth/browser? replaced)
-          (desktop-auth/revoke-token! (:user-id replaced) (:token-id replaced))
-          (refresh-settings! (:user-id replaced)))
+          (revoke! (:user-id replaced) (:token-id replaced)))
+        (when old
+          (revoke! (:user_id old) (:id old)))
         (refresh-settings! user-id)
         (assoc (json-response 200 (cond-> {:access_token token :user_id user-id :username username}
-                                    block (assoc :id_block block)))
-          :cookies (cookie (str token-id) cookie-seconds))))))
+                                    block (assoc :id_block block)
+                                    (and (:used_ms old) (= user-id (:user_id old))) (assoc :deleted_copy_ms (:used_ms old))))
+          :cookies (cookie (cookie-value token token-id) cookie-seconds))))))
 
 (defn sign-out-handler
   "POST /api/web/sign-out — end the Browser Sign-in of the token, the web session
@@ -110,8 +147,7 @@
   [request]
   (when-let [{:keys [user-id token-id]} (desktop-auth/requester request)]
     (when token-id
-      (desktop-auth/revoke-token! user-id token-id)
-      (refresh-settings! user-id)))
+      (revoke! user-id token-id)))
   (assoc (json-response 200 {:ok true})
     :cookies (cookie "" 0)
     :session nil))
@@ -142,8 +178,7 @@
     (cond
       (nil? requester) unauthorized
       (not (integer? id)) (json-response 400 {:error "bad-id"})
-      :else (do (desktop-auth/revoke-token! user-id id)
-                (refresh-settings! user-id)
+      :else (do (revoke! user-id id)
                 (json-response 200 {:sign_ins (sign-ins requester)})))))
 
 (defn sign-in-page-handler

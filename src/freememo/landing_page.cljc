@@ -73,10 +73,24 @@
                       :class "btn btn-primary landing-signin"})
           (dom/text "Sign in with Google"))))))
 
-(e/defn Hero [auth-error auth-mode]
+(defn deleted-copy-text
+  "What a person reads when the browser deleted the data of the page at `/app/`. `ms` is
+   the last use of the token of that data (`browser-sign-in/token-handler`). That page
+   says the same after the sign-in."
+  [ms]
+  #?(:cljs (str "This browser deleted its copy of your data. Changes not sent before "
+             (.toLocaleString (js/Date. ms) js/undefined #js {:dateStyle "medium" :timeStyle "short"})
+             " may be lost.")
+     :clj nil))
+
+(e/defn Hero [auth-error deleted-copy-ms auth-mode]
   (e/client
     (dom/section
       (dom/props {:class "landing-hero"})
+      (when deleted-copy-ms
+        (dom/div
+          (dom/props {:class "landing-notice" :role "status"})
+          (dom/text (deleted-copy-text deleted-copy-ms))))
       (when auth-error
         (dom/div
           (dom/props {:class "landing-error"})
@@ -276,14 +290,14 @@
         (when (show-google? auth-mode)
           (dom/a (dom/props {:href "/auth/google"}) (dom/text "Sign in")))))))
 
-(e/defn LandingPage [auth-error auth-mode]
+(e/defn LandingPage [auth-error deleted-copy-ms auth-mode]
   (e/client
     (dom/div
       (dom/props {:class "landing-layout"})
       (Header auth-mode)
       (dom/main
         (dom/props {:class "landing-main"})
-        (Hero auth-error auth-mode)
+        (Hero auth-error deleted-copy-ms auth-mode)
         (ThreeLoops)
         (Objection)
         (Features)

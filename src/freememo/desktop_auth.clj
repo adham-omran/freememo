@@ -70,12 +70,12 @@
     (if (and (string? p) (or (= app-path p) (str/starts-with? p "/desktop/authorize?"))) p "/")))
 
 (defn carry-return
-  "`new-session` with the pending return path copied from `old-session`.
+  "`new-session` with what the sign-in page still needs from `old-session`: the
+   pending return path, and the time of a copy that the browser deleted
+   (`browser-sign-in/token-handler`).
    The sign-in handlers replace the whole session, so they call this."
   [old-session new-session]
-  (if-let [p (:desktop-return old-session)]
-    (assoc new-session :desktop-return p)
-    new-session))
+  (merge new-session (select-keys old-session [:desktop-return :deleted-copy-ms])))
 
 ;; ── /desktop/authorize (3.1) ───────────────────────────────────────
 
