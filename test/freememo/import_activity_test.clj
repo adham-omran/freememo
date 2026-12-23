@@ -143,6 +143,12 @@
   (is (= {:outcome "failure" :error "Cannot save HTML"}
         (select-keys (only-row) [:outcome :error]))))
 
+(deftest an-import-whose-job-ended-is-cancelled-and-not-failed
+  (imports/run-url! uid "https://example.org/"
+    #(hash-map :ok false :cancelled? true :error "This job ended before it could save."))
+  (discover!)
+  (is (= {:outcome "cancelled" :error nil} (select-keys (only-row) [:outcome :error]))))
+
 (deftest concurrent-discovery-does-not-reopen-a-finished-run
   (imports/run-url! uid "https://example.org/" #(hash-map :ok true))
   (let [passes (doall (repeatedly 8 #(future (discover!))))]

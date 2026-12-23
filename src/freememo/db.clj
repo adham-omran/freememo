@@ -7535,19 +7535,34 @@
    deliberately, and an unordered `LIMIT 1` over them returns whichever the
    planner reaches first — so the same re-import could resolve to a different
    topic on consecutive calls. Oldest wins."
-  [user-id source-id]
-  (when (and user-id source-id)
-    (jdbc/execute-one! ds
-      (sql/format {:select [:id :title]
-                   :from [:topics]
-                   :where [:and
-                           [:= :user_id user-id]
-                           [:= :kind "web"]
-                           [:is :parent_id nil]
-                           [:= :source_id source-id]
-                           [:is :staged_delete_id nil]]
-                   :order-by [[:id :asc]]
-                   :limit 1}))))
+  ([user-id source-id] (find-web-topic-by-source-id ds user-id source-id))
+  ([conn user-id source-id]
+   (when (and user-id source-id)
+     (jdbc/execute-one! conn
+       (sql/format {:select [:id :title]
+                    :from [:topics]
+                    :where [:and
+                            [:= :user_id user-id]
+                            [:= :kind "web"]
+                            [:is :parent_id nil]
+                            [:= :source_id source-id]
+                            [:is :staged_delete_id nil]]
+                    :order-by [[:id :asc]]
+                    :limit 1})))))
+
+(def ^:private url-import-lock
+  "The first key of the lock of `lock-url-import!`, as `topic-tree-lock` is of its own."
+  7)
+
+(defn lock-url-import!
+  "Wait until no other transaction saves the page at `url` for `user-id`, and keep them
+   out until `tx` ends. Two imports of one address at the same moment do not see each
+   other. Each one finds no document, and together they make two.
+   Post: a document that another import saved is there for the next query of `tx`."
+  [tx user-id url]
+  ;; Two addresses with the same key only wait for each other.
+  (jdbc/execute-one! tx ["SELECT pg_advisory_xact_lock(?::int, hashtext(?))" url-import-lock (str user-id " " url)])
+  nil)
 
 (defn find-topic-by-content-digest
   "The user's topic under `source-id` whose stored text matches `content-text`.

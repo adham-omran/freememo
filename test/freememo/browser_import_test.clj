@@ -9,15 +9,17 @@
             [freememo.api :as api]
             [freememo.browser-jobs :as jobs]
             [freememo.db :as db]
+            [freememo.image-rehost :as image-rehost]
             [freememo.import-staging :as staging]
             [freememo.ocr :as ocr]
             [freememo.quota :as quota]
+            [freememo.user-state :as us]
             [freememo.wikipedia :as wiki]
             [freememo.youtube-import :as youtube-import]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs])
   (:import (java.io ByteArrayInputStream ByteArrayOutputStream)
-           (java.util.concurrent CountDownLatch TimeUnit)
+           (java.util.concurrent CountDownLatch CyclicBarrier TimeUnit)
            (org.apache.pdfbox.pdmodel PDDocument PDPage)))
 
 (def ^:private opts {:builder-fn rs/as-unqualified-lower-maps})
@@ -172,6 +174,20 @@
                      (ended user again)))
                (is (= 1 (count (documents user)))))))))))
 
+(deftest two-imports-of-one-address-at-the-same-time-make-one-document
+  (when (db-up?)
+    (let [user (user!) ids [(new-id) (new-id)] url "https://example.test/mangroves"
+          both (CyclicBarrier. 2) rehost image-rehost/rehost-html-images!]
+      ;; Both imports have looked for the address, and no one has saved a document.
+      (with-redefs [image-rehost/rehost-html-images! (fn [html] (.await both 5 TimeUnit/SECONDS) (rehost html))]
+        (with-page page
+          #(do (run! deref (doall (map (fn [id] (future (import-page! user id url))) ids)))
+               (run! (partial ended user) ids))))
+      (let [[{:keys [id]} & more :as found] (documents user)]
+        (is (= [1 nil] [(count found) more]))
+        (is (= [["done" "Imported." id] ["done" "This page is already in your Library." id]]
+              (sort-by second (map #((juxt :state :message :topic) (job user %)) ids))))))))
+
 (deftest an-address-that-gives-a-pdf-becomes-a-pdf-document
   (when (db-up?)
     (let [user (user!) id (new-id)]
@@ -203,7 +219,9 @@
         #(import-page! user id "https://example.test/mangroves"))
       (is (= "stopped" (:state (job user id))))
       (is (= [] (documents user)))
-      (is (= [] (rows "SELECT id FROM sources WHERE user_id = ?" user))))))
+      (is (= [] (rows "SELECT id FROM sources WHERE user_id = ?" user)))
+      (testing "and the Activity monitor shows no failure for it"
+        (is (= [["cancelled" nil]] (map (juxt :outcome :error) (vals @(us/get-atom user :url-import-runs)))))))))
 
 (deftest the-request-names-an-import
   (let [id (new-id)]

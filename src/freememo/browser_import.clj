@@ -22,16 +22,17 @@
    browser asks no second question."
   2000)
 
-(defn- imported [{:keys [id]}]
-  {:state "done" :message "Imported." :topic id})
+(defn- imported
+  "The end of a job that has the document `id`. `rival` tells that another import made it."
+  [{:keys [id rival]}]
+  {:state "done" :message (if rival "This page is already in your Library." "Imported.") :topic id})
 
 (defn- end-of
   "The end of the job for a result of `freememo.web-import`. An import that saved a document
    ended before, in `jobs/commit!`."
   [{:keys [ok flow topic-id error code]}]
   (cond
-    (= :already-exists flow) {:state "done" :message "This page is already in your Library." :topic topic-id}
-    ok (imported {:id topic-id})
+    ok (imported {:id topic-id :rival (= :already-exists flow)})
     :else {:state "failed" :message (or error "The import failed.") :reason code}))
 
 (defn- import-upload!

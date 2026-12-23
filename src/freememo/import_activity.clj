@@ -22,7 +22,8 @@
   nil)
 
 (defn run-url!
-  "Pre: import! returns {:ok boolean}. Post: the result and terminal outcome agree.
+  "Pre: import! returns {:ok boolean}, and :cancelled? when its job ended before it saved.
+   Post: the result and terminal outcome agree. A cancelled run is no failure.
    Invariant: reporting state remains discoverable after a short import finishes."
   [user-id url import!]
   (let [run-id (str (random-uuid))
@@ -31,9 +32,10 @@
     (publish! user-id :url-import-runs run-id {:phase "Fetching"})
     (try
       (let [result (import!)]
-        (finish! user-id :url-import-runs run-id
-          (if (:ok result) "success" "failure")
-          (when-not (:ok result) (or (:error result) "Import failed")))
+        (cond
+          (:ok result) (finish! user-id :url-import-runs run-id "success" nil)
+          (:cancelled? result) (finish! user-id :url-import-runs run-id "cancelled" nil)
+          :else (finish! user-id :url-import-runs run-id "failure" (or (:error result) "Import failed")))
         result)
       (catch Throwable t
         (finish! user-id :url-import-runs run-id "failure"

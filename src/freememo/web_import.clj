@@ -35,7 +35,8 @@
             [freememo.youtube-import :as youtube-import]
             [freememo.youtube-url :as youtube-url]
             [clojure.string :as str]
-            [freememo.wikipedia :as wiki]))
+            [freememo.wikipedia :as wiki]
+            [next.jdbc :as jdbc]))
 
 (defn find-existing-topic-for-url*
   "The topic already holding `url`, or nil.
@@ -60,6 +61,12 @@
   (try (biblio-import/prepare-biblio! user-id topic-id biblio)
        (catch Exception e
          (log/log-warn (str "biblio attach failed for topic " topic-id ": " (.getMessage e))))))
+
+(defn- web-topic-at
+  "The root web topic of `user-id` for the source at `url`, or nil."
+  [conn user-id url]
+  (when-let [source (db/find-source-by-url conn user-id url)]
+    (db/find-web-topic-by-source-id conn user-id (:sources/id source))))
 
 (defn- fetch-and-import-url!*
   "Fetch a URL and either import as a web topic or stage as binary.
@@ -97,29 +104,33 @@
 
           :else
           (let [canonical-url (or (get-in r [:biblio :local :URL]) (:url r) url)
-                existing-source (db/find-source-by-url user-id canonical-url)
-                existing-topic  (when existing-source
-                                  (db/find-web-topic-by-source-id user-id (:sources/id existing-source)))]
-            (if existing-topic
-              {:ok true :flow :already-exists
-               :topic-id (:topics/id existing-topic)
-               :title (:topics/title existing-topic)}
+                already (fn [topic]
+                          {:ok true :flow :already-exists
+                           :topic-id (:topics/id topic)
+                           :title (:topics/title topic)})]
+            (if-let [existing-topic (web-topic-at db/ds user-id canonical-url)]
+              (already existing-topic)
               (let [html (:html (image-rehost/rehost-html-images!
                                    {:html (:html r) :base-url (:url r) :user-id user-id}))
-                    {:keys [success error] topic-id :id}
+                    {:keys [success error cancelled? rival] topic-id :id}
                     (commit! (fn [conn]
-                               {:success true
-                                :id (db/create-web-topic! conn user-id (:title r) html
-                                      {:url (:url r)
-                                       :source-type (:source-type r)
-                                       :issued-date-parts (:issued-date-parts r)})}))]
-                (when topic-id
-                  (attach-biblio-best-effort! user-id topic-id (:biblio r))
-                  (commands/bump! user-id :import-document))
-                (if success
-                  {:ok true :flow :imported :topic-id topic-id
-                   :title (:topics/title (db/get-topic topic-id))}
-                  {:ok false :error error})))))))
+                               ;; Another import can have saved this page since the first look.
+                               (db/lock-url-import! conn user-id canonical-url)
+                               (if-let [rival (web-topic-at conn user-id canonical-url)]
+                                 {:success true :id (:topics/id rival) :rival rival}
+                                 {:success true
+                                  :id (db/create-web-topic! conn user-id (:title r) html
+                                        {:url (:url r)
+                                         :source-type (:source-type r)
+                                         :issued-date-parts (:issued-date-parts r)})})))]
+                (cond
+                  (not success) {:ok false :error error :cancelled? cancelled?}
+                  rival (already rival)
+                  :else (do (when topic-id
+                              (attach-biblio-best-effort! user-id topic-id (:biblio r))
+                              (commands/bump! user-id :import-document))
+                            {:ok true :flow :imported :topic-id topic-id
+                             :title (:topics/title (db/get-topic topic-id))}))))))))
     (catch Exception e
       (tel/error! {:id ::import-url :data {:user-id user-id :url url}} e)
       {:ok false :error (.getMessage e)})))
@@ -132,12 +143,13 @@
    video pane reads it (plan item 2.11.1).
 
    `commit!`, if given, runs the write of a web topic. It takes `write!`, gives it a
-   transaction, and gives back its result map with :success and :id. It can refuse, and
-   it then gives {:success false :error S} and runs nothing. A YouTube import does not
-   use it."
+   transaction, and gives back its result map with :success and :id. `:rival` in it is
+   the document that another import of this page saved meanwhile. `commit!` can refuse, and
+   it then gives {:success false :cancelled? B :error S} and runs nothing. A YouTube import
+   does not use it."
   [user-id url & [commit!]]
   (import-activity/run-url! user-id url
-    #(fetch-and-import-url!* user-id url (or commit! (fn [write!] (write! db/ds))))))
+    #(fetch-and-import-url!* user-id url (or commit! (fn [write!] (jdbc/with-transaction [tx db/ds] (write! tx)))))))
 
 (defn import-html!*
   "Pre: title and content are non-blank. run-id is nil or owns HTML review.
