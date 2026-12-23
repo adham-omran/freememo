@@ -4260,14 +4260,23 @@ html:has(.landing-layout) { scroll-behavior: smooth; }
     align-items: flex-start;
     gap: 20px;
 }
-.landing-error {
+.landing-error,
+.landing-notice {
     align-self: stretch;
-    color: var(--color-danger-text);
-    background: var(--color-danger-bg);
-    border: 1px solid var(--color-danger-light);
+    border: 1px solid;
     padding: 8px 14px;
     border-radius: var(--radius-md);
     font-size: 14px;
+}
+.landing-error {
+    color: var(--color-danger-text);
+    background: var(--color-danger-bg);
+    border-color: var(--color-danger-light);
+}
+.landing-notice {
+    color: var(--color-text-primary);
+    background: var(--color-warning-bg);
+    border-color: var(--color-warning);
 }
 .landing-headline {
     margin: 0;
