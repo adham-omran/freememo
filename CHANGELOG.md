@@ -9,6 +9,70 @@ Format contract (see freememo.changelog):
   `### Technical` never leaves the repo — put developer-facing notes there.
 -->
 
+## v20261223-3e62d39f
+
+### For users
+
+- Bug fix: **a topic that you moved out of a deleted document was lost.** After
+  you delete a document, your other device can still show it for up to 12 hours.
+  When you moved a topic out of it there, the topic and its cards went with the
+  document. They now stay, with the child topics and the history of the cards.
+  When you delete the document in the desktop app, you need the next update of
+  the app for this fix.
+- Bug fix: **the undo of a document delete could fail.** This happened when the
+  document had an overlapping cloze card, or a card with an Anki conflict.
+- **Undo now tells you the correct order.** When you delete a topic and then its
+  document, undo the delete of the document first.
+- **Lists are in the correct order when you use the desktop app and the web.**
+  Older items from the desktop app often came first.
+  - **Chat history** shows the chat with the newest message first, and the age
+    of a desktop chat is correct. Forks follow the order of the conversation.
+  - **Questions**, in Facts, shows the newest question first.
+  - **The question map** shows the oldest idea first. "I know this" goes to the
+    correct next idea.
+  - **The @ menu of the assistant** offers files from the commit that you
+    imported last.
+  - **Show me**, on Home and in the Anki guide, opens your newest topic.
+- Bug fix: **the assistant could use an old summary of a long chat**, when a
+  part of the chat came from the desktop app.
+- Bug fix: **Mark duplicates could keep the wrong fact.** It now keeps the fact
+  that was made first. The automatic check after Distill now also compares new
+  facts with facts from the desktop app.
+
+### Known issues
+
+- **A topic can still go with a deleted document** when you moved it out before
+  you deleted the document on your other device, with no sync between. Sync
+  after you move a topic, and before you delete its old document.
+- **A card that you deleted can come back with its topic.** This happens when
+  you delete the card and move its topic on the web, after you deleted the
+  document in the desktop app. Delete the card again.
+- **Items from two time zones can be out of order** when you made them a few
+  hours apart.
+- **After an account import, some chats show the time of the import.** This is
+  only for chats that you used in the 15 hours before it. The next message
+  corrects the time.
+- **Mark duplicates does not correct its earlier choices.** To put a fact back,
+  open the facts of the document, choose Duplicates, then choose Not a
+  duplicate for that fact.
+
+### Technical
+
+- **Moves out of a deleted document.** `db/keep-topics-that-moved-out!` takes
+  such topics out of the delete, after each sync apply and before the purge. It
+  brings the cards back from the snapshot in `undo_log`. The server returns
+  these rows as corrections of the upload.
+- **Conflict report.** An entry closes when its card is here again with the same
+  text (`came-back`). Restore writes the text into a card that is here.
+- **Staged deletes.** A delete keeps the mark of an earlier delete of a topic in
+  the document. `restore-staged-document!` refuses to restore a topic inside
+  another deleted document.
+- **Order.** `db/made-at-sql` gives the time that a peer made a row: the earlier
+  of `created_at` and `mtime`. Chats use the newest `mtime` of their messages.
+  Runs, evidence, checkpoints and forks use the position of a message. An id
+  only breaks a tie.
+- **No schema change.** The Sync Protocol stays 1.
+
 ## v20261222-22266469
 
 ### For users
