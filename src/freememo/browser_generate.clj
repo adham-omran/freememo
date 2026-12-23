@@ -45,18 +45,25 @@
       (if-not (and (integer? topic) (integer? count))
         (jobs/bad-request)
         (let [attempt (run/start)
-              end! #(jobs/end! user-id id %)]
+              end! #(jobs/end! user-id id %)
+              !cancel (atom nil)]
           ;; The Electric app can cancel the runs of a topic too, so this follows the attempt and not the route.
+          ;; The cancel holds the lock of the queue of every account, so the database gets its write on another thread.
           (run/on-cancel! attempt
-            #(end! {:state "cancelled" :reason (when-not (helpers/run-started? attempt) "not-started")}))
+            #(let [end {:state "cancelled" :reason (when-not (helpers/run-started? attempt) "not-started")}]
+               (reset! !cancel (future (end! end)))))
           (jobs/start!
             {:user-id user-id :id id :kind "generate-cards"
-             :cancel! #(helpers/cancel-run! user-id topic attempt)
+             :cancel! #(do (helpers/cancel-run! user-id topic attempt)
+                           (some-> @!cancel deref))
              :begin! #(begin! user-id topic
                         {:card-type (gen-settings/normalize :kind kind)
                          :card-count (gen-settings/normalize :count count)}
                         {:run attempt
                          :commit! (fn [write!] (jobs/commit! user-id id write! done))
                          :on-settled (fn [result]
-                                       (end! (if (:success result) (done result) (failed result))))})})
+                                       (end! (cond
+                                               (:success result) (done result)
+                                               (:cancelled? result) {:state "cancelled"}
+                                               :else (failed result))))})})
           nil)))))

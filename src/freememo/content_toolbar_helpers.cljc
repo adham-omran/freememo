@@ -358,8 +358,9 @@
 (defn enqueue-card-gen!
   "Queue one card generation. `item` can hold three keys for a caller that follows it:
    `:run`, the attempt that the caller started, `:commit!`, which runs the insert that it
-   gets and can refuse it, and `:on-settled`, which gets the result of a run that a
-   worker took. A run that was cancelled before that has no result (`run/on-cancel!`).
+   gets, in its own transaction if it gives one, and can refuse it, and `:on-settled`,
+   which gets the result of a run that a worker took. A run that was cancelled before that
+   has no result (`run/on-cancel!`).
    Post: :enqueued, or a refusal {:ok false :error :error-type}."
   [item]
   #?(:clj

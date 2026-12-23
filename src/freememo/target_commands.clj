@@ -10,8 +10,7 @@
    The toolbar buttons call the same server functions these methods call
    (done, stage-deletion!, enqueue-card-gen!, start-ocr-scan!), so a menu row
    and a button cannot differ in what they do to the data."
-  (:require [clojure.string :as str]
-            [freememo.commands :as commands]
+  (:require [freememo.commands :as commands]
             [freememo.content-toolbar-helpers :as helpers]
             [freememo.crypto :as crypto]
             [freememo.db :as db]

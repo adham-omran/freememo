@@ -585,7 +585,9 @@
    uniqueness indexes skip is linked too.
 
    The optional `commit!` wrapper receives the insert thunk after image preparation.
-   A canceled generation can reject that thunk before any card insert."
+   A canceled generation can reject that thunk before any card insert. The thunk also
+   takes an open transaction, and the cards then commit with it. The insert for an
+   `entity-id` keeps its own transaction."
   ([user-id topic-id root-topic-id kind cards]
    (save-cards user-id topic-id root-topic-id kind cards true))
   ([user-id topic-id root-topic-id kind cards bake?]
@@ -638,11 +640,12 @@
              "save-cards rejected — pasted image could not be stored")
            {:success false :error (str "Image could not be stored: " reason)})
          (commit!
-           (fn []
+           (fn [& [connectable]]
              (let [rows (mapv :row rehosted)
-                   ids (vec (if entity-id
-                              (db/insert-flashcards-for-entity! user-id entity-id rows)
-                              (db/insert-flashcards! rows)))
+                   ids (vec (cond
+                              entity-id (db/insert-flashcards-for-entity! user-id entity-id rows)
+                              connectable (db/insert-flashcards! connectable rows)
+                              :else (db/insert-flashcards! rows)))
                    skipped (- (count rehosted) (count ids))]
                (log/audit! {:id ::save-cards :user-id user-id :action :create
                             :entity :card :n (count ids)})

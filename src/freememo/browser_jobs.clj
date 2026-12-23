@@ -49,7 +49,7 @@
   20)
 
 (def ^:private keep-days
-  "How long a row stays. A browser asks for a job again after a day at most."
+  "How long a row stays. A browser that was away for longer hears that there is no such job."
   7)
 
 (defonce ^:private !live
@@ -68,17 +68,29 @@
 
 ;; ── The heartbeat ──────────────────────────────────────────────────
 
+(defn- lost-jobs
+  "Write the heartbeat of the jobs `ids`, a collection of [user-id id].
+   Post: those that do not run any more in the table."
+  [ids]
+  (let [running (into #{} (map (juxt :user_id :id))
+                  (jdbc/execute! db/ds
+                    ["UPDATE browser_jobs j SET alive_at = now()
+                        FROM unnest(CAST(? AS bigint[]), CAST(? AS uuid[])) AS live(user_id, id)
+                       WHERE j.user_id = live.user_id AND j.id = live.id AND j.state = 'running'
+                      RETURNING j.user_id, j.id::text AS id"
+                     (uuids (map first ids)) (uuids (map second ids))]
+                    opts))]
+    (remove running ids)))
+
 (defn beat!
-  "Say that this process still runs its jobs. Total: a failure is logged, and the
-   next beat tries again."
+  "Say that this process still runs its jobs, and stop those that ended in the table: another
+   process took their cancel. Total: a failure is logged, and the next beat tries again."
   []
   (try
-    (when-let [live (seq (keys @!live))]
-      (jdbc/execute-one! db/ds
-        ["UPDATE browser_jobs j SET alive_at = now()
-            FROM unnest(CAST(? AS bigint[]), CAST(? AS uuid[])) AS live(user_id, id)
-           WHERE j.user_id = live.user_id AND j.id = live.id AND j.state = 'running'"
-         (uuids (map first live)) (uuids (map second live))]))
+    (let [live @!live]
+      (doseq [lost (when (seq live) (lost-jobs (keys live)))]
+        (swap! !live dissoc lost)
+        ((get live lost))))
     (catch Exception e (tel/error! {:id ::beat} e))))
 
 (defonce ^:private heart
@@ -107,16 +119,17 @@
 
 (defn commit!
   "Run `write!`, the last write of the job, if the job still runs.
-   Pre:  `write!` gives a result map with :success. `end-of` gives the end of the job
-         for a result with success.
+   Pre:  `write!` takes the transaction for its writes, and it gives a result map with
+         :success. `end-of` gives the end of the job for a result with success.
    Post: the result of `write!`, or {:success false :cancelled? true} when the job ended.
+         The writes and the end of the job commit together, so a crash leaves both or none.
          A request that cancels the job waits until this ends."
   [user-id id write! end-of]
   (jdbc/with-transaction [tx db/ds]
     (if (jdbc/execute-one! tx
           ["SELECT 1 FROM browser_jobs WHERE user_id = ? AND id = CAST(? AS uuid) AND state = 'running' FOR UPDATE"
            user-id id])
-      (let [result (write!)]
+      (let [result (write! tx)]
         (when (:success result) (write-end! tx user-id id (end-of result)))
         result)
       {:success false :cancelled? true :error "This job ended before it could save."})))
@@ -141,8 +154,8 @@
   nil)
 
 (defn- cancel-job!
-  "Cancel the job, if it still runs. Another process can have it. Its `commit!` then finds
-   that the job ended."
+  "Cancel the job, if it still runs. Another process can have it. Its next `beat!` or its
+   `commit!` then finds that the job ended."
   [user-id id]
   (if-let [cancel! (get @!live [user-id id])]
     (cancel!)
@@ -160,7 +173,7 @@
   []
   (json-response 400 {:error "bad-job"}))
 
-(defn- states
+(defn- refreshed-states!
   "The jobs of `ids` that started. A job that lost its process becomes `stopped` first."
   [user-id ids]
   (when-let [others (seq (remove #(contains? @!live [user-id %]) ids))]
@@ -176,7 +189,7 @@
 (defn answer
   "The answer of each route about the jobs `ids`."
   [user-id ids]
-  (json-response 200 {:jobs (if (seq ids) (states user-id ids) [])
+  (json-response 200 {:jobs (if (seq ids) (refreshed-states! user-id ids) [])
                       :credits (when (config/credits-enabled?) (db/get-credit-balance user-id))}))
 
 (defn with-job

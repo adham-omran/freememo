@@ -12,7 +12,6 @@
             [freememo.config :as config]
             [freememo.content-toolbar-helpers :as helpers]
             [freememo.db :as db]
-            [freememo.desktop-auth :as desktop-auth]
             [freememo.generation-queue :as queue]
             [freememo.openrouter :as openrouter]
             [freememo.settings :as settings]
@@ -262,7 +261,7 @@
         #(do (generate! user id topic)
              (await! called)
              (helpers/cancel-card-generation! helpers/card-gen-queue user topic)
-             (is (= "cancelled" (:state (job user id))))
+             (is (= "cancelled" (:state (ended user id))))
              (go!))))))
 
 (deftest a-cancel-reaches-the-job-of-another-process
@@ -276,6 +275,33 @@
              (is (= "cancelled" (:state (cancel! user id))))
              (go!)))
       (is (= [] (cards-of topic))))))
+
+(deftest a-cancel-in-another-process-stops-a-job-that-waits
+  (when (db-up?)
+    (let [user (user!) topic (topic! user "Cells") waits (new-id)
+          {:keys [model called calls go!]} (model-that-waits)]
+      (with-model model
+        #(do (dotimes [_ 3] (generate! user (new-id) (topic! user "Busy")))
+             (await! called)
+             (generate! user waits topic)
+             (one "UPDATE browser_jobs SET state = 'cancelled' WHERE id = ?::uuid RETURNING id" waits)
+             (jobs/beat!)
+             (go!)
+             (idle!)
+             (is (= 3 @calls) "the model gets no question for it"))))))
+
+(deftest the-cards-and-the-end-of-the-job-are-one-write
+  (when (db-up?)
+    (let [user (user!) topic (topic! user "Cells") id (new-id)
+          write-end! @#'jobs/write-end!]
+      (with-model cards-for
+        #(with-redefs [jobs/write-end! (fn [connectable user-id id end]
+                                         (when (= "done" (:state end)) (throw (ex-info "The database went away" {})))
+                                         (write-end! connectable user-id id end))]
+           (generate! user id topic)
+           (is (= "failed" (:state (ended user id))))
+           (idle!)))
+      (is (= [] (cards-of topic)) "a second start would add the cards again"))))
 
 ;; ── A server that restarts ─────────────────────────────────────────
 
