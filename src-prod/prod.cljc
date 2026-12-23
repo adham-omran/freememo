@@ -203,7 +203,7 @@
               :manifest-path "public/freememo/js/manifest.edn"})]
        (log/info (pr-str config))
        (log/info "Release Version" (config/release-version))
-       (log/info "browser app folder" (or (System/getenv "BROWSER_APP_DIR") "none, /app/ answers 404"))
+       (log/info "browser app folder" (or (browser-app/configured-dir) "none, /app/ answers 404"))
        (assert (string? (:hyperfiddle/electric-user-version config)))
 
        ;; Memory evidence for a kernel kill. First, so that boot is on record.
@@ -238,7 +238,7 @@
            (wrap-resource (:resources-path config))
            ;; /app/ is the browser app, from a folder on disk. It answers every path
            ;; under /app/, so the Electric page never answers for a missing file.
-           (browser-app/wrap-browser-app (System/getenv "BROWSER_APP_DIR"))
+           (browser-app/wrap-browser-app (browser-app/configured-dir))
            (wrap-vendor-cache-headers)
            (shell/wrap-hashed-bundle-cache-headers)
            (wrap-content-type {:mime-types shell/extra-mime-types})

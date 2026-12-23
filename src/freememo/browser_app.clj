@@ -89,6 +89,17 @@
       (contains? no-cache-files name) (no-cache-response file name)
       :else (immutable-response file name))))
 
+(defn configured-dir
+  "The folder that this server serves at `/app/`, or nil."
+  []
+  (System/getenv "BROWSER_APP_DIR"))
+
+(defn served?
+  "Whether `/app/` shows a page, so that a link to it works. A server can name a folder
+   that is still empty."
+  [dir]
+  (and (not (str/blank? dir)) (.isFile (io/file dir "index.html"))))
+
 (defn wrap-browser-app
   "Answer each path under `/app/` from the folder `dir`, and pass every other
    path to `handler`. With a nil `dir`, the server has no browser app. Then each

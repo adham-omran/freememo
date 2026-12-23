@@ -14,6 +14,7 @@
    [freememo.anki-connect-guide :refer [AnkiConnectGuide]]
    [freememo.forge-settings-section :refer [ForgeTokensSection]]
    [freememo.google-accounts-section :refer [GoogleAccountsSection]]
+   [freememo.browser-app-setting :refer [BrowserAppField]]
    [freememo.settings-group :as group]
    [freememo.zotero-client :as zc]
    [freememo.addon-downloads :as addon-downloads]
@@ -503,8 +504,8 @@
    {:key "Escape, then Tab" :desc "Leave a rich-text editor"}])
 
 (e/defn AccountSection
-  "Settings → Account: who is signed in, email updates, the export, and the
-   deployed build. What the account spends is on the Usage tab."
+  "Settings → Account: who is signed in, email updates, the browser app, the export,
+   and the deployed build. What the account spends is on the Usage tab."
   [user-id username]
   (e/client
     (dom/div
@@ -524,6 +525,7 @@
             (dom/text "Logout"))))
 
       (EmailUpdatesField user-id)
+      (BrowserAppField user-id)
 
       (ContactSupport user-id)
 
