@@ -1,7 +1,9 @@
 (ns freememo.client-failure-http
-  "HTTP boundary for fatal Electric client reports."
+  "HTTP boundary for the fatal reports of the Electric client and of the browser app
+   (the crash banner of `/app/`)."
   (:require
    [cheshire.core :as json]
+   [freememo.browser-sign-in :as browser-sign-in]
    [freememo.geo :as geo]
    [taoensso.telemere :as tel]))
 
@@ -61,13 +63,17 @@
     @accepted?))
 
 (defn handler
-  "Record a fatal browser failure after the Electric connection stops.
+  "Record a fatal browser failure after the Electric connection stops, or after the
+   program of the browser app stops.
 
-   Pre: the request uses the authenticated app session and form parameters.
+   Pre: the request uses the authenticated app session and form parameters. The browser
+        app syncs with a token and can outlive the session. A broken build cannot
+        read that token, so the cookie of the browser then names the account.
    Post: one bounded structured log is written unless rate limits reject it.
    Invariant: the payload contains no assistant or document content."
   [request]
-  (if-let [user-id (get-in request [:session :user-id])]
+  (if-let [user-id (or (get-in request [:session :user-id])
+                     (browser-sign-in/cookie-user-id request))]
     (let [params (:params request)
           report-bytes
           (reduce + 0
@@ -75,7 +81,8 @@
               (mapcat identity params)))]
       (if (> report-bytes max-report-bytes)
         (json-response 413 {:success false :error "Failure report is too large."})
-        (let [session-id (bounded-param params "session-id" 100)
+        (let [app (bounded-param params "app" 20)
+              session-id (bounded-param params "session-id" 100)
               message (bounded-param params "message" 2000)
               stack (bounded-param params "stack" 8000)
               termination (bounded-param params "termination" 40)
@@ -88,6 +95,7 @@
               {:level :error :id ::client-reactor-failure
                :data
                {:user-id user-id
+                :app app
                 :session-id session-id
                 :termination termination
                 :message message
@@ -105,6 +113,8 @@
                 :interactions (sanitized-interactions (get params "interactions"))
                 :remote-ip (geo/client-ip request)
                 :user-agent (get-in request [:headers "user-agent"])}}
-              "Electric client process failed"))
+              (if (= "browser" app)
+                "The program of the browser app failed"
+                "Electric client process failed")))
           (json-response 202 {:success true :accepted accepted?}))))
     (json-response 401 {:success false :error "Authentication required."})))

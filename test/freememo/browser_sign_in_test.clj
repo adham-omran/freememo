@@ -16,7 +16,8 @@
             [freememo.google-oauth :as google-oauth]
             [freememo.sync-server :as sync-server]
             [next.jdbc :as jdbc]
-            [next.jdbc.result-set :as rs])
+            [next.jdbc.result-set :as rs]
+            [taoensso.telemere :as tel])
   (:import (java.io ByteArrayInputStream)
            (java.sql Timestamp)
            (java.time Duration Instant)))
@@ -117,6 +118,36 @@
            "curl/8.15.0" "Browser"
            nil "Browser"}]
     (is (= name (browser/browser-name agent)))))
+
+;; ── The report of a page that stopped ─────────────────────────────
+
+(deftest a-browser-with-no-web-session-can-report-that-the-browser-app-stopped
+  (let [report (fn [cookie]
+                 (tel/with-signals false true
+                   (api/api-routes
+                     {:request-method :post :uri "/api/client-reactor-failure" :session {}
+                      :cookies (if cookie {browser/cookie-name {:value cookie}} {})
+                      :params {"app" "browser" "termination" "no-start" "message" "refused"}})))
+        users (fn [{:keys [signals]}]
+                (map #(get-in % [:data :user-id])
+                  (filter #(= :freememo.client-failure-http/client-reactor-failure (:id %)) signals)))]
+    (testing "with no cookie, the server does not know the browser and writes nothing"
+      (let [answer (report nil)]
+        (is (= 401 (:status (:value answer))))
+        (is (empty? (users answer)))))
+    (when (db-up?)
+      (let [user (user!)
+            cookie (cookie-of (sign-in! user))
+            forged (str/replace cookie #"\..*" (str "." (apply str (repeat 32 "0"))))]
+        (testing "the cookie names the account in the log"
+          (let [answer (report cookie)]
+            (is (= 202 (:status (:value answer))))
+            (is (= [(:id user)] (users answer)))))
+        (testing "a cookie with another hash names no account"
+          (is (= 401 (:status (:value (report forged))))))
+        (testing "the cookie of a sign-in that ended names no account"
+          (one "UPDATE desktop_tokens SET revoked_at = now() WHERE user_id = ? RETURNING id" (:id user))
+          (is (= 401 (:status (:value (report cookie))))))))))
 
 ;; ── The license ────────────────────────────────────────────────────
 

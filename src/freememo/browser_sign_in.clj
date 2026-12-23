@@ -74,14 +74,23 @@
   (commands/bump-channels! user-id #{:desktop-mutations}))
 
 (defn- old-sign-in
-  "The sign-in that the cookie of `request` names, or nil: {:user_id :id :used_ms}.
-   `:used_ms` is its last use, or nil. The sign-in can be revoked."
+  "The sign-in that the cookie of `request` names, or nil: {:user_id :id :used_ms :revoked}.
+   `:used_ms` is its last use, or nil."
   [request]
   (when-let [[_ id proof] (re-matches #"(\d{1,18})\.([0-9a-f]{32})"
                             (str (get-in request [:cookies cookie-name :value])))]
-    (jdbc/execute-one! db/ds ["SELECT id, user_id, (extract(epoch FROM last_used_at) * 1000)::bigint AS used_ms
+    (jdbc/execute-one! db/ds ["SELECT id, user_id, (extract(epoch FROM last_used_at) * 1000)::bigint AS used_ms,
+                                      revoked_at IS NOT NULL AS revoked
                                FROM desktop_tokens WHERE id = ? AND kind = 'web' AND left(token_hash, 32) = ?"
                               (parse-long id) proof] opts)))
+
+(defn cookie-user-id
+  "The account of the sign-in that the cookie of `request` names, or nil. A sign-in
+   that ended gives nil. It is for the crash report only (`client-failure-http`), and
+   it gives no right to read or to change data."
+  [request]
+  (let [{:keys [user_id revoked]} (old-sign-in request)]
+    (when-not revoked user_id)))
 
 (defn- no-session
   "The 401 answer for a browser with no web session. `old` is the sign-in of a copy

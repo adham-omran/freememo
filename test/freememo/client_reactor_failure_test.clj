@@ -3,7 +3,8 @@
   (:require
    [cheshire.core :as json]
    [clojure.test :refer [deftest is testing]]
-   [freememo.client-failure-http :as client-failure-http]))
+   [freememo.client-failure-http :as client-failure-http]
+   [taoensso.telemere :as tel]))
 
 (defn- report-request [session-id overrides]
   {:session {:user-id 91}
@@ -43,6 +44,27 @@
             (client-failure-http/handler
               (report-request (str (random-uuid))
                 {"stack" (apply str (repeat 17000 "x"))})))))))
+
+(defn- logged
+  "The one log signal of a report with `overrides`, as [id message data]."
+  [overrides]
+  (let [{:keys [signals]} (tel/with-signals false true
+                            (client-failure-http/handler (report-request (str (random-uuid)) overrides)))
+        [signal & more] (filter #(= ::client-failure-http/client-reactor-failure (:id %)) signals)]
+    (is (nil? more))
+    [(force (:msg_ signal)) (:data signal)]))
+
+(deftest the-log-says-which-app-stopped
+  (let [[message data] (logged {})]
+    (is (= "Electric client process failed" message))
+    (is (= "" (:app data))))
+  (let [[message data] (logged {"app" "browser" "termination" "no-start"
+                                "message" "loadModule returned status -17 (TypeError)"
+                                "client-version" "an-archive-hash"})]
+    (is (= "The program of the browser app failed" message))
+    (is (= {:user-id 91 :app "browser" :termination "no-start" :client-version "an-archive-hash"
+            :message "loadModule returned status -17 (TypeError)"}
+           (select-keys data [:user-id :app :termination :client-version :message])))))
 
 (deftest recent-interactions-are-sanitized
   (is (= [{:kind "assistant" :detail {:action "submit"}}]
