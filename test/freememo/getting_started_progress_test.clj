@@ -8,7 +8,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
-            [freememo.db :as db]))
+            [freememo.db :as db]
+            [freememo.synced-row :refer [desktop-id insert-synced!]]))
 
 (defn- db-up? []
   (try (jdbc/execute-one! db/ds ["SELECT 1"]) true (catch Exception _ false)))
@@ -100,3 +101,79 @@
             (is (not (:carded? p)))
             (is (nil? (:pdf-id targets)))
             (is (nil? (:carded-root-id targets))))))))
+
+(def ^:private day (* 24 60))
+
+(deftest ^:db an-old-desktop-topic-is-not-the-newest
+  (if-not (db-up?)
+    (println "SKIP an-old-desktop-topic-is-not-the-newest — no database")
+    (do (db/setup-schema)
+        (doseq [[target attrs] {:text-topic-id {:kind "basic" :content_text "Text"}
+                                :extract-id {:kind "basic" :content_text "Text" :is_extract true}
+                                :pdf-id {:kind "pdf"}}]
+          (testing target
+            (let [uid (new-user!)
+                  topic (assoc attrs :user_id uid :title "Topic")]
+              (insert-synced! "topics" (assoc topic :id (desktop-id)) (* 30 day) 0)
+              (let [today (insert-synced! "topics" topic 10 0)]
+                (is (= today (target (db/get-getting-started-targets uid)))))))))))
+
+(deftest ^:db an-old-desktop-card-is-not-the-newest
+  (if-not (db-up?)
+    (println "SKIP an-old-desktop-card-is-not-the-newest — no database")
+    (do (db/setup-schema)
+        (let [uid (new-user!)
+              new-root! #(new-topic! {:user-id uid :kind "epub" :title %})
+              ;; The document of the new card is the older one, so only the
+              ;; time of the card can pick it.
+              today-root (new-root! "Card from today")
+              old-root (new-root! "Card from last month")
+              card (fn [root-id] {:topic_id root-id :root_topic_id root-id :kind "basic"
+                                  :question "Q" :answer "A"})]
+          (insert-synced! "flashcards" (assoc (card old-root) :id (desktop-id)) (* 30 day) 0)
+          (insert-synced! "flashcards" (card today-root) 10 0)
+          (is (= today-root (:carded-root-id (db/get-getting-started-targets uid))))))))
+
+(deftest ^:db the-newest-topic-is-the-one-made-last
+  (if-not (db-up?)
+    (println "SKIP the-newest-topic-is-the-one-made-last — no database")
+    (do (db/setup-schema)
+        (let [;; Each topic is [minutes ago, zone hours, options for insert-synced!].
+              ;; Returns the index of the topic that is the target.
+              newest (fn [& topics]
+                       (let [uid (new-user!)
+                             ids (mapv (fn [[minutes-ago zone-hours & opts]]
+                                         (apply insert-synced! "topics"
+                                           (cond-> {:user_id uid :kind "basic" :title "Topic"
+                                                    :content_text "Text"}
+                                             (:desktop? (apply hash-map opts)) (assoc :id (desktop-id)))
+                                           minutes-ago zone-hours opts))
+                                   topics)]
+                         (.indexOf ^java.util.List ids
+                           (:text-topic-id (db/get-getting-started-targets uid)))))]
+          (testing "a desktop east of the server made a topic an hour before the server did"
+            (is (= 1 (newest [120 3 :desktop? true] [60 0]))))
+          (testing "a later write to an old topic does not make it new"
+            (is (= 1 (newest [(* 30 day) 0 :desktop? true :changed-minutes-ago 0] [10 0])))
+            (is (= 1 (newest [120 0 :changed-minutes-ago 0] [60 0 :changed-minutes-ago 30]))))
+          (testing "a topic from before sync has no true mtime, and keeps its own time"
+            (is (= 1 (newest [(* 30 day) 0] [10 0 :before-sync? true])))
+            (is (= 0 (newest [10 0 :before-sync? true]
+                       [(* 30 day) 0 :before-sync? true]))))))))
+
+(deftest ^:db topics-of-one-import-and-one-peer-fall-back-to-the-id
+  (if-not (db-up?)
+    (println "SKIP topics-of-one-import-and-one-peer-fall-back-to-the-id — no database")
+    (do (db/setup-schema)
+        (let [uid (new-user!)
+              root (new-topic! {:user-id uid :kind "pdf" :title "Paper"})
+              ;; One transaction gives all its rows the same created_at.
+              pages (jdbc/with-transaction [tx db/ds]
+                      (mapv #(:topics/id (db/insert-topic! tx {:user-id uid :kind "basic" :title "Page"
+                                                               :parent-id root :page-number %
+                                                               :content "<p>Page text</p>"}))
+                        [1 2 3]))]
+          (is (= (peek pages) (:text-topic-id (db/get-getting-started-targets uid))))
+          (testing "also after a later write to the first page"
+            (one "UPDATE topics SET last_review_at = now() WHERE id = ? RETURNING id" (first pages))
+            (is (= (peek pages) (:text-topic-id (db/get-getting-started-targets uid)))))))))

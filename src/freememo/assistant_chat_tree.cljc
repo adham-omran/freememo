@@ -19,7 +19,8 @@
    A chat map here carries :id, :parent-id and :fork-message-id. The path also
    reads :fork-chat-id, the chat that holds the fork message: the parent, or
    an ancestor of it when the fork is at a row the parent inherited. The
-   branch and history functions also read :title, :excluded? and :label."
+   branch and history functions also read :fork-position, :title, :excluded?
+   and :label."
   (:require [clojure.string :as str]))
 
 (defn- path-to
@@ -52,11 +53,24 @@
       (path-to chats parent-id fork-message-id fork-chat-id)
       [])))
 
+(defn fork-position
+  "The position of a fork in its parent's transcript, as a value that sorts
+   among the positions of its siblings. `row` is a chat row of the database.
+
+   :fork_level comes first, because each chat counts its own positions. It is 0
+   when the parent holds the fork message, and -1 when the parent's parent holds
+   it. So a fork at an inherited row comes before a fork at a row of the parent.
+   Then comes the position of the fork message in its chat, (ord, id)."
+  [{:keys [fork_level fork_ord fork_message_id]}]
+  (when fork_message_id
+    [fork_level fork_ord fork_message_id]))
+
 (defn fork-order
-  "Sort chats by fork message id, then by chat id. This is the order of
-   branches in a request and of children in the history view (§4.4.2)."
+  "Sort sibling chats by :fork-position. This is the order of branches in a
+   request and of children in the history view (§4.4.2). The chat id only keeps
+   the forks of one message in a stable order."
   [chats]
-  (sort-by (juxt :fork-message-id :id) chats))
+  (sort-by (juxt :fork-position :id) chats))
 
 (defn children-index
   "parent id → that parent's children in `fork-order`."

@@ -36,16 +36,17 @@
 
 (defn- trail-key
   "Done roots first, by done time with an unrecorded time first, then the
-   `next` root, then `open` roots. The id breaks ties, and is the order the
-   tutor added roots in."
+   `next` root, then `open` roots."
   [root]
   (let [state (root-state root)]
     [(case state "learned" 0 "known" 0 "next" 1 2)
-     (done-time root)
-     (:id root)]))
+     (done-time root)]))
 
 (defn trail
-  "`roots` in the order of the trail (§4.3.2)."
+  "`roots` in the order of the trail (§4.3.2).
+   Pre:  `roots` is in the order the tutor added them, as `db/question-roots`
+         gives it. An id does not give that order (.claude/rules/synced-ids.md).
+   Post: roots with equal keys keep the order of `roots`: the sort is stable."
   [roots]
   (vec (sort-by trail-key roots)))
 

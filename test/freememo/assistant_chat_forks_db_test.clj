@@ -125,8 +125,11 @@
   (mapv (fn [m] [(:assistant_messages/role m) (:assistant_messages/content m)])
     (db/get-assistant-messages chat-id)))
 
-(defn- latest-run [user-id chat-id]
-  (last (db/get-assistant-runs-for-chat user-id chat-id)))
+(defn- latest-run
+  "The run of the chat's newest answer. The list puts the compactions after the
+   answers, so its last run can be a compaction."
+  [user-id chat-id]
+  (last (filter #(= "answer" (:kind %)) (db/get-assistant-runs-for-chat user-id chat-id))))
 
 (defn- branch-headers [request]
   (into []

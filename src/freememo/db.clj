@@ -4504,6 +4504,48 @@
    the same zone converts them back."
   "(extract(epoch FROM (%s AT TIME ZONE current_setting('TimeZone'))) * 1000)::bigint")
 
+(def assistant-chat-activity-column
+  "The column :activity_ms of a chat `c`: the time of its last activity, in
+   epoch milliseconds. Every list of chats orders by it, newest first.
+
+   updated_at and created_at have no zone. A desktop stores its own local time
+   there, so another peer reads them wrong by the difference of the two zones.
+   The `mtime` of a message has a zone, and the peer that wrote the message set
+   it (`freememo.sync-schema`). So the newest `mtime` of the chat's messages is
+   the activity. The last message by position is not always the newest, because
+   two peers can add to one chat while they are apart.
+
+   Some `mtime` values are far from the activity. The backfill of `ord` and an
+   account import write all the messages again. A row that is older than sync
+   has the default, 1970. A zone is at most 14 hours from UTC, and a run can end
+   some minutes after updated_at. So a gap of more than 15 hours is not a zone,
+   and updated_at is then the better time.
+
+   The `mtime` of the chat is not activity: a rename, a pin and an open move it."
+  "(SELECT extract(epoch FROM
+             CASE WHEN written.t BETWEEN stored.t - interval '15 hours'
+                                     AND stored.t + interval '15 hours'
+                  THEN written.t ELSE stored.t END) * 1000
+      FROM (SELECT coalesce(c.updated_at, c.created_at)
+                     AT TIME ZONE current_setting('TimeZone') AS t) stored,
+           (SELECT max(m.mtime) AS t FROM assistant_messages m
+             WHERE m.chat_id = c.id) written)::bigint AS activity_ms")
+
+(def assistant-chat-fork-columns
+  "The columns that `assistant-chat-tree/fork-position` reads, for a chat `c`
+   and its fork message `fm`. :fork_level counts down from the parent to the
+   chat that holds the fork message. The walk stops there, so a fork at a row
+   of its parent reads one chat. Both are NULL on a root chat."
+  "fm.ord AS fork_ord,
+   (WITH RECURSIVE up AS (
+      SELECT p.id, p.parent_chat_id, 0 AS level
+        FROM assistant_chats p WHERE p.id = c.parent_chat_id
+      UNION ALL
+      SELECT p.id, p.parent_chat_id, up.level - 1
+        FROM assistant_chats p JOIN up ON p.id = up.parent_chat_id
+       WHERE up.id <> fm.chat_id)
+    SELECT min(level) FROM up) AS fork_level")
+
 (defn get-assistant-chats
   "Live chats for (user-id, root-topic-id), newest activity first, without bodies.
    :mode and :web_search ride along so the panel reads the active chat's
@@ -4512,21 +4554,21 @@
    epoch milliseconds. No TIMESTAMP value is returned, so none crosses the wire."
   [user-id root-topic-id]
   (jdbc/execute! ds
-    [(str "SELECT id, title, mode, web_search, parent_chat_id, fork_message_id, "
-       "excluded_at IS NOT NULL AS excluded, "
-       (format local-epoch-ms-sql "coalesce(updated_at, created_at)") " AS activity_ms, "
-       (format local-epoch-ms-sql "pinned_at") " AS pinned_ms "
-       "FROM assistant_chats "
-       "WHERE user_id = ? AND root_topic_id = ? AND staged_delete_id IS NULL "
-       "ORDER BY coalesce(updated_at, created_at) DESC, id DESC")
+    [(str "SELECT c.id, c.title, c.mode, c.web_search, c.parent_chat_id, c.fork_message_id, "
+       "c.excluded_at IS NOT NULL AS excluded, "
+       assistant-chat-activity-column ", "
+       (format local-epoch-ms-sql "c.pinned_at") " AS pinned_ms "
+       "FROM assistant_chats c "
+       "WHERE c.user_id = ? AND c.root_topic_id = ? AND c.staged_delete_id IS NULL "
+       "ORDER BY activity_ms DESC, c.id DESC")
      user-id root-topic-id]
     {:builder-fn rs/as-unqualified-maps}))
 
 (defn get-assistant-chat-descendants
   "The live descendants of the owned chat `chat-id`, without the chat itself.
    A staged chat and everything under it is absent.
-   Post: unqualified rows {:id :parent_chat_id :fork_message_id :title
-         :excluded :activity_ms}, in no order."
+   Post: unqualified rows {:id :parent_chat_id :fork_message_id :fork_ord
+         :fork_level :title :excluded :activity_ms}, in no order."
   [user-id chat-id]
   (jdbc/execute! ds
     [(str "WITH RECURSIVE sub AS (
@@ -4537,9 +4579,9 @@
               WHERE c.staged_delete_id IS NULL)
            SELECT c.id, c.parent_chat_id, c.fork_message_id, c.title,
                   c.excluded_at IS NOT NULL AS excluded, "
-       (format local-epoch-ms-sql "coalesce(c.updated_at, c.created_at)")
-       " AS activity_ms
-           FROM assistant_chats c JOIN sub ON sub.id = c.id")
+       assistant-chat-fork-columns ", " assistant-chat-activity-column "
+           FROM assistant_chats c JOIN sub ON sub.id = c.id
+           LEFT JOIN assistant_messages fm ON fm.id = c.fork_message_id")
      chat-id user-id]
     {:builder-fn rs/as-unqualified-maps}))
 
@@ -5027,10 +5069,13 @@
     {:builder-fn rs/as-unqualified-maps}))
 
 (defn get-cited-assistant-evidence-for-chat
-  "The retained evidence of an owned chat that its answers cite, ordered by run
-   and insertion. A row is cited when its key is in an evidence token of its
-   run's response text, such as `[evidence:E1]` or `[evidence:E1, E2]`. These
-   are the forms `assistant/evidence-token-pattern` matches. A `strpos` for
+  "The retained evidence of an owned chat that its answers cite, in the order of
+   the answers. One peer writes a run's evidence in one insert, so the evidence
+   id orders the rows of one run.
+
+   A row is cited when its key is in an evidence token of its run's response
+   text, such as `[evidence:E1]` or `[evidence:E1, E2]`. These are the forms
+   `assistant/evidence-token-pattern` matches. A `strpos` for
    `[evidence:<key>]` missed every key of a grouped token, so those citations
    rendered as raw text.
 
@@ -5044,85 +5089,124 @@
     [(str "SELECT e.*, r.run_uuid FROM assistant_evidence e "
        "JOIN assistant_runs r ON r.id = e.run_id "
        "JOIN assistant_chats c ON c.id = r.chat_id "
+       "LEFT JOIN assistant_messages m ON m.id = r.assistant_message_id "
        "WHERE c.user_id = ? AND c.id = ? "
        "AND strpos(r.response_text, e.citation_key) > 0 "
        "AND r.response_text ~ (? || e.citation_key || ?) "
-       "ORDER BY r.id, e.id")
+       "ORDER BY m.ord NULLS LAST, m.id, r.id, e.id")
      user-id chat-id
      "\\[evidence:[^]]*(?<![A-Za-z0-9_-])"
      "(?![A-Za-z0-9_-])[^]]*\\]"]
     {:builder-fn rs/as-unqualified-maps}))
 
+(def ^:private chat-runs-from-sql
+  "The runs `r` of an owned chat: the answers oldest first, then the
+   compactions. Params: user id, chat id. A run's position is the position of
+   its answer message, because a run id does not follow time in a chat that
+   sync filled (plans/assistant-message-order.md). A compaction has no answer
+   message, so the join is outer and only the run id orders the compactions."
+  "FROM assistant_runs r
+     JOIN assistant_chats c ON c.id = r.chat_id
+     LEFT JOIN assistant_messages m ON m.id = r.assistant_message_id
+    WHERE c.user_id = ? AND c.id = ?
+    ORDER BY m.ord NULLS LAST, m.id, r.id")
+
 (defn get-assistant-runs-for-chat
-  "Runs for an owned chat, oldest first, with parsed snapshots."
+  "Runs for an owned chat, with parsed snapshots: the answers oldest first,
+   then the compactions."
   [user-id chat-id]
   (mapv #(-> %
            (update :request_snapshot pgobject->clj)
            (update :source_snapshot pgobject->clj))
     (jdbc/execute! ds
-      [(str "SELECT r.* FROM assistant_runs r JOIN assistant_chats c ON c.id = r.chat_id "
-         "WHERE c.user_id = ? AND c.id = ? ORDER BY r.id")
-       user-id chat-id]
+      [(str "SELECT r.* " chat-runs-from-sql) user-id chat-id]
       {:builder-fn rs/as-unqualified-maps})))
 
 (defn get-assistant-run-summaries-for-chat
-  "Run fields needed by the transcript. Large snapshots stay server-side until
-   the owner opens the details modal."
+  "Run fields needed by the transcript, in the order of
+   `get-assistant-runs-for-chat`. Large snapshots stay server-side until the
+   owner opens the details modal."
   [user-id chat-id]
   (jdbc/execute! ds
     [(str "SELECT r.id, r.run_uuid, r.chat_id, r.kind, r.status, "
        "r.user_message_id, r.assistant_message_id, r.retry_of_run_uuid, "
        "r.response_text, r.error_text, r.notice, r.created_at, r.started_at, "
        "r.first_token_at, r.stopped_at, r.completed_at, r.failed_at "
-       "FROM assistant_runs r JOIN assistant_chats c ON c.id = r.chat_id "
-       "WHERE c.user_id = ? AND c.id = ? ORDER BY r.id")
+       chat-runs-from-sql)
      user-id chat-id]
     {:builder-fn rs/as-unqualified-maps}))
 
+(def ^:private checkpoints-sql
+  "The checkpoints `cp` of an owned chat. Params: chat id, user id. A query
+   adds its own WHERE and ORDER BY.
+
+   A checkpoint's position is the position of `m`, the last message it covers:
+   (line.depth DESC, m.ord, m.id). `line` is the chat and its ancestors, and
+   the chat itself has depth 0. Each chat has its own `ord`, so the depth comes
+   first. The root's rows are the oldest. A message outside `line` gives a NULL
+   depth. DESC puts it first and ASC puts it last, so it is the oldest in both
+   directions. A checkpoint id does not follow time in a chat that sync filled,
+   so it only breaks a tie (plans/assistant-message-order.md)."
+  "WITH RECURSIVE line AS (
+     SELECT id, parent_chat_id, user_id, 0 AS depth
+       FROM assistant_chats WHERE id = ? AND user_id = ?
+     UNION ALL
+     SELECT c.id, c.parent_chat_id, c.user_id, line.depth + 1
+       FROM assistant_chats c JOIN line ON c.id = line.parent_chat_id
+      WHERE c.user_id = line.user_id)
+   SELECT cp.*, r.run_uuid
+     FROM assistant_checkpoints cp
+     JOIN line chat ON chat.id = cp.chat_id AND chat.depth = 0
+     JOIN assistant_runs r ON r.id = cp.run_id
+     JOIN assistant_messages m ON m.id = cp.covered_through_message_id
+     LEFT JOIN line ON line.id = m.chat_id ")
+
 (defn get-assistant-checkpoints
-  "Completed checkpoints for an owned chat, oldest first."
+  "Completed checkpoints for an owned chat, oldest first by position. A fork's
+   `inherited` checkpoints come before its `own` ones."
   [user-id chat-id]
   (jdbc/execute! ds
-    [(str "SELECT cp.*, r.run_uuid FROM assistant_checkpoints cp "
-       "JOIN assistant_runs r ON r.id = cp.run_id "
-       "JOIN assistant_chats c ON c.id = cp.chat_id "
-       "WHERE c.user_id = ? AND c.id = ? ORDER BY cp.id")
-     user-id chat-id]
+    [(str checkpoints-sql "ORDER BY line.depth DESC, m.ord, m.id, cp.id")
+     chat-id user-id]
     {:builder-fn rs/as-unqualified-maps}))
 
 (defn latest-assistant-checkpoint
-  "The newest completed checkpoint of `scope` for an owned chat, or nil.
-   `scope` is \"own\" (the chat's own rows) or \"inherited\" (the rows a fork
-   inherited), plans/assistant-chat-forks.md §4.1.2."
+  "The completed checkpoint of `scope` that covers the most of an owned chat,
+   or nil. `scope` is \"own\" (the chat's own rows) or \"inherited\" (the rows a
+   fork inherited), plans/assistant-chat-forks.md §4.1.2."
   [user-id chat-id scope]
   (jdbc/execute-one! ds
-    [(str "SELECT cp.*, r.run_uuid FROM assistant_checkpoints cp "
-       "JOIN assistant_runs r ON r.id = cp.run_id "
-       "JOIN assistant_chats c ON c.id = cp.chat_id "
-       "WHERE c.user_id = ? AND c.id = ? AND cp.scope = ? "
-       "ORDER BY cp.id DESC LIMIT 1")
-     user-id chat-id scope]
+    [(str checkpoints-sql
+       "WHERE cp.scope = ? "
+       "ORDER BY line.depth, m.ord DESC, m.id DESC, cp.id DESC LIMIT 1")
+     chat-id user-id scope]
     {:builder-fn rs/as-unqualified-maps}))
 
 (defn get-assistant-checkpoints-made-for
   "Checkpoints of OTHER chats that were compacted for an answer in the owned
-   chat `chat-id` (§4.1.3, §4.5.5), oldest first.
+   chat `chat-id` (§4.1.3, §4.5.5), oldest first by their place in it.
    Post: each row also carries :chat_title, the compacted chat's title, and
          :after_message_id, the newest message of `chat-id` written before the
-         checkpoint, or nil. That id places the row in `chat-id`'s transcript."
+         checkpoint, or nil. That id places the row in `chat-id`'s transcript.
+         At one place, each compacted chat's rows are together, in the order
+         of the last message they cover. Positions of two chats do not
+         compare, so the smallest checkpoint id orders the chats."
   [user-id chat-id]
   (jdbc/execute! ds
-    [(str "SELECT cp.*, r.run_uuid, src.title AS chat_title, "
-       "(SELECT m.id FROM assistant_messages m "
-       "  WHERE m.chat_id = cp.for_chat_id AND m.created_at <= cp.created_at "
-       "  ORDER BY m.ord DESC, m.id DESC LIMIT 1) "
-       "  AS after_message_id "
-       "FROM assistant_checkpoints cp "
-       "JOIN assistant_runs r ON r.id = cp.run_id "
-       "JOIN assistant_chats src ON src.id = cp.chat_id "
-       "JOIN assistant_chats c ON c.id = cp.for_chat_id "
-       "WHERE c.user_id = ? AND c.id = ? AND cp.chat_id <> cp.for_chat_id "
-       "ORDER BY cp.id")
+    ["SELECT cp.*, r.run_uuid, src.title AS chat_title, place.id AS after_message_id
+        FROM assistant_checkpoints cp
+        JOIN assistant_runs r ON r.id = cp.run_id
+        JOIN assistant_chats src ON src.id = cp.chat_id
+        JOIN assistant_chats c ON c.id = cp.for_chat_id
+        JOIN assistant_messages covered ON covered.id = cp.covered_through_message_id
+        LEFT JOIN LATERAL
+             (SELECT m.id, m.ord FROM assistant_messages m
+               WHERE m.chat_id = cp.for_chat_id AND m.created_at <= cp.created_at
+               ORDER BY m.ord DESC, m.id DESC LIMIT 1) place ON true
+       WHERE c.user_id = ? AND c.id = ? AND cp.chat_id <> cp.for_chat_id
+       ORDER BY place.ord NULLS FIRST, place.id,
+                min(cp.id) OVER (PARTITION BY place.id, cp.chat_id),
+                covered.ord, covered.id, cp.id"
      user-id chat-id]
     {:builder-fn rs/as-unqualified-maps}))
 
@@ -10274,6 +10358,23 @@
      :reviewed? (boolean (:has_reviewed row))
      :anki-pushed? (boolean (:has_anki_pushed row))}))
 
+(defn made-at-sql
+  "SQL for the time that a peer made the row `alias` of a synced table, with a zone.
+
+   `created_at` has no zone. A desktop stores its own local time there, so
+   another peer reads it wrong by the difference of the two zones. `mtime` has
+   a zone (`freememo.sync-schema`), but each write moves it. A write cannot come
+   before the creation. So a `created_at` later than `mtime` is a zone error,
+   and `mtime` is the better time. A row that is older than sync has the default
+   `mtime`, 1970, which says nothing.
+
+   Limit: two zone errors stay, each at most the difference of the two zones.
+   The row of a peer to the west of the reader looks older than it is. The row
+   of a peer to the east looks newer than it is after a later write."
+  [alias]
+  (str "LEAST(" alias ".created_at AT TIME ZONE current_setting('TimeZone'), "
+    "NULLIF(" alias ".mtime, 'epoch'))"))
+
 (defn get-getting-started-targets
   "The topics a getting-started \"Show me\" opens, from one round trip (§7).
 
@@ -10283,30 +10384,29 @@
 
    Pre : `user-id` is a users.id.
    Post: each key is a topic id or nil. Every topic is the user's and not
-         staged for deletion, and the highest id wins.
+         staged for deletion, and the newest wins. A synced id is not a time
+         (.claude/rules/synced-ids.md), so it only breaks a tie.
          :text-topic-id  a topic with text, pages included (1.5)
          :extract-id     an `is_extract` topic with text
          :pdf-id         a `pdf` root
          :carded-root-id the root of the newest flashcard"
   [user-id]
-  (let [row (jdbc/execute-one! ds
-              ["SELECT
-                  (SELECT id FROM topics
-                   WHERE user_id = ? AND staged_delete_id IS NULL
-                     AND content_preview <> ''
-                   ORDER BY id DESC LIMIT 1) AS text_topic_id,
-                  (SELECT id FROM topics
-                   WHERE user_id = ? AND staged_delete_id IS NULL
-                     AND is_extract AND content_preview <> ''
-                   ORDER BY id DESC LIMIT 1) AS extract_id,
-                  (SELECT id FROM topics
-                   WHERE user_id = ? AND staged_delete_id IS NULL
-                     AND parent_id IS NULL AND kind = 'pdf'
-                   ORDER BY id DESC LIMIT 1) AS pdf_id,
+  (let [newest-first (fn [alias]
+                       (str " ORDER BY " (made-at-sql alias) " DESC NULLS LAST, " alias ".id DESC LIMIT 1"))
+        row (jdbc/execute-one! ds
+              [(str "SELECT
+                  (SELECT t.id FROM topics t
+                   WHERE t.user_id = ? AND t.staged_delete_id IS NULL
+                     AND t.content_preview <> ''" (newest-first "t") ") AS text_topic_id,
+                  (SELECT t.id FROM topics t
+                   WHERE t.user_id = ? AND t.staged_delete_id IS NULL
+                     AND t.is_extract AND t.content_preview <> ''" (newest-first "t") ") AS extract_id,
+                  (SELECT t.id FROM topics t
+                   WHERE t.user_id = ? AND t.staged_delete_id IS NULL
+                     AND t.parent_id IS NULL AND t.kind = 'pdf'" (newest-first "t") ") AS pdf_id,
                   (SELECT f.root_topic_id FROM flashcards f
                    JOIN topics r ON r.id = f.root_topic_id
-                   WHERE r.user_id = ? AND r.staged_delete_id IS NULL
-                   ORDER BY f.id DESC LIMIT 1) AS carded_root_id"
+                   WHERE r.user_id = ? AND r.staged_delete_id IS NULL" (newest-first "f") ") AS carded_root_id")
                user-id user-id user-id user-id])]
     {:text-topic-id (:text_topic_id row)
      :extract-id (:extract_id row)
@@ -13440,37 +13540,41 @@
    Post: at most `limit` rows {:id :label}. Each is a live file with stored
          source in the NEWEST live commit of a live repository. `:label` is
          `<repo title>/<repo_path>` and contains `needle`. Newest repository
-         first, then shallower paths first, then by path.
+         first, then shallower paths first, then by path. Newest is by
+         `made-at-sql`, the time of the import: no column holds the git time
+         of a commit. A synced id is not a time, so it only breaks a tie.
    Invariant: one statement. The walk visits only `dir` and `code` nodes under
          those commits, so it never reads an older commit or a learner's
          extract. The label the picker shows is the string the needle matched."
   [user-id needle limit]
   (jdbc/execute! ds
-    ["WITH RECURSIVE newest AS (
+    [(str "WITH RECURSIVE newest AS (
         SELECT DISTINCT ON (r.id) c.id, r.id AS repo_id,
-               coalesce(r.title, 'Untitled') AS repo_title
+               coalesce(r.title, 'Untitled') AS repo_title,
+               " (made-at-sql "r") " AS repo_made_at
           FROM topics r JOIN topics c ON c.parent_id = r.id
          WHERE r.user_id = ? AND r.parent_id IS NULL AND r.kind = 'repo'
            AND r.staged_delete_id IS NULL
            AND c.kind = 'commit' AND c.staged_delete_id IS NULL
-         ORDER BY r.id, c.id DESC),
+         ORDER BY r.id, " (made-at-sql "c") " DESC NULLS LAST, c.id DESC),
       sub AS (
-        SELECT id, repo_id, repo_title FROM newest
+        SELECT id, repo_id, repo_title, repo_made_at FROM newest
         UNION ALL
-        SELECT t.id, sub.repo_id, sub.repo_title
+        SELECT t.id, sub.repo_id, sub.repo_title, sub.repo_made_at
           FROM topics t JOIN sub ON t.parent_id = sub.id
          WHERE t.kind IN ('dir', 'code') AND t.staged_delete_id IS NULL),
       files AS (
-        SELECT t.id, sub.repo_id, t.repo_path, sub.repo_title || '/' || t.repo_path AS label
+        SELECT t.id, sub.repo_id, sub.repo_made_at, t.repo_path,
+               sub.repo_title || '/' || t.repo_path AS label
           FROM sub JOIN topics t ON t.id = sub.id
          WHERE t.kind = 'code' AND t.repo_path IS NOT NULL
            AND EXISTS (SELECT 1 FROM topic_code tc WHERE tc.topic_id = t.id))
       SELECT id, label FROM files
        WHERE strpos(lower(label), ?) > 0
-       ORDER BY repo_id DESC,
+       ORDER BY repo_made_at DESC NULLS LAST, repo_id DESC,
                 length(repo_path) - length(replace(repo_path, '/', '')),
                 repo_path
-       LIMIT ?"
+       LIMIT ?")
      user-id needle limit]
     {:builder-fn rs/as-unqualified-maps}))
 
@@ -14730,13 +14834,17 @@
    `new-ids` nil compares every pair — the user-invoked sweep. A non-empty
    collection restricts to (pre-existing × new), which is what the automatic
    post-distill sweep wants: same-run pair behaviour is unmeasured, and this is
-   the comparison the 234 labelled pairs actually cover. An empty (non-nil)
-   collection is a no-op.
+   the comparison the 234 labelled pairs actually cover. The new fact can be on
+   either side of the pair, because a sync can bring a later fact before the sweep
+   starts. An empty (non-nil) collection is a no-op.
 
-   Invariant: `dup_id` is always the LATER-inserted fact of the pair, because
-   kg_facts.id is SERIAL and the join is `a.id < b.id`. Callers mark `dup_id` and
-   keep `keep_id`, so the earlier provenance and any questions already grounded on
-   it survive.
+   Invariant: `dup_id` is always the LATER-made fact of the pair, by
+   `made-at-sql`, and the id breaks a tie. An id alone does not give the order,
+   because a desktop issues larger ids than the server. A fact for which
+   `made-at-sql` is NULL counts as the earliest. The order is total, so each
+   unordered pair appears once. Callers mark `dup_id` and keep `keep_id`, so the
+   earlier provenance and any questions already grounded on it survive.
+   `made-at-sql` states the limit for peers in two zones.
    Pre:  graph-topic-id owned by user-id; max-facts-per-page > 0; `statuses` is a
          non-empty collection of kg_facts.status values, and the SAME collection
          kg-oversized-page-keys was called with — the two read one population and
@@ -14746,15 +14854,14 @@
   [user-id graph-topic-id new-ids max-facts-per-page statuses]
   (if (and (some? new-ids) (empty? new-ids))
     []
-    (let [restrict (when (seq new-ids)
-                     " AND b.id = ANY(?) AND NOT (a.id = ANY(?))")
-          ids (when (seq new-ids) [(long-array new-ids) (long-array new-ids)])
+    (let [new-ids-param (when (seq new-ids) [(long-array new-ids)])
           statuses (vec statuses)
           sph (str/join ", " (repeat (count statuses) "?"))]
       (jdbc/execute! ds
         (into [(str
                  "WITH base AS (
                     SELECT f.id, coalesce(f.page_number, -1) AS pk,
+                           " (made-at-sql "f") " AS made_at,
                            lower(trim(s.label)) AS subj,
                            lower(trim(coalesce(o.label, f.object_literal))) AS obj,
                            lower(s.label) || ' ' || replace(lower(p.label), '-', ' ')
@@ -14765,18 +14872,21 @@
                     LEFT JOIN kg_entities o ON o.id = f.object_entity_id
                     WHERE f.user_id = ? AND f.graph_topic_id = ? AND f.status IN (" sph ")
                   ),
-                  sized AS (SELECT *, count(*) OVER (PARTITION BY pk) AS pk_n FROM base),
-                  ok AS (SELECT * FROM sized WHERE pk_n <= ?)
+                  sized AS (SELECT *, count(*) OVER (PARTITION BY pk) AS pk_n,
+                                   row_number() OVER (PARTITION BY pk
+                                     ORDER BY made_at NULLS FIRST, id) AS made_rank
+                            FROM base),
+                  ok AS (SELECT *" (when new-ids-param ", id = ANY(?) AS is_new") " FROM sized WHERE pk_n <= ?)
                   SELECT a.id AS keep_id, b.id AS dup_id, a.pk AS page_key,
                          similarity(a.flat, b.flat) AS flat_sim,
                          similarity(a.obj,  b.obj)  AS obj_sim,
                          (a.subj = b.subj) AS subj_eq,
                          (a.obj  = b.obj)  AS obj_eq,
                          a.flat AS keep_flat, b.flat AS dup_flat
-                  FROM ok a JOIN ok b ON a.pk = b.pk AND a.id < b.id"
-                 restrict)
+                  FROM ok a JOIN ok b ON a.pk = b.pk AND a.made_rank < b.made_rank"
+                 (when new-ids-param " AND a.is_new <> b.is_new"))
                user-id graph-topic-id]
-          (concat statuses [max-facts-per-page] ids))
+          (concat statuses new-ids-param [max-facts-per-page]))
         {:builder-fn rs/as-unqualified-maps}))))
 
 (defn get-kg-facts-context
@@ -15431,7 +15541,11 @@
    source-id keeps questions with ANY linked fact in that document; entity-id
    keeps questions with a linked fact touching that entity (subject or object).
    Neither is a stored column on kg_questions — both route via kg_question_facts
-   → kg_facts. Newest first.
+   → kg_facts.
+
+   Newest first, by `made-at-sql`. A synced id is not a time, so it only breaks a
+   tie. The order is total. It does not use `mtime` alone, because each flag, edit
+   and review moves that. `made-at-sql` states the limit for peers in two zones.
 
    The bank is the unflag/unsuspend surface, so a suspended question MUST stay
    visible here — this is the one question query that does not apply
@@ -15466,7 +15580,7 @@
                                         :where [:and [:= :qf2.question_id :q.id]
                                                 [:or [:= :f2.subject_entity_id entity-id]
                                                      [:= :f2.object_entity_id entity-id]]]}])]
-                    :order-by [[:q.id :desc]]})
+                    :order-by [[[:raw (made-at-sql "q")] :desc-nulls-last] [:q.id :desc]]})
        {:builder-fn rs/as-unqualified-maps}))))
 
 (defn fact-clusters-without-question
@@ -17639,8 +17753,15 @@
      map-id user-id]
     {:builder-fn rs/as-unqualified-maps}))
 
+(def ^:private oldest-root-first
+  "ORDER BY keys for the roots `r` of question maps, oldest first.
+   A synced id is not a time (.claude/rules/synced-ids.md). `created_at` has a
+   zone, and no write changes it, so it needs no `made-at-sql`. The roots of one
+   reply have the same time, and the id keeps them in the order of the reply."
+  "r.created_at, r.id")
+
 (defn question-roots
-  "Every root of `user-id`'s map `map-id`, oldest first.
+  "Every root of `user-id`'s map `map-id`, in `oldest-root-first` order.
    Post: each row carries `:known_sources`, the sources of the known marks on
          its entity (`self`, `tutor`), empty when it has none or no entity,
          `:known_at`, the earliest of those marks' times, `:learned_at`, and
@@ -17658,7 +17779,7 @@
                       WHERE k.entity_id = r.entity_id) AS known_at
                FROM question_roots r
               WHERE r.map_id = ? AND r." owned-pin-clause
-            " ORDER BY r.id")
+            " ORDER BY " oldest-root-first)
        map-id user-id]
       {:builder-fn rs/as-unqualified-maps})))
 
@@ -17846,8 +17967,9 @@
   "\"I know this\" on `user-id`'s root `root-id`, whose entity is `entity-id`
    (plans/question-map-tab.md §4.4.5), in one transaction: a `self` mark on
    the entity, and, when the root is its map's `next` root, `next` moves to
-   the map's first `open` root with no known mark, oldest first. With no such
-   root the map has no `next` root, which `uq_question_roots_one_next` allows.
+   the map's first `open` root with no known mark, in `oldest-root-first`
+   order. With no such root the map has no `next` root, which
+   `uq_question_roots_one_next` allows.
    Pre:  `entity-id` is the root's entity (`ensure-question-root-entity!`).
    Post: true when the mark was written."
   [user-id root-id entity-id as-of]
@@ -17860,11 +17982,11 @@
                                     root-id user-id]
                                    {:builder-fn rs/as-unqualified-maps}))]
         (let [successor (:id (jdbc/execute-one! tx
-                               ["SELECT r.id FROM question_roots r
-                                  WHERE r.map_id = ? AND r.status = 'open'
-                                    AND NOT EXISTS (SELECT 1 FROM known_marks k
-                                                     WHERE k.entity_id = r.entity_id)
-                                  ORDER BY r.id LIMIT 1"
+                               [(str "SELECT r.id FROM question_roots r
+                                       WHERE r.map_id = ? AND r.status = 'open'
+                                         AND NOT EXISTS (SELECT 1 FROM known_marks k
+                                                          WHERE k.entity_id = r.entity_id)
+                                       ORDER BY " oldest-root-first " LIMIT 1")
                                 map-id]
                                {:builder-fn rs/as-unqualified-maps}))]
           (if successor
@@ -18139,19 +18261,20 @@
   "What cards are made from for `user-id`'s entity (known-ideas §2.1, §2.2).
    Post: nil when the entity is not the user's or has no material. Otherwise
          {:label :quotes [..] :questions [..] :topic-id :root-topic-id}:
-         each distinct citation quote of its roots, then each pin quote, every
-         one once; the non-blank pin questions; and the target topic, the
-         newest pin snapshot of a `learned` root, else of any root, whose root
-         topic is its repository node."
+         each distinct citation quote of its roots, in `oldest-root-first`
+         order, then each pin quote, every one once; the non-blank pin
+         questions; and the target topic, the newest pin snapshot of a
+         `learned` root, else of any root, whose root topic is its repository
+         node."
   [user-id entity-id]
   (let [opts {:builder-fn rs/as-unqualified-maps}
         roots (jdbc/execute! ds
-                ["SELECT r.id, r.status, r.citations, e.label, m.repo_topic_id
-                    FROM question_roots r
-                    JOIN question_maps m ON m.id = r.map_id
-                    JOIN kg_entities e ON e.id = r.entity_id
-                   WHERE m.user_id = ? AND e.user_id = ? AND r.entity_id = ?
-                   ORDER BY r.id"
+                [(str "SELECT r.id, r.status, r.citations, e.label, m.repo_topic_id
+                         FROM question_roots r
+                         JOIN question_maps m ON m.id = r.map_id
+                         JOIN kg_entities e ON e.id = r.entity_id
+                        WHERE m.user_id = ? AND e.user_id = ? AND r.entity_id = ?
+                        ORDER BY " oldest-root-first)
                  user-id user-id entity-id]
                 opts)
         pins (when (seq roots)
