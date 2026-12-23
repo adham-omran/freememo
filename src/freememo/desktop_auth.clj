@@ -278,6 +278,20 @@
                                                runtime app-version (sha256-hex token)] opts))]
       {:user-id (:user_id row) :token-id (:id row) :kind (:kind row)})))
 
+(defn browser?
+  "True when a token-holder is a Browser Sign-in, a token of kind `web`."
+  [holder]
+  (= "web" (:kind holder)))
+
+(defn other-session
+  "The name of the account of the web session, when it is not the account of the
+   Browser Sign-in `holder`, or nil. Two people can share a browser: one signed in
+   to `/app/`, and then the other one to the site."
+  [request {:keys [user-id] :as holder}]
+  (let [session-user (get-in request [:session :user-id])]
+    (when (and (browser? holder) session-user (not= session-user user-id))
+      (:username (jdbc/execute-one! db/ds ["SELECT username FROM users WHERE id = ?" session-user] opts)))))
+
 (defn requester
   "Who sends a request: {:user-id :token-id}, or nil. The token comes first and the
    web session second. Every route that a browser calls with its token uses this.
@@ -288,7 +302,7 @@
   [request]
   (if (bearer request)
     (let [holder (bearer-token request)]
-      (when (= "web" (:kind holder)) (select-keys holder [:user-id :token-id])))
+      (when (browser? holder) (select-keys holder [:user-id :token-id])))
     (when-let [user-id (get-in request [:session :user-id])] {:user-id user-id})))
 
 (defn id-block-handler

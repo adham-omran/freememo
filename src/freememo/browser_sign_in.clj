@@ -9,7 +9,7 @@
    | Route                          | Takes                 | Does                                      |
    |--------------------------------|-----------------------|-------------------------------------------|
    | GET  /app/sign-in              | nothing               | the sign-in page, and then back to `/app/` |
-   | POST /api/web/token            | the web session       | a token, and the cookie                   |
+   | POST /api/web/token            | the web session       | a token in place of the old one, and the cookie |
    | POST /api/web/sign-out         | the token, if any     | ends the token, the session, the cookie   |
    | GET  /api/web/sign-ins         | the token or session  | the browsers of the account               |
    | POST /api/web/sign-ins/revoke  | the token or session  | revokes one, and answers with the rest    |
@@ -72,6 +72,8 @@
    Post: 200 with the token and the account, and the cookie. With `account`, the
          answer also has a new id block: a browser with no data takes its first
          block after the first download.
+         A token that the request carries is revoked, because the new one replaces
+         it in this browser.
          401 without a session. 409 `other-account`, with the name of the session's
          account and no token, when `account` is a different one: the data of two
          accounts never mixes in one browser."
@@ -87,10 +89,14 @@
       (and account (not= account user-id)) (json-response 409 {:error "other-account" :username username})
       :else
       (let [device (browser-name (get-in request [:headers "user-agent"]))
+            replaced (desktop-auth/bearer-token request)
             [{:keys [token token-id]} block]
             (jdbc/with-transaction [tx db/ds]
               (let [sign-in (desktop-auth/mint-token! tx user-id "web" device request)]
                 [sign-in (when account (desktop-auth/allocate-block! tx user-id (:token-id sign-in)))]))]
+        (when (desktop-auth/browser? replaced)
+          (desktop-auth/revoke-token! (:user-id replaced) (:token-id replaced))
+          (refresh-settings! (:user-id replaced)))
         (refresh-settings! user-id)
         (assoc (json-response 200 (cond-> {:access_token token :user_id user-id :username username}
                                     block (assoc :id_block block)))

@@ -162,6 +162,40 @@
           (desktop-auth/start-trial! db/ds (:id user))
           (is (= started (trial-start)) "and the second one does not start it again"))))))
 
+(deftest a-sync-tells-the-browser-that-the-web-session-is-of-another-account
+  (when (db-up?)
+    (let [ada (user!) bob (user!)
+          token (token-of (sign-in! ada))
+          other-session (fn [token session]
+                          (let [response (call :post "/api/sync/meta" :token token :session session :body {:protocol 1})]
+                            [(:status response) (get-in response [:json :other_session])]))]
+      (is (= [200 (:username bob)] (other-session token {:user-id (:id bob)})))
+      (is (= [200 nil] (other-session token {:user-id (:id ada)})))
+      (is (= [200 nil] (other-session token nil)))
+      (testing "a computer has no web session, and its answer says nothing of one"
+        (let [desktop (:token (desktop-auth/mint-token! db/ds (:id ada) "desktop" "Laptop" {}))]
+          (is (= [200 nil] (other-session desktop {:user-id (:id bob)}))))))))
+
+(deftest a-new-token-replaces-the-one-that-the-browser-had
+  (when (db-up?)
+    (let [ada (user!) bob (user!)
+          live? (fn [token] (= 200 (:status (call :post "/api/sync/meta" :token token :body {:protocol 1}))))
+          first-token (token-of (sign-in! ada))
+          elsewhere (token-of (sign-in! ada))]
+      (testing "an answer with no token ends nothing"
+        (is (= 409 (:status (call :post "/api/web/token" :token first-token :session {:user-id (:id bob)}
+                              :body {:account (:id ada)}))))
+        (is (live? first-token)))
+      (let [replaced (call :post "/api/web/token" :token first-token :session {:user-id (:id bob)} :body {})]
+        (is (= (:id bob) (get-in replaced [:json :user_id])))
+        (is (live? (token-of replaced))))
+      (is (not (live? first-token)))
+      (is (live? elsewhere) "the other browsers of the account stay signed in")
+      (testing "a computer does not end with it"
+        (let [desktop (:token (desktop-auth/mint-token! db/ds (:id ada) "desktop" "Laptop" {}))]
+          (call :post "/api/web/token" :token desktop :session {:user-id (:id ada)} :body {})
+          (is (live? desktop)))))))
+
 ;; ── Who sends a request ────────────────────────────────────────────
 
 (deftest the-token-comes-first-and-the-session-second

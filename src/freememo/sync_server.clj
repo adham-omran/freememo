@@ -103,7 +103,7 @@
       (and post? (form-body? request)) (json-response 415 {:error "json-required"})
       :else
       (let [body (when post? (body-json request))
-            access (if (= "web" (:kind holder))
+            access (if (desktop-auth/browser? holder)
                      license/browser-access
                      (license/access db/ds (:user-id holder)))]
         (or (desktop-auth/protocol-refusal request (get body "protocol"))
@@ -118,10 +118,12 @@
    answer always carries the license, so the desktop can cache it (13.6) and
    stop before graves when sync is refused (2.3.2).
    Post: the account has a sync epoch. A browser does not start the trial of the
-         Sync License (`desktop-auth/start-trial!`)."
+         Sync License (`desktop-auth/start-trial!`). For a browser whose web
+         session is of another account, `other_session` has the name of that
+         account, and the browser asks before it goes on."
   [request]
   (with-access request :meta
-    (fn [{:keys [user-id kind]} body access]
+    (fn [{:keys [user-id] :as holder} body access]
       (let [protocol (or (get body "protocol")
                        (some-> (get-in request [:headers "x-freememo-sync-protocol"]) parse-long))]
         (if-let [error (desktop-version/protocol-error protocol)]
@@ -129,11 +131,13 @@
           (let [scm (:scm (jdbc/execute-one! db/ds ["INSERT INTO desktop_accounts (user_id, scm, trial_started_at)
                                                      VALUES (?, md5(random()::text), CASE WHEN ? THEN NULL ELSE now() END)
                                                      ON CONFLICT (user_id) DO UPDATE SET scm = desktop_accounts.scm
-                                                     RETURNING scm" user-id (= "web" kind)] opts))]
-            (json-response 200 {:protocol desktop-version/sync-protocol
-                                :scm scm
-                                :license access
-                                :sync (name (:sync access))})))))))
+                                                     RETURNING scm" user-id (desktop-auth/browser? holder)] opts))
+                other (desktop-auth/other-session request holder)]
+            (json-response 200 (cond-> {:protocol desktop-version/sync-protocol
+                                        :scm scm
+                                        :license access
+                                        :sync (name (:sync access))}
+                                 other (assoc :other_session other)))))))))
 
 ;; ── 2. graves ──────────────────────────────────────────────────────
 
