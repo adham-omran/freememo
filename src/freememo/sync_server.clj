@@ -89,7 +89,8 @@
 (defn with-access
   "Run `(f holder body access)` when the token is valid and its account may
    perform `operation` (13.4). Every route goes through here, so no route
-   carries its own license check.
+   carries its own license check. A Browser Sign-in needs no license. The kind
+   comes from the token's row, never from the request.
    Post: 401 for a missing or revoked token, 415 for a POST with a form content
          type, 409 for a different Sync Protocol (the Local Install shows
          \"Update to keep syncing\"), 403 with the reason code for a refused
@@ -102,7 +103,9 @@
       (and post? (form-body? request)) (json-response 415 {:error "json-required"})
       :else
       (let [body (when post? (body-json request))
-            access (license/access db/ds (:user-id holder))]
+            access (if (= "web" (:kind holder))
+                     license/browser-access
+                     (license/access db/ds (:user-id holder)))]
         (or (desktop-auth/protocol-refusal request (get body "protocol"))
           (if (license/allows? access operation)
             (f holder body access)
@@ -113,18 +116,20 @@
 (defn meta-handler
   "Step 1. A protocol mismatch refuses the sync and asks for an update. The
    answer always carries the license, so the desktop can cache it (13.6) and
-   stop before graves when sync is refused (2.3.2)."
+   stop before graves when sync is refused (2.3.2).
+   Post: the account has a sync epoch. A browser does not start the trial of the
+         Sync License (`desktop-auth/start-trial!`)."
   [request]
   (with-access request :meta
-    (fn [{:keys [user-id]} body access]
+    (fn [{:keys [user-id kind]} body access]
       (let [protocol (or (get body "protocol")
                        (some-> (get-in request [:headers "x-freememo-sync-protocol"]) parse-long))]
         (if-let [error (desktop-version/protocol-error protocol)]
           (json-response 409 {:error error :protocol desktop-version/sync-protocol})
-          (let [scm (:scm (jdbc/execute-one! db/ds ["INSERT INTO desktop_accounts (user_id, scm)
-                                                     VALUES (?, md5(random()::text))
+          (let [scm (:scm (jdbc/execute-one! db/ds ["INSERT INTO desktop_accounts (user_id, scm, trial_started_at)
+                                                     VALUES (?, md5(random()::text), CASE WHEN ? THEN NULL ELSE now() END)
                                                      ON CONFLICT (user_id) DO UPDATE SET scm = desktop_accounts.scm
-                                                     RETURNING scm" user-id] opts))]
+                                                     RETURNING scm" user-id (= "web" kind)] opts))]
             (json-response 200 {:protocol desktop-version/sync-protocol
                                 :scm scm
                                 :license access

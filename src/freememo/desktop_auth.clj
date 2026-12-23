@@ -8,7 +8,8 @@
    the app's loopback listener, and the app trades it at `/desktop/token`.
 
    A token is 32 random bytes. The server keeps only its SHA-256, one row per
-   install, so one install can be revoked alone (3.2).
+   install, so one install can be revoked alone (3.2). A browser has a row too,
+   of kind `web`: `freememo.browser-sign-in` makes it.
 
    **Blame.** Every handler answers bad input with a 4xx and a reason, because
    the browser and the network are untrusted. A missing table is a bug."
@@ -55,18 +56,21 @@
 (defn- json-response [status body]
   {:status status :headers {"Content-Type" "application/json"} :body (json/generate-string body)})
 
-;; ── Return to the authorize page after sign-in ─────────────────────
+;; ── Return to the authorize page or to /app/ after sign-in ─────────
+
+(def app-path
+  "The page that signs a browser in to sync."
+  "/app/")
 
 (defn return-path
-  "Where a sign-in should land: the stored `/desktop/authorize` URL, or `/`.
-   Only that one path is accepted, so the session cannot carry an open
-   redirect."
+  "Where a sign-in should land: the stored `/desktop/authorize` URL, `/app/`, or
+   `/`. No other path is accepted, so the session cannot carry an open redirect."
   [session]
   (let [p (:desktop-return session)]
-    (if (and (string? p) (str/starts-with? p "/desktop/authorize?")) p "/")))
+    (if (and (string? p) (or (= app-path p) (str/starts-with? p "/desktop/authorize?"))) p "/")))
 
 (defn carry-return
-  "`new-session` with the pending desktop return copied from `old-session`.
+  "`new-session` with the pending return path copied from `old-session`.
    The sign-in handlers replace the whole session, so they call this."
   [old-session new-session]
   (if-let [p (:desktop-return old-session)]
@@ -162,9 +166,11 @@
                           VALUES (?, ?, ?, ?)" start end user-id token-id])
     {:start start :end end}))
 
-;; ── /desktop/token (3.1, 3.2) ──────────────────────────────────────
+;; ── Tokens (3.1, 3.2) ──────────────────────────────────────────────
 
-(defn- request-params [request]
+(defn request-params
+  "The parameters of a request, from a JSON body or from Ring."
+  [request]
   (let [ct (get-in request [:headers "content-type"] "")]
     (if (str/includes? ct "application/json")
       (some-> (:body request) slurp json/parse-string)
@@ -195,6 +201,30 @@
     {:runtime (when (and runtime (<= 0 runtime 1000000)) runtime)
      :app-version (some-> version (subs 0 (min 40 (count version))))}))
 
+(defn mint-token!
+  "A new sign-in of `user-id`. `kind` is `desktop` or `web`, and it decides if the
+   license counts (`sync-server/with-access`).
+   Post: {:token :token-id}. Only this answer holds the token."
+  [conn user-id kind device-name request]
+  (let [token (random-secret)
+        {:keys [runtime app-version]} (client-build request)]
+    {:token token
+     :token-id (:id (jdbc/execute-one! conn ["INSERT INTO desktop_tokens
+                                                (user_id, kind, token_hash, device_name, runtime, app_version)
+                                              VALUES (?, ?, ?, ?, ?, ?) RETURNING id"
+                                             user-id kind (sha256-hex token)
+                                             (some-> device-name (subs 0 (min 80 (count device-name))))
+                                             runtime app-version]
+                      opts))}))
+
+(defn start-trial!
+  "13.5 — the trial starts at the account's first desktop sign-in. A browser that
+   synced before it left a row with no trial start."
+  [conn user-id]
+  (jdbc/execute! conn ["INSERT INTO desktop_accounts (user_id, scm) VALUES (?, md5(random()::text))
+                        ON CONFLICT (user_id) DO UPDATE
+                          SET trial_started_at = COALESCE(desktop_accounts.trial_started_at, now())" user-id]))
+
 (defn token-handler
   "POST /desktop/token — trade a code and its PKCE verifier for a token.
    Post: 200 with the token, the account and a first id block; 409 for a
@@ -219,40 +249,47 @@
                 (not= (:code_challenge row) (b64url (sha256 code_verifier))))
             (json-response 400 {:error "invalid_grant"})
             (let [user-id (:user_id row)
-                  token (random-secret)
-                  {:keys [runtime app-version]} (client-build request)
-                  token-id (:id (jdbc/execute-one! tx ["INSERT INTO desktop_tokens
-                                                          (user_id, token_hash, device_name, runtime, app_version)
-                                                        VALUES (?, ?, ?, ?, ?) RETURNING id"
-                                                       user-id (sha256-hex token)
-                                                       (some-> device_name (subs 0 (min 80 (count device_name))))
-                                                       runtime app-version]
-                                 opts))
+                  {:keys [token token-id]} (mint-token! tx user-id "desktop" device_name request)
                   username (:username (jdbc/execute-one! tx ["SELECT username FROM users WHERE id = ?" user-id] opts))]
-              ;; 13.5 — the trial starts at the account's first desktop sign-in.
-              (jdbc/execute! tx ["INSERT INTO desktop_accounts (user_id, scm)
-                                  VALUES (?, md5(random()::text)) ON CONFLICT (user_id) DO NOTHING" user-id])
+              (start-trial! tx user-id)
               (json-response 200 {:access_token token
                                   :user_id user-id
                                   :username username
                                   :id_block (allocate-block! tx user-id token-id)}))))))))
 
+(defn- bearer
+  "The token that a request carries, or nil."
+  [request]
+  (some->> (get-in request [:headers "authorization"]) (re-matches #"Bearer\s+(\S+)") second))
+
 (defn bearer-token
-  "The token-holder of a request: {:user-id :token-id}, or nil for a missing,
-   unknown or revoked token (3.2).
+  "The token-holder of a request: {:user-id :token-id :kind}, or nil for a
+   missing, unknown or revoked token (3.2).
    Post: a valid token's row holds this call's time in `last_used_at`, and its
          Runtime and Release Version (`client-build`). A call that sends none
          writes NULL, so the row always tells what the last call sent."
   [request]
-  (when-let [auth (get-in request [:headers "authorization"])]
-    (when-let [[_ token] (re-matches #"Bearer\s+(\S+)" auth)]
-      (when-let [row (let [{:keys [runtime app-version]} (client-build request)]
-                       (jdbc/execute-one! db/ds ["UPDATE desktop_tokens
-                                                  SET last_used_at = now(), runtime = ?, app_version = ?
-                                                  WHERE token_hash = ? AND revoked_at IS NULL
-                                                  RETURNING id, user_id"
-                                                 runtime app-version (sha256-hex token)] opts))]
-        {:user-id (:user_id row) :token-id (:id row)}))))
+  (when-let [token (bearer request)]
+    (when-let [row (let [{:keys [runtime app-version]} (client-build request)]
+                     (jdbc/execute-one! db/ds ["UPDATE desktop_tokens
+                                                SET last_used_at = now(), runtime = ?, app_version = ?
+                                                WHERE token_hash = ? AND revoked_at IS NULL
+                                                RETURNING id, user_id, kind"
+                                               runtime app-version (sha256-hex token)] opts))]
+      {:user-id (:user_id row) :token-id (:id row) :kind (:kind row)})))
+
+(defn requester
+  "Who sends a request: {:user-id :token-id}, or nil. The token comes first and the
+   web session second. Every route that a browser calls with its token uses this.
+   Post: a request with a token is decided by that token alone. When the token is
+         refused, the session does not take its place, because the session can be
+         of another account. A Computer Sign-in is refused here: its license check
+         is in `sync-server/with-access`. From a session, `:token-id` is absent."
+  [request]
+  (if (bearer request)
+    (let [holder (bearer-token request)]
+      (when (= "web" (:kind holder)) (select-keys holder [:user-id :token-id])))
+    (when-let [user-id (get-in request [:session :user-id])] {:user-id user-id})))
 
 (defn id-block-handler
   "POST /api/desktop/id-block (1.2.5). Allowed in every license state,
@@ -265,13 +302,13 @@
 ;; ── Devices in Settings (3.2) ──────────────────────────────────────
 
 (defn list-tokens
-  "The account's desktop installs, newest first."
+  "The account's desktop installs and browsers, newest first. `:kind` tells which."
   [user-id]
-  (jdbc/execute! db/ds ["SELECT id, device_name, created_at, last_used_at, revoked_at
+  (jdbc/execute! db/ds ["SELECT id, kind, device_name, created_at, last_used_at, revoked_at
                          FROM desktop_tokens WHERE user_id = ? ORDER BY created_at DESC" user-id] opts))
 
 (defn revoke-token!
-  "Revoke one install. The next sync and block request from it get 401.
+  "Revoke one install or browser. Its next request gets 401.
    Post: true when a live token of this account was revoked."
   [user-id token-id]
   (pos? (:next.jdbc/update-count

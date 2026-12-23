@@ -3657,7 +3657,8 @@
   ;; its last committed page. NULL when none runs (2.8.1).
   (jdbc/execute! ds ["ALTER TABLE sync_state ADD COLUMN IF NOT EXISTS full_download JSONB"])
 
-  ;; One token per desktop install (3.2). Only a SHA-256 of the token is kept.
+  ;; One token per desktop install (3.2), and one per Browser Sign-in. Only a
+  ;; SHA-256 of the token is kept.
   (jdbc/execute! ds ["
     CREATE TABLE IF NOT EXISTS desktop_tokens (
       id BIGSERIAL PRIMARY KEY,
@@ -3675,6 +3676,11 @@
   ;; 2026-11-12. plans/runtime-guard.md.
   (jdbc/execute! ds ["ALTER TABLE desktop_tokens ADD COLUMN IF NOT EXISTS runtime INTEGER"])
   (jdbc/execute! ds ["ALTER TABLE desktop_tokens ADD COLUMN IF NOT EXISTS app_version TEXT"])
+  ;; What signed in. 'desktop': a Computer Sign-in, which needs a Sync License.
+  ;; 'web': a Browser Sign-in, which needs none. The server sets it when it makes
+  ;; the token, and no request can change it.
+  (jdbc/execute! ds ["ALTER TABLE desktop_tokens ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'desktop'
+                      CHECK (kind IN ('desktop', 'web'))"])
 
   ;; PKCE authorization codes (3.1). Single use, 60 seconds.
   (jdbc/execute! ds ["
@@ -3709,7 +3715,8 @@
     )"])
 
   ;; Per account on the server: the sync epoch, which a full upload replaces
-  ;; (2.8), and the trial start, set at the first desktop sign-in (13.5).
+  ;; (2.8), and the trial start, set at the first desktop sign-in (13.5). An
+  ;; account that only a browser syncs has no trial start.
   (jdbc/execute! ds ["
     CREATE TABLE IF NOT EXISTS desktop_accounts (
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -3718,6 +3725,7 @@
       grace_started_at TIMESTAMPTZ
     )"])
   (jdbc/execute! ds ["ALTER TABLE desktop_accounts ADD COLUMN IF NOT EXISTS grace_started_at TIMESTAMPTZ"])
+  (jdbc/execute! ds ["ALTER TABLE desktop_accounts ALTER COLUMN trial_started_at DROP NOT NULL"])
 
   ;; One row per license bought (13.1). order_reference_id is unique, so a
   ;; replayed Wayl webhook cannot grant twice.

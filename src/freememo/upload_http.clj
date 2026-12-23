@@ -16,6 +16,7 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [freememo.db :as db]
+   [freememo.desktop-auth :as desktop-auth]
    [freememo.video-format :as vfmt]
    [taoensso.telemere :as tel]))
 
@@ -24,8 +25,10 @@
    :headers {"Content-Type" "application/json"}
    :body (json/generate-string body)})
 
-(defn require-auth [request]
-  (get-in request [:session :user-id]))
+(defn require-auth
+  "The account id of a request, or nil (`desktop-auth/requester`)."
+  [request]
+  (:user-id (desktop-auth/requester request)))
 
 (def stale-session-error
   "What a user whose account no longer exists is told. Names the one action that

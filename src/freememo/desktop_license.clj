@@ -57,6 +57,11 @@
   [access operation]
   (contains? (operations (:sync access)) operation))
 
+(def browser-access
+  "What an account may do from a Browser Sign-in: everything, in every license
+   state. The Sync License is for a Local Install only."
+  {:state :browser :sync :full :ai? true})
+
 (defn- plus-days ^Instant [^Instant t days]
   (.plus t (Duration/ofDays days)))
 

@@ -8,7 +8,9 @@
      account's Computer Sign-ins (3.2). The signed-in ones fill the
      \"Signed-in computers\" table, each with Sign out. The signed-out ones sit
      in a `Signed out (N)` drawer under it, newest sign-out first
-     (plans/signed-out-should-appear-under-a-drawer-or-a-separ.md).
+     (plans/signed-out-should-appear-under-a-drawer-or-a-separ.md). The live
+     Browser Sign-ins follow in \"Signed-in browsers\", each with Revoke. An
+     account with no Browser Sign-in does not see that group.
 
    Command palette decision (8.2, 13.8.2): no entries. Sync runs by itself
    (2.11), and buying is a one-time action. Both live here only. Check for
@@ -18,8 +20,8 @@
    this tab and in no other place.
    Tab title decision (8.4): the conflict report is a Settings group, not a
    route, so `Main` titles it as Settings.
-   Context menu decision: none. The Computer Sign-in rows carry one button
-   and no other action."
+   Context menu decision: none. The Computer Sign-in and Browser Sign-in rows
+   carry one button and no other action."
   (:require
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
@@ -136,20 +138,23 @@
   (vec (sort-by k #(compare %2 %1) rows)))
 
 (defn split-sign-ins
-  "The account's Computer Sign-ins, as `desktop-auth/list-tokens` returns them,
-   split for the license body: `:signed-in`, newest sign-in first, for the
-   table, and `:signed-out`, newest sign-out first, for the `Signed out (N)`
-   drawer. Each list is sorted on its time, never on the id: ids of a synced
+  "The account's sign-ins, as `desktop-auth/list-tokens` returns them, split for
+   the license body. The Computer Sign-ins are `:signed-in`, newest sign-in
+   first, for the table, and `:signed-out`, newest sign-out first, for the
+   `Signed out (N)` drawer. `:browsers` has the live Browser Sign-ins, newest
+   first. Each list is sorted on its time, never on the id: ids of a synced
    table are not time order (.claude/rules/synced-ids.md). The times must be
    comparable values of one type, so split before they become strings."
   [sign-ins]
-  (let [{out true in false} (group-by signed-out? sign-ins)]
+  (let [{browsers true computers false} (group-by #(= "web" (:kind %)) sign-ins)
+        {out true in false} (group-by signed-out? computers)]
     {:signed-in (newest-first :created_at in)
-     :signed-out (newest-first :revoked_at out)}))
+     :signed-out (newest-first :revoked_at out)
+     :browsers (newest-first :created_at (remove signed-out? browsers))}))
 
 (defn sign-ins*
-  "The account's Computer Sign-ins as `split-sign-ins` splits them, with each
-   time as a string."
+  "The account's sign-ins as `split-sign-ins` splits them, with each time as a
+   string."
   [_refresh user-id]
   #?(:clj (let [stringify (fn [rows]
                             (mapv #(-> % (update :created_at str) (update :last_used_at str)
@@ -157,8 +162,9 @@
                               rows))]
             (-> (split-sign-ins (desktop-auth/list-tokens user-id))
                 (update :signed-in stringify)
-                (update :signed-out stringify)))
-     :cljs {:signed-in [] :signed-out []}))
+                (update :signed-out stringify)
+                (update :browsers stringify)))
+     :cljs {:signed-in [] :signed-out [] :browsers []}))
 
 (defn revoke-device!* [user-id token-id]
   #?(:clj (let [r (desktop-auth/revoke-token! user-id token-id)]
@@ -380,6 +386,21 @@
 
 ;; ── Server body ────────────────────────────────────────────────────
 
+(e/defn SignInRow
+  "One live sign-in: its name, its last use, and the button that ends it."
+  [user-id sign-in fallback-name button-label]
+  (e/client
+    (dom/tr
+      (dom/td (dom/text (or (:device_name sign-in) fallback-name)))
+      (dom/td (dom/text (str "Last used " (short-time (:last_used_at sign-in)))))
+      (dom/td
+        (dom/button
+          (dom/props {:type "button" :class "btn btn-danger"})
+          (dom/text button-label)
+          (let [[t _] (e/Token (dom/On "click" identity nil))]
+            (when t
+              (case (e/server (e/Offload #(revoke-device!* user-id (:id sign-in)))) (t)))))))))
+
 (e/defn LicenseBody [user-id base-url client-country]
   (e/client
     (let [refresh (+ (e/server (e/watch (us/get-atom user-id :desktop-mutations)))
@@ -426,16 +447,7 @@
           (dom/props {:style {:width "100%" :font-size "13px"}})
           (dom/tbody
             (e/for [d (e/diff-by :id (:signed-in sign-ins))]
-              (dom/tr
-                (dom/td (dom/text (or (:device_name d) "Desktop")))
-                (dom/td (dom/text (str "Last used " (short-time (:last_used_at d)))))
-                (dom/td
-                  (dom/button
-                    (dom/props {:type "button" :class "btn btn-danger"})
-                    (dom/text "Sign out")
-                    (let [[t _] (e/Token (dom/On "click" identity nil))]
-                      (when t
-                        (case (e/server (e/Offload #(revoke-device!* user-id (:id d)))) (t))))))))))
+              (SignInRow user-id d "Desktop" "Sign out"))))
         ;; D2, D5, D10: always mounted, hidden when empty. The server never sets
         ;; `open`, so a refresh keeps the drawer as the student left it.
         (dom/details
@@ -451,7 +463,18 @@
                 (e/for [d (e/diff-by :id (:signed-out sign-ins))]
                   (dom/tr
                     (dom/td (dom/text (or (:device_name d) "Desktop")))
-                    (dom/td (dom/text (signed-out-text (:revoked_at d))))))))))))))
+                    (dom/td (dom/text (signed-out-text (:revoked_at d)))))))))))
+      ;; Always mounted, hidden when empty, as the drawer above.
+      (dom/section
+        (dom/props {:class "settings-group" :hidden (empty? (:browsers sign-ins))})
+        (group/GroupHeading "Signed-in browsers")
+        (dom/p (dom/props {:class "hint"})
+          (dom/text "Each of these browsers keeps a copy of your data and syncs it. Revoke stops the sync. It does not delete the copy."))
+        (dom/table
+          (dom/props {:style {:width "100%" :font-size "13px"}})
+          (dom/tbody
+            (e/for [d (e/diff-by :id (:browsers sign-ins))]
+              (SignInRow user-id d "Browser" "Revoke"))))))))
 
 (e/defn DesktopAppSection [user-id base-url client-country]
   (e/client

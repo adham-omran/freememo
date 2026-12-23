@@ -20,6 +20,7 @@
    [freememo.commands :as commands]
    [freememo.user-state :as us]
    [freememo.biblio-import :as biblio-import]
+   [freememo.browser-sign-in :as browser-sign-in]
    [freememo.content-type :as ct]
    [freememo.input-check :as input]
    [freememo.util :as util]
@@ -76,8 +77,10 @@
                   :headers {"Content-Type" "application/json"}
                   :body (json/generate-string body)}))
 
-(defn- require-auth [request]
-  (get-in request [:session :user-id]))
+(defn- require-auth
+  "The account id of a request, or nil (`desktop-auth/requester`)."
+  [request]
+  (:user-id (desktop-auth/requester request)))
 
 (defn logout-handler [_request]
   {:status 302
@@ -875,8 +878,9 @@
 (defn- google-sign-in-callback
   "The sign-in branch of `google-callback-handler`.
    Pre:  the callback's `state` is NOT a Drive authorization state.
-   Post: unchanged from before Drive shared this callback — 302 to `/` carrying
-         either a signed-in session or an :auth-error."
+   Post: 302 to `desktop-auth/return-path` with a signed-in session, or 302 to
+         `/` with an :auth-error. A failure keeps the pending return path, so the
+         next attempt still lands there."
   [request]
   (let [code (get-in request [:params "code"])
         state (get-in request [:params "state"])
@@ -885,12 +889,14 @@
       (not= state expected-state)
       {:status 302
        :headers {"Location" "/"}
-       :session {:auth-error "OAuth state mismatch — please try again"}}
+       :session (desktop-auth/carry-return (:session request)
+                  {:auth-error "OAuth state mismatch — please try again"})}
 
       (clojure.string/blank? code)
       {:status 302
        :headers {"Location" "/"}
-       :session {:auth-error "Google sign-in was cancelled"}}
+       :session (desktop-auth/carry-return (:session request)
+                  {:auth-error "Google sign-in was cancelled"})}
 
       :else
       (try
@@ -908,10 +914,10 @@
           ;; `landing` is bound once and used twice on purpose: the hook may only
           ;; act on a request for the path we send the browser to, so the two must
           ;; be the same value, not two literals that agree today.
-          ;; A pending desktop sign-in lands back on its authorize page. The
-          ;; conversion flag then names that path, which the shell never
-          ;; serves, so a signup that starts in the desktop app reports no
-          ;; conversion.
+          ;; A pending desktop sign-in lands back on its authorize page, and one
+          ;; that started at /app/ lands there. The conversion flag then names
+          ;; that path, which the shell never serves, so such a signup reports
+          ;; no conversion.
           (let [landing (desktop-auth/return-path (:session request))]
             {:status 302
              :headers {"Location" landing}
@@ -920,7 +926,8 @@
           (tel/error! {:id ::google-callback-handler} e)
           {:status 302
            :headers {"Location" "/"}
-           :session {:auth-error "Google sign-in failed — please try again"}})))))
+           :session (desktop-auth/carry-return (:session request)
+                      {:auth-error "Google sign-in failed — please try again"})})))))
 
 (defn- google-drive-callback
   "The Drive branch of `google-callback-handler`.
@@ -1270,8 +1277,8 @@
 (defn- authenticate->session-response
   "Shared username/password auth → 302 redirect carrying the session.
    Post: success → :session {:user-id N}; blank/failure → :session {:auth-error …}.
-         A pending desktop sign-in survives the session replacement, and a
-         success lands back on its authorize page (desktop-auth/return-path)."
+         A pending return path survives the session replacement, and a success
+         lands on it (desktop-auth/return-path)."
   [old-session username password]
   (if (or (str/blank? username) (str/blank? password))
     {:status 302
@@ -1514,6 +1521,12 @@
    {:method :get  :path "/desktop/authorize"    :handler #'desktop-auth/authorize-handler}
    {:method :post :path "/desktop/authorize"    :handler #'desktop-auth/authorize-post-handler :body :small}
    {:method :post :path "/desktop/token"        :handler #'desktop-auth/token-handler   :body :small}
+   ;; Browser Sign-in (freememo.browser-sign-in).
+   {:method :get  :path "/app/sign-in"          :handler #'browser-sign-in/sign-in-page-handler}
+   {:method :post :path "/api/web/token"        :handler #'browser-sign-in/token-handler :body :small}
+   {:method :post :path "/api/web/sign-out"     :handler #'browser-sign-in/sign-out-handler :body :small}
+   {:method :get  :path "/api/web/sign-ins"     :handler #'browser-sign-in/list-handler}
+   {:method :post :path "/api/web/sign-ins/revoke" :handler #'browser-sign-in/revoke-handler :body :small}
    {:method :get  :path "/api/desktop/feed"     :handler #'update-feed/feed-handler}
    {:method :post :path "/api/desktop/id-block" :handler #'desktop-auth/id-block-handler :body :small}
    {:method :post :path "/api/announcements"    :handler #'announcements/handler :body :small}

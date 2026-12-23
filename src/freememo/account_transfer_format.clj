@@ -210,9 +210,11 @@
    :sync_conflicts "rows this desktop could not sync, kept for the user to
                     restore. Peer-local by design (§5.1)"
    :sync_state "this desktop's sync checkpoint and account binding"
-   :id_blocks "the server's ledger of id blocks given to desktop installs"
+   :id_blocks "the server's ledger of id blocks given to desktop installs and browsers"
    :local_id_blocks "this desktop's unused id range"
-   :desktop_tokens "desktop sign-in tokens of the source deployment"
+   :desktop_tokens "sign-ins of the source deployment: the tokens of desktop installs
+                    and of browsers, which `kind` tells apart. A person signs in
+                    again on the target"
    :desktop_auth_codes "single-use sign-in codes that live 60 seconds"
    :desktop_accounts "the source deployment's sync epoch and trial start"
    :media_orphan_marks "the source deployment's media sweep bookkeeping: which of

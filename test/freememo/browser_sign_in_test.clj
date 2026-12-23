@@ -1,0 +1,279 @@
+(ns freememo.browser-sign-in-test
+  "Browser Sign-in: the token that one browser syncs with, its cookie, its row
+   in Settings, and the way back to `/app/` after a sign-in. Needs PostgreSQL
+   with the server schema; the database tests skip when it is down."
+  (:require [cheshire.core :as json]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [freememo.ai-proxy :as ai-proxy]
+            [freememo.api :as api]
+            [freememo.auth :as auth]
+            [freememo.browser-sign-in :as browser]
+            [freememo.credits :as credits]
+            [freememo.db :as db]
+            [freememo.desktop-auth :as desktop-auth]
+            [freememo.desktop-license :as license]
+            [freememo.google-oauth :as google-oauth]
+            [freememo.sync-server :as sync-server]
+            [next.jdbc :as jdbc]
+            [next.jdbc.result-set :as rs])
+  (:import (java.io ByteArrayInputStream)
+           (java.sql Timestamp)
+           (java.time Duration Instant)))
+
+(def ^:private opts {:builder-fn rs/as-unqualified-lower-maps})
+
+(def ^:private chrome-on-linux
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36")
+
+(defn- one [sql & params] (jdbc/execute-one! db/ds (into [sql] params) opts))
+
+(defn- db-up? []
+  (try (one "SELECT 1 FROM desktop_tokens LIMIT 1") true (catch Exception _ false)))
+
+(defn- user! []
+  (one "INSERT INTO users (username) VALUES (?) RETURNING id, username" (str "browser-" (System/nanoTime))))
+
+(defn- call
+  "The answer of the app's routes to one request, with its JSON body read.
+   `:session` is the web session and `:token` goes out as a bearer token."
+  [method uri & {:keys [session token body]}]
+  (let [response (api/api-routes
+                   {:request-method method :uri uri :session session
+                    :headers (cond-> {"content-type" "application/json" "user-agent" chrome-on-linux}
+                               token (assoc "authorization" (str "Bearer " token)))
+                    :body (some-> body json/generate-string (.getBytes "UTF-8") ByteArrayInputStream.)})]
+    (assoc response :json (when (string? (:body response))
+                            (try (json/parse-string (:body response) true) (catch Exception _ nil))))))
+
+(defn- sign-in!
+  "A Browser Sign-in of `user`: the answer of the token route."
+  [user & [body]]
+  (call :post "/api/web/token" :session {:user-id (:id user)} :body (or body {})))
+
+(defn- token-of [response] (get-in response [:json :access_token]))
+
+;; ── The token ──────────────────────────────────────────────────────
+
+(deftest a-web-session-gets-a-token-of-kind-web
+  (when (db-up?)
+    (let [user (user!)
+          response (sign-in! user)
+          row (one "SELECT id, user_id, kind, device_name FROM desktop_tokens WHERE token_hash = ?"
+                (desktop-auth/sha256-hex (token-of response)))]
+      (is (= 200 (:status response)))
+      (is (= {:user_id (:id user) :username (:username user)}
+             (select-keys (:json response) [:user_id :username])))
+      (is (= {:user_id (:id user) :kind "web" :device_name "Chrome on Linux"} (dissoc row :id)))
+      (is (= "no-store" (get-in response [:headers "Cache-Control"])))
+      (testing "the cookie lives long, no script reads it, and it holds the row id and not the token"
+        (let [cookie (get-in response [:cookies browser/cookie-name])]
+          (is (= (str (:id row)) (:value cookie)))
+          (is (= {:http-only true :same-site :lax :path "/"} (select-keys cookie [:http-only :same-site :path])))
+          (is (< (* 365 24 3600) (:max-age cookie))))
+        (is (not (str/includes? (pr-str (:cookies response)) (token-of response))))))))
+
+(deftest a-browser-with-no-web-session-gets-no-token
+  (is (= 401 (:status (call :post "/api/web/token" :session {} :body {}))))
+  (when (db-up?)
+    (testing "a token does not mint a token"
+      (is (= 401 (:status (call :post "/api/web/token" :token (token-of (sign-in! (user!))) :body {})))))
+    (testing "the session of an account that is gone ends, so the sign-in page can show its form"
+      (let [response (call :post "/api/web/token" :session {:user-id -1} :body {})]
+        (is (= 401 (:status response)))
+        (is (= [:session nil] (find response :session)))))))
+
+(deftest a-browser-that-holds-an-account-names-it
+  (when (db-up?)
+    (let [ada (user!) bob (user!)]
+      (testing "the same account gets a new token and a new id block"
+        (let [response (sign-in! ada {:account (:id ada)})
+              {:keys [start end]} (get-in response [:json :id_block])]
+          (is (= 200 (:status response)))
+          (is (< 1099511627775 start end))
+          (is (= (:id ada) (:user_id (one "SELECT user_id FROM id_blocks WHERE block_start = ?" start))))))
+      (testing "another account gets its name, and no token"
+        (let [response (sign-in! bob {:account (:id ada)})]
+          (is (= 409 (:status response)))
+          (is (= {:error "other-account" :username (:username bob)} (:json response)))
+          (is (zero? (:n (one "SELECT count(*) AS n FROM desktop_tokens WHERE user_id = ?" (:id bob))))))))))
+
+(deftest a-browser-has-a-name-that-a-person-knows
+  (doseq [[agent name]
+          {chrome-on-linux "Chrome on Linux"
+           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0" "Edge on Windows"
+           "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15" "Safari on Mac"
+           "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0.0.0 Mobile/15E148 Safari/604.1" "Chrome on iPhone"
+           "Mozilla/5.0 (Android 15; Mobile; rv:145.0) Gecko/145.0 Firefox/145.0" "Firefox on Android"
+           "curl/8.15.0" "Browser"
+           nil "Browser"}]
+    (is (= name (browser/browser-name agent)))))
+
+;; ── The license ────────────────────────────────────────────────────
+
+(defn- license-state! [user state]
+  (case state
+    :never-signed-in nil
+    :trial-ended (one "INSERT INTO desktop_accounts (user_id, scm, trial_started_at) VALUES (?, 'x', ?) RETURNING user_id"
+                   (:id user) (Timestamp/from (.minus (Instant/now) (Duration/ofDays 400))))
+    :trial (one "INSERT INTO desktop_accounts (user_id, scm) VALUES (?, 'x') RETURNING user_id" (:id user))
+    :licensed (one "INSERT INTO desktop_licenses (user_id, source) VALUES (?, 'credits') RETURNING id" (:id user))))
+
+(defn- ai-status [token credits?]
+  (with-redefs [ai-proxy/allowed-models (constantly #{"a-model"})
+                ai-proxy/forward (fn [_ _ _] {:status 200 :body "forwarded"})
+                credits/check-cost-billed-balance! (constantly (if credits? {:ok true} {:ok false :error "No credits."}))]
+    (:status (call :post "/api/desktop/ai/chat/completions" :token token :body {:model "a-model"}))))
+
+(deftest a-browser-syncs-and-reaches-ai-in-every-license-state
+  (when (db-up?)
+    (doseq [open? [true false]
+            state [:never-signed-in :trial-ended :trial :licensed]]
+      (testing (str state (if open? ", with the trial open to all" ", with the 60-day trial"))
+        (with-redefs [license/trial-open? open?]
+          (let [user (user!)
+                _ (license-state! user state)
+                token (token-of (sign-in! user))
+                meta (call :post "/api/sync/meta" :token token :body {:protocol 1})]
+            (is (= [200 "full"] [(:status meta) (get-in meta [:json :sync])]))
+            (is (= 200 (:status (call :post "/api/sync/graves" :token token :body {}))))
+            (is (= 200 (:status (call :post "/api/sync/upload" :token token :body {:rows []}))))
+            (is (= 200 (:status (call :post "/api/sync/download" :token token :body {:from 0}))))
+            (is (= [200 402] [(ai-status token true) (ai-status token false)]) "the credits still decide")))))
+    (testing "the license still decides for a Computer Sign-in"
+      (with-redefs [license/trial-open? false]
+        (let [user (user!)]
+          (license-state! user :trial-ended)
+          (one "INSERT INTO desktop_tokens (user_id, token_hash) VALUES (?, ?) RETURNING id"
+            (:id user) (desktop-auth/sha256-hex (str "computer-" (:id user))))
+          (is (= 403 (:status (call :post "/api/sync/download" :token (str "computer-" (:id user)) :body {:from 0}))))
+          (is (= 403 (ai-status (str "computer-" (:id user)) true))))))))
+
+(deftest a-browser-does-not-start-the-trial-of-the-sync-license
+  (when (db-up?)
+    (let [user (user!)
+          trial-start #(:trial_started_at (one "SELECT trial_started_at FROM desktop_accounts WHERE user_id = ?" (:id user)))]
+      (call :post "/api/sync/meta" :token (token-of (sign-in! user)) :body {:protocol 1})
+      (is (nil? (trial-start)))
+      (testing "the first Computer Sign-in starts it"
+        (desktop-auth/start-trial! db/ds (:id user))
+        (let [started (trial-start)]
+          (is (some? started))
+          (desktop-auth/start-trial! db/ds (:id user))
+          (is (= started (trial-start)) "and the second one does not start it again"))))))
+
+;; ── Who sends a request ────────────────────────────────────────────
+
+(deftest the-token-comes-first-and-the-session-second
+  (when (db-up?)
+    (let [ada (user!) bob (user!)
+          ada-token (token-of (sign-in! ada))
+          requester (fn [token session]
+                      (:user-id (desktop-auth/requester
+                                  {:session session :headers (if token {"authorization" (str "Bearer " token)} {})})))]
+      (is (= (:id ada) (requester ada-token {:user-id (:id bob)})))
+      (is (= (:id bob) (requester nil {:user-id (:id bob)})))
+      (is (nil? (requester nil {})))
+      (testing "a refused token never falls back to the session, which can be of another account"
+        (is (nil? (requester "not-a-token" {:user-id (:id bob)}))))
+      (testing "a proxy in front of the server can add its own Authorization header"
+        (is (= (:id bob) (:user-id (desktop-auth/requester {:session {:user-id (:id bob)}
+                                                            :headers {"authorization" "Basic YTpi"}})))))
+      (testing "a Computer Sign-in gets nothing here, because its license check is in with-access"
+        (one "INSERT INTO desktop_tokens (user_id, token_hash) VALUES (?, ?) RETURNING id"
+          (:id ada) (desktop-auth/sha256-hex (str "computer-" (:id ada))))
+        (is (nil? (requester (str "computer-" (:id ada)) {})))))))
+
+(deftest the-routes-of-the-web-session-take-the-token
+  (when (db-up?)
+    (let [token (token-of (sign-in! (user!)))]
+      (doseq [uri ["/api/media/999999999" "/api/pdf/999999999"]]
+        (is (= 404 (:status (call :get uri :token token))) uri)
+        (is (not= 404 (:status (call :get uri :token "not-a-token"))) uri)))))
+
+;; ── Settings ───────────────────────────────────────────────────────
+
+(deftest settings-lists-each-browser-sign-in-and-revokes-one
+  (when (db-up?)
+    (let [user (user!)
+          token (token-of (sign-in! user))
+          other (token-of (sign-in! user))
+          sign-ins #(get-in (call :get "/api/web/sign-ins" :token token) [:json :sign_ins])]
+      (one "INSERT INTO desktop_tokens (user_id, token_hash, device_name) VALUES (?, ?, 'Laptop') RETURNING id"
+        (:id user) (str "laptop-" (:id user)))
+      (sign-in! (user!))
+      (let [[mine theirs :as rows] (sort-by (comp not :current) (sign-ins))]
+        (is (= [2 true false] [(count rows) (:current mine) (:current theirs)])
+          "no Computer Sign-in, and no browser of another account")
+        (is (= "Chrome on Linux" (:name mine) (:name theirs)))
+        (is (< (Math/abs (- (System/currentTimeMillis) (:last_used_ms mine))) 60000))
+        (is (nil? (:last_used_ms theirs)) "never used yet")
+        (testing "a revoke answers with the new list, and the revoked token stops working"
+          (let [response (call :post "/api/web/sign-ins/revoke" :token token :body {:id (:id theirs)})]
+            (is (= 200 (:status response)))
+            (is (= [(:id mine)] (map :id (get-in response [:json :sign_ins]))))
+            (is (= 401 (:status (call :post "/api/sync/meta" :token other :body {:protocol 1}))))))
+        (testing "a browser of another account cannot revoke it"
+          (call :post "/api/web/sign-ins/revoke" :token (token-of (sign-in! (user!))) :body {:id (:id mine)})
+          (is (= [(:id mine)] (map :id (sign-ins)))))
+        (testing "an id that is not a number is refused"
+          (is (= 400 (:status (call :post "/api/web/sign-ins/revoke" :token token :body {:id "x"})))))))
+    (is (= 401 (:status (call :get "/api/web/sign-ins"))))))
+
+;; ── Sign-out ───────────────────────────────────────────────────────
+
+(deftest sign-out-ends-the-token-the-session-and-the-cookie
+  (when (db-up?)
+    (let [token (token-of (sign-in! (user!)))]
+      (doseq [[why bearer] [["a live token" token] ["a token that is revoked already" token] ["no token" nil]]]
+        (testing why
+          (let [response (call :post "/api/web/sign-out" :token bearer :session {:user-id 1})]
+            (is (= 200 (:status response)))
+            (is (= [:session nil] (find response :session)))
+            (is (= {:value "" :max-age 0 :path "/"}
+                   (select-keys (get-in response [:cookies browser/cookie-name]) [:value :max-age :path]))))
+          (is (nil? (desktop-auth/bearer-token {:headers {"authorization" (str "Bearer " token)}}))))))))
+
+;; ── The way back to /app/ ──────────────────────────────────────────
+
+(defn- location [response] (get-in response [:headers "Location"]))
+
+(deftest the-sign-in-page-of-the-app-comes-back-to-the-app
+  (let [page (call :get "/app/sign-in" :session {})]
+    (is (= [302 "/"] [(:status page) (location page)]))
+    (is (= "/app/" (desktop-auth/return-path (:session page))))
+    (testing "the sign-in form"
+      (with-redefs [auth/authenticate (fn [_ password] (if (= "right" password) {:success true :user-id 7} {:success false :error "Wrong"}))]
+        (let [post (fn [session password]
+                     (api/login-post-handler {:session session :params {"user" "ada" "password" password}}))
+              wrong (post (:session page) "wrong")
+              empty-form (post (:session wrong) "")
+              right (post (:session empty-form) "right")]
+          (is (= ["/" "/" "/app/"] (map location [wrong empty-form right])))
+          (is (= {:user-id 7} (:session right)) "the return path is spent"))))
+    (testing "Google sign-in, also after an attempt that failed"
+      (with-redefs [google-oauth/configured? (constantly true)
+                    google-oauth/auth-url identity
+                    google-oauth/exchange-code (fn [code] (if (= "good" code) {:sub "1" :email "a@example.org"} (throw (ex-info "refused" {}))))
+                    google-oauth/find-or-create-user (fn [& _] {:user-id 8 :new? false})
+                    db/grant-signup-credits! (constantly nil)]
+        (let [start (fn [session] (:session (api/google-auth-handler {:session session})))
+              back (fn [session params] (api/google-callback-handler {:session session :params params}))
+              started (start (:session page))
+              failures [(back started {"code" "good" "state" "not mine"})
+                        (back started {"code" "" "state" (:oauth-state started)})
+                        (back started {"code" "bad" "state" (:oauth-state started)})]]
+          (doseq [failure failures]
+            (is (= "/" (location failure)))
+            (is (string? (:auth-error (:session failure))))
+            (let [again (start (:session failure))
+                  done (back again {"code" "good" "state" (:oauth-state again)})]
+              (is (= "/app/" (location done)))
+              (is (= 8 (:user-id (:session done)))))))))
+    (testing "a person who is signed in goes back at once"
+      (is (= "/app/" (location (call :get "/app/sign-in" :session {:user-id 7})))))))
+
+(deftest only-two-return-paths-are-accepted
+  (is (= "/desktop/authorize?a=1" (desktop-auth/return-path {:desktop-return "/desktop/authorize?a=1"})))
+  (doseq [path ["//evil.example" "https://evil.example/app/" "/app/../settings" "/app/sign-in" "/app" "/app/?x=1" "/settings" "" nil 7]]
+    (is (= "/" (desktop-auth/return-path {:desktop-return path})) (pr-str path))))

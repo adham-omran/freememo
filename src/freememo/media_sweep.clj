@@ -46,7 +46,8 @@
    holds. Deleting the row would sync a grave down, and the desktop's apply
    would delete its own copy and cascade into that card. So the sweep never
    marks or deletes media of an account with a desktop token or a desktop
-   account row. The desktop peer runs no sweep either.
+   account row. The desktop peer runs no sweep either. A Browser Sign-in counts
+   too, because a browser also makes cards offline.
 
    **Storage.** Each deleted row's `byte_size` comes off `users.usage_bytes`,
    which the storage meter reads."
