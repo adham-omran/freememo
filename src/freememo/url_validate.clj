@@ -8,7 +8,8 @@
    can return a public address to the validator and a private address to
    the fetcher. Closing this requires resolving once and pinning the IP at
    the HTTP-client level; not implemented here."
-  (:require [clojure.string :as str])
+  (:require [clojure.string :as str]
+            [freememo.config :as config])
   (:import [java.net URI InetAddress UnknownHostException]))
 
 (defn- private-or-loopback?
@@ -18,6 +19,12 @@
     (.isLinkLocalAddress addr)
     (.isSiteLocalAddress addr)
     (.isMulticastAddress addr)))
+
+(defn- test-origin?
+  "True iff `uri` is at `config/import-test-origin`, which only the server of a test has."
+  [^URI uri]
+  (when-let [origin (config/import-test-origin)]
+    (= origin (str (.getScheme uri) "://" (.getRawAuthority uri)))))
 
 (defn safe-url?
   "True iff url-string parses as http/https with a host whose every resolved
@@ -30,8 +37,9 @@
       (boolean
         (and host
           (#{"http" "https"} scheme)
-          (let [addrs (InetAddress/getAllByName host)]
-            (and (seq addrs)
-              (every? (complement private-or-loopback?) addrs))))))
+          (or (test-origin? uri)
+            (let [addrs (InetAddress/getAllByName host)]
+              (and (seq addrs)
+                (every? (complement private-or-loopback?) addrs)))))))
     (catch UnknownHostException _ false)
     (catch Exception _ false)))

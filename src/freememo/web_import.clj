@@ -75,8 +75,10 @@
    its video id).
 
    A YouTube URL is answered before the page fetch: the video streams from
-   YouTube, so there is nothing to fetch (plans/youtube-kind.md 2.1)."
-  [user-id url]
+   YouTube, so there is nothing to fetch (plans/youtube-kind.md 2.1).
+
+   `commit!` runs the write of a web topic, as in `import-url!*`."
+  [user-id url commit!]
   (try
     (if-let [parsed (youtube-url/parse url)]
       (youtube-import/import! user-id parsed)
@@ -104,15 +106,20 @@
                :title (:topics/title existing-topic)}
               (let [html (:html (image-rehost/rehost-html-images!
                                    {:html (:html r) :base-url (:url r) :user-id user-id}))
-                    topic-id (db/create-web-topic! user-id (:title r) html
-                               {:url (:url r)
-                                :source-type (:source-type r)
-                                :issued-date-parts (:issued-date-parts r)})]
+                    {:keys [success error] topic-id :id}
+                    (commit! (fn [conn]
+                               {:success true
+                                :id (db/create-web-topic! conn user-id (:title r) html
+                                      {:url (:url r)
+                                       :source-type (:source-type r)
+                                       :issued-date-parts (:issued-date-parts r)})}))]
                 (when topic-id
                   (attach-biblio-best-effort! user-id topic-id (:biblio r))
                   (commands/bump! user-id :import-document))
-                {:ok true :flow :imported :topic-id topic-id
-                 :title (:topics/title (db/get-topic topic-id))}))))))
+                (if success
+                  {:ok true :flow :imported :topic-id topic-id
+                   :title (:topics/title (db/get-topic topic-id))}
+                  {:ok false :error error})))))))
     (catch Exception e
       (tel/error! {:id ::import-url :data {:user-id user-id :url url}} e)
       {:ok false :error (.getMessage e)})))
@@ -122,9 +129,15 @@
    Post: the shared import records its result and activity outcome.
    Invariant: every URL entry point uses this lifecycle. A YouTube import that
    may not embed keeps that fact on its topic (`topic_youtube`), where the
-   video pane reads it (plan item 2.11.1)."
-  [user-id url]
-  (import-activity/run-url! user-id url #(fetch-and-import-url!* user-id url)))
+   video pane reads it (plan item 2.11.1).
+
+   `commit!`, if given, runs the write of a web topic. It takes `write!`, gives it a
+   transaction, and gives back its result map with :success and :id. It can refuse, and
+   it then gives {:success false :error S} and runs nothing. A YouTube import does not
+   use it."
+  [user-id url & [commit!]]
+  (import-activity/run-url! user-id url
+    #(fetch-and-import-url!* user-id url (or commit! (fn [write!] (write! db/ds))))))
 
 (defn import-html!*
   "Pre: title and content are non-blank. run-id is nil or owns HTML review.
@@ -273,6 +286,18 @@
   (cond-> {:ok false :error (:error result)}
     (:code result) (assoc :code (:code result))))
 
+(defn import-pdf!*
+  "Make a PDF topic of a staged entry that its caller claimed.
+   Pre  : `commit!` is nil, or it runs the write as `pdf/save-pdf` says.
+   Post : {:ok true :topic-id N}, or {:ok false :error S :code C?} and no topic."
+  [user-id {:keys [bytes filename extra]} commit!]
+  (let [{:keys [success id] :as result} (pdf/save-pdf user-id filename bytes commit!)]
+    (if success
+      (do (attach-biblio-best-effort! user-id id (:web-biblio extra))
+          (commands/bump! user-id :import-document)
+          {:ok true :topic-id id})
+      (failed-save result))))
+
 (defn confirm-staged-upload!*
   "Finalize a staged binary upload into a topic.
    Pre  : user-id owns the staged upload; upload-id is unclaimed; image-mode is :reduce or :strip.
@@ -287,13 +312,7 @@
             image-mode (or image-mode :reduce)]
         (case flow
           :pdf
-          (let [result (pdf/save-pdf user-id filename bytes)]
-            (if (:success result)
-              (let [topic-id (:id result)]
-                (attach-biblio-best-effort! user-id topic-id web-biblio)
-                (commands/bump! user-id :import-document)
-                {:ok true :topic-id topic-id})
-              (failed-save result)))
+          (import-pdf!* user-id entry nil)
 
           :epub
           (let [result (epub/process-epub bytes image-mode)]

@@ -21,6 +21,7 @@
    [freememo.user-state :as us]
    [freememo.biblio-import :as biblio-import]
    [freememo.browser-generate :as browser-generate]
+   [freememo.browser-import :as browser-import]
    [freememo.browser-jobs :as browser-jobs]
    [freememo.browser-sign-in :as browser-sign-in]
    [freememo.content-type :as ct]
@@ -1533,6 +1534,8 @@
    {:method :get  :path "/api/web/jobs"         :handler #'browser-jobs/list-handler}
    {:method :post :path "/api/web/jobs/cancel"  :handler #'browser-jobs/cancel-handler :body :small}
    {:method :post :path "/api/web/jobs/generate-cards" :handler #'browser-generate/start-handler :body :small}
+   {:method :post :path "/api/web/jobs/import-pdf" :handler #'browser-import/pdf-handler :body :small}
+   {:method :post :path "/api/web/jobs/import-page" :handler #'browser-import/page-handler :body :small}
    {:method :get  :path "/api/desktop/feed"     :handler #'update-feed/feed-handler}
    {:method :post :path "/api/desktop/id-block" :handler #'desktop-auth/id-block-handler :body :small}
    {:method :post :path "/api/announcements"    :handler #'announcements/handler :body :small}
