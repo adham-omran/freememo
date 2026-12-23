@@ -9,10 +9,12 @@
             [cheshire.core :as json]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
+            [freememo.cards :as cards]
             [freememo.db :as db]
             [freememo.desktop-auth :as auth]
             [freememo.staged-delete :as staged-delete]
-            [freememo.sync-server :as server])
+            [freememo.sync-server :as server]
+            [freememo.undo :as undo])
   (:import [java.io ByteArrayInputStream]))
 
 (def ^:private opts {:builder-fn rs/as-unqualified-lower-maps})
@@ -141,6 +143,27 @@
             (is (= {g [(when-not undone-first? entry) nil]} (marks (:topics answer) g)) "the answer says that the topic is hidden"))
           (when-not undone-first? (undo! account entry))
           (is (= ["Edited in the browser" b nil] (at-the-server g))))))))
+
+(deftest an-edit-of-a-card-comes-back-when-the-browser-sees-the-delete-and-the-undo-in-one-sync
+  (when (db-up?)
+    (doseq [[deleted later-edit wanted] [[:document false "Edited in the browser"] [:card false "Edited in the browser"] [:document true "Edited on the server"]]]
+      (testing (str "the delete of the " (name deleted) ", " (if later-edit "with a later edit on the server" "with no other edit"))
+        (let [{:keys [u a in-b] :as account} (account!)
+              _ (settle!)
+              {:strs [to rows]} (ask! server/download-handler account {:from 0})
+              card (some (fn [{t "t" r "r"}] (when (and (= t "flashcards") (= in-b (get r "id"))) r)) rows)
+              ;; The snapshot of a delete holds whole seconds, so the two edits are not in the same second.
+              at (if later-edit (:t (one "SELECT to_json(clock_timestamp() - interval '5 seconds')#>>'{}' AS t")) (now))
+              edit (assoc card "question" "Edited in the browser" "mtime" at)]
+          (when later-edit (one "UPDATE flashcards SET question = 'Edited on the server' WHERE id = ? RETURNING id" in-b))
+          (if (= deleted :document)
+            (undo! account (delete! account a))
+            (undo/undo-entry! u (:undo-id (cards/delete-card-row! u [in-b]))))
+          (let [answer (ask! server/upload-handler account
+                         {:base to :graves_to to :keep_place true
+                          :rows [{"t" "flashcards" "k" {"id" in-b} "r" edit "b" {}}]})]
+            (is (= [] (get answer "rejected")))
+            (is (= wanted (:question (one "SELECT question FROM flashcards WHERE id = ?" in-b))))))))))
 
 (deftest a-topic-that-the-browser-moved-out-stays-whatever-came-first
   (when (db-up?)

@@ -3956,6 +3956,18 @@
       (bypass! "")
       result)))
 
+(defn- delete-or-undo!
+  "Run `(f)`, which writes the mark of a delete on topics in `tx`, or which undoes a delete.
+   On the server this is not an edit of the topics and the cards. A browser that did not sync
+   yet can have an edit or a move of one of them. With a new edit time, the delete or its undo
+   would replace it (the browser app, tickets 31 and 18). Each row still gets a new `usn`, so the
+   clients hear of it. A Local Install writes these rows as an edit, as before
+   (plans/sync-correctness ticket 11). Returns what `f` returns."
+  [tx f]
+  (if (:server (jdbc/execute-one! tx ["SELECT freememo_sync_peer() = 'server' AS server"] {:builder-fn rs/as-unqualified-maps}))
+    (not-as-an-edit! tx f)
+    (f)))
+
 (defn- repair-card-roots!
   "Point the cards of topics that moved at the document that they are in now. An
    older version did not do this on a move, and then the purge of the old document
@@ -11604,7 +11616,7 @@
   [snapshot-rows]
   (when (seq snapshot-rows)
     (jdbc/with-transaction [tx ds]
-      (restore-flashcards-tx! tx snapshot-rows))))
+      (delete-or-undo! tx #(restore-flashcards-tx! tx snapshot-rows)))))
 
 (def ^:private group-ts-cols
   "Timestamp columns shared by occlusion_groups and score_groups."
@@ -11641,7 +11653,7 @@
   (jdbc/with-transaction [tx ds]
     (restore-group-rows-tx! tx :occlusion_groups (:occlusion-groups snapshot))
     (restore-group-rows-tx! tx :score_groups (:score-groups snapshot))
-    (restore-flashcards-tx! tx (:cards snapshot))))
+    (delete-or-undo! tx #(restore-flashcards-tx! tx (:cards snapshot)))))
 
 (defn restore-pin!
   "Re-insert a removed pin from its snapshot, preserving the original id.
@@ -11880,18 +11892,6 @@
                 {:builder-fn rs/as-unqualified-maps}))
           0))))
 
-(defn- write-delete-mark!
-  "Run `(f)`, which writes only `staged_delete_id` of topics in `tx`. On the server this is
-   not an edit of the topics. A browser that did not sync yet can have an edit or a move of
-   such a topic. With a new edit time, the delete or its undo would replace it
-   (the browser app, ticket 31). Each topic still gets a new `usn`, so the clients hear of the
-   mark. A Local Install writes the mark as an edit, as before
-   (plans/sync-correctness ticket 11). Returns what `f` returns."
-  [tx f]
-  (if (:server (jdbc/execute-one! tx ["SELECT freememo_sync_peer() = 'server' AS server"] {:builder-fn rs/as-unqualified-maps}))
-    (not-as-an-edit! tx f)
-    (f)))
-
 (defn stage-topics-for-deletion!
   "Hide each topic of `topic-ids` + its whole subtree (set staged_delete_id)
    and hard-delete the subtrees' flashcards, all in one transaction, under ONE
@@ -11936,7 +11936,7 @@
           ;; already being destroyed and the client attempt is fire-and-forget.
           ;; An undo does not resurrect the note, so the tombstone stays correct.
           (record-anki-tombstones! tx user-id deleted)
-          (write-delete-mark! tx
+          (delete-or-undo! tx
             #(jdbc/execute! tx
                ["UPDATE topics t SET staged_delete_id = ?
                  WHERE t.id = ANY(?) AND NOT EXISTS (
@@ -11989,8 +11989,8 @@
     (if (in-another-delete? tx (:id entry) (:entity_refs entry))
       {:in-deleted? true}
       (let [cards (:cards (:snapshot entry))]
-        (restore-flashcards-tx! tx (without-lost-parents tx cards))
-        (let [topics (write-delete-mark! tx
+        (delete-or-undo! tx #(restore-flashcards-tx! tx (without-lost-parents tx cards)))
+        (let [topics (delete-or-undo! tx
                        #(jdbc/execute! tx
                           ["UPDATE topics SET staged_delete_id = NULL WHERE staged_delete_id = ? RETURNING id" (:id entry)]
                           {:builder-fn rs/as-unqualified-maps}))
