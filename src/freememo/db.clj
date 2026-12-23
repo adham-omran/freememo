@@ -760,6 +760,10 @@
   (jdbc/execute! ds ["CREATE INDEX IF NOT EXISTS idx_assistant_messages_chat_ord
                       ON assistant_messages(chat_id, ord, id)"]))
 
+(def interrupted-by-restart
+  "The error text of an assistant run whose server ended before the run did."
+  "Interrupted by server restart.")
+
 (defn- setup-schema-assistant!
   "AI assistant chats, message transcripts, durable runs, and evidence.
    Split out of setup-schema (see 7.4); called from it in order."
@@ -793,6 +797,9 @@
   ;; row bearing this id appears in the transcript — a globally-unique key that
   ;; survives the round trip. NULL on assistant/server-originated rows.
   (jdbc/execute! ds ["ALTER TABLE assistant_messages ADD COLUMN IF NOT EXISTS client_id TEXT"])
+  ;; A browser asks for its turn by the client id, two times each second (freememo.browser-assistant).
+  (jdbc/execute! ds ["CREATE INDEX IF NOT EXISTS idx_assistant_messages_client
+                      ON assistant_messages(client_id) WHERE client_id IS NOT NULL"])
   (jdbc/execute! ds ["CREATE INDEX IF NOT EXISTS idx_assistant_messages_chat
                       ON assistant_messages(chat_id, id)"])
   (setup-assistant-message-ord!)
@@ -969,9 +976,9 @@
          "AND r.owner_slot IS NOT DISTINCT FROM ?") (launch-env/getenv "FREEMEMO_SLOT")])
     (jdbc/execute! tx
       [(str "UPDATE assistant_runs SET status = 'failed', "
-         "error_text = 'Interrupted by server restart.', failed_at = CURRENT_TIMESTAMP "
+         "error_text = ?, failed_at = CURRENT_TIMESTAMP "
          "WHERE status IN ('queued','streaming','stop-requested') "
-         "AND owner_slot IS NOT DISTINCT FROM ?") (launch-env/getenv "FREEMEMO_SLOT")]))
+         "AND owner_slot IS NOT DISTINCT FROM ?") interrupted-by-restart (launch-env/getenv "FREEMEMO_SLOT")]))
 )
 
 (defn- setup-schema-annotations!

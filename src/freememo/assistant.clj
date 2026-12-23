@@ -1863,7 +1863,10 @@
   ;; chat id → {:cancelled? bool}
   (atom {}))
 
-(defn- preparing? [chat-id]
+(defn preparing?
+  "Whether this process prepares an answer in `chat-id`. After a failure, it is true from before the run
+   fails until the run of the second try exists."
+  [chat-id]
   (contains? @!preparing chat-id))
 
 (defn- claim-preparation!
@@ -3247,6 +3250,12 @@
                                (vec (get images (:id row)))))]
                [(:id row) (transcript-message-view message)])))
       rows)))
+
+(defn transcript-rows-of
+  "The transcript rows of the owned messages `ids`, in that order."
+  [user-id ids]
+  (let [views (history-message-views user-id ids)]
+    (into [] (keep views) ids)))
 
 (defn transcript-page*
   "Read and project a fixed transcript page away from the session reactor."

@@ -11,7 +11,7 @@
    | POST /api/web/jobs/cancel  | `job`                | cancels one, if it still runs     |
 
    A kind of job has a route of its own that starts it, such as
-   `freememo.browser-generate`. Each route takes the token of the browser, or its web
+   `freememo.browser-generate` and `freememo.browser-assistant`. Each route takes the token of the browser, or its web
    session. Each answer is {jobs: [{id, state, message, reason}], credits}. A job that
    is not in `jobs` never started. `credits` is the balance, or null when this server
    has no credits.
@@ -53,7 +53,7 @@
   7)
 
 (defonce ^:private !live
-  ;; The jobs that this process runs: {[user-id id] cancel!}.
+  ;; The jobs that this process runs: {[user-id id] {:cancel! :settled}}, as `start!` got them.
   (atom {}))
 
 (defn- uuid-text
@@ -82,15 +82,21 @@
                     opts))]
     (remove running ids)))
 
+(declare end!)
+
 (defn beat!
-  "Say that this process still runs its jobs, and stop those that ended in the table: another
-   process took their cancel. Total: a failure is logged, and the next beat tries again."
+  "Say that this process still runs its jobs, stop those that ended in the table: another process
+   took their cancel, and end those whose work is over (`:settled`). Total: a failure is logged,
+   and the next beat tries again."
   []
   (try
     (let [live @!live]
       (doseq [lost (when (seq live) (lost-jobs (keys live)))]
         (swap! !live dissoc lost)
-        ((get live lost))))
+        ((:cancel! (get live lost))))
+      (doseq [[[user-id id :as job] {:keys [settled]}] live
+              :when (and settled (contains? @!live job))]
+        (when-let [end (settled)] (end! user-id id end))))
     (catch Exception e (tel/error! {:id ::beat} e))))
 
 (defonce ^:private heart
@@ -138,14 +144,16 @@
   "Start the job `id`, if no request started it before.
    Pre:  `id` is the text of a UUID. `begin!` starts the work and returns nil, or it
          returns the end of the job when the work cannot start. The work calls `end!`
-         at its end. `cancel!` asks the work to stop, and it ends the job too.
+         at its end. `cancel!` asks the work to stop, and it ends the job too. Work that
+         has a durable end of its own can give `settled` in place of the call: it returns
+         the end of the job, or nil while the work runs. The heartbeat asks it.
    Post: the row of the job exists. `begin!` ran at most once for this account and id."
-  [{:keys [user-id id kind begin! cancel!]}]
+  [{:keys [user-id id kind begin! cancel! settled]}]
   (when (jdbc/execute-one! db/ds
           ["INSERT INTO browser_jobs (user_id, id, kind) VALUES (?, CAST(? AS uuid), ?)
             ON CONFLICT (user_id, id) DO NOTHING RETURNING id" user-id id kind])
     @heart
-    (swap! !live assoc [user-id id] cancel!)
+    (swap! !live assoc [user-id id] {:cancel! cancel! :settled settled})
     (when-let [end (try (begin!)
                      (catch Exception e
                        (tel/error! {:id ::begin :data {:user-id user-id :job id :kind kind}} e)
@@ -157,13 +165,13 @@
   "Cancel the job, if it still runs. Another process can have it. Its next `beat!` or its
    `commit!` then finds that the job ended."
   [user-id id]
-  (if-let [cancel! (get @!live [user-id id])]
+  (if-let [{:keys [cancel!]} (get @!live [user-id id])]
     (cancel!)
     (end! user-id id {:state "cancelled"})))
 
 ;; ── The routes ─────────────────────────────────────────────────────
 
-(defn- json-response [status body]
+(defn json-response [status body]
   {:status status
    :headers {"Content-Type" "application/json" "Cache-Control" "no-store"}
    :body (json/generate-string body)})
@@ -186,11 +194,16 @@
        WHERE user_id = ? AND id = ANY (CAST(? AS uuid[])) ORDER BY created_at, id" user-id (uuids ids)]
     opts))
 
+(defn states!
+  "What each route says about the jobs `ids`: {:jobs :credits}."
+  [user-id ids]
+  {:jobs (if (seq ids) (refreshed-states! user-id ids) [])
+   :credits (when (config/credits-enabled?) (db/get-credit-balance user-id))})
+
 (defn answer
   "The answer of each route about the jobs `ids`."
   [user-id ids]
-  (json-response 200 {:jobs (if (seq ids) (refreshed-states! user-id ids) [])
-                      :credits (when (config/credits-enabled?) (db/get-credit-balance user-id))}))
+  (json-response 200 (states! user-id ids)))
 
 (defn with-job
   "The answer to a request about the job that its body names. `work` gets the account,
@@ -205,16 +218,24 @@
       (nil? id) (bad-request)
       :else (or (work user-id id body) (answer user-id [id])))))
 
-(defn list-handler
-  "GET /api/web/jobs?ids=ID,ID"
-  [request]
+(defn with-ids
+  "The answer to a request about the jobs that its `ids` name, with commas. `work` gets the
+   account and the ids.
+   Post: 401 with no requester, and 400 with an id that is no UUID or with more than 100. `work`
+         does not run then."
+  [request work]
   (let [{:keys [user-id]} (desktop-auth/requester request)
         named (remove str/blank? (str/split (or (local-http/query-param request "ids") "") #","))
         ids (keep uuid-text named)]
     (cond
       (nil? user-id) (json-response 401 {:error "unauthorized"})
       (or (not= (count ids) (count named)) (> (count ids) 100)) (bad-request)
-      :else (answer user-id ids))))
+      :else (work user-id ids))))
+
+(defn list-handler
+  "GET /api/web/jobs?ids=ID,ID"
+  [request]
+  (with-ids request answer))
 
 (defn cancel-handler
   "POST /api/web/jobs/cancel"
