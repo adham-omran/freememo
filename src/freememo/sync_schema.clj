@@ -128,15 +128,6 @@
   "Class 5 counters (1.6). They take the maximum of both peers."
   {:occlusion_groups ["next_ordinal"]})
 
-(def peer-local-columns
-  "Columns that no apply takes (class 7 inside a synced table). Each names a
-   peer-local row, so the receiver keeps its own value (2.4.3). Only
-   `delete-mark-columns` are on the wire."
-  {:topics ["staged_delete_id" "new_in_delete_id"]
-   :curricula ["staged_delete_id"]
-   :assistant_runs ["owner_slot"]
-   :assistant_chats ["staged_delete_id"]})
-
 (def delete-mark-columns
   "The peer-local columns that the server sends all the same: the marks of a delete that
    the user can undo for 12 hours (`db/stage-topics-for-deletion!`). `staged_delete_id` hides
@@ -147,6 +138,15 @@
    names for its own deletes, so it drops the values, as each column that is not in `:sent`.
    The server drops them from an upload for the same reason."
   {:topics ["staged_delete_id" "new_in_delete_id"]})
+
+(def peer-local-columns
+  "Columns that the server and a Local Install never take from the other peer (class 7
+   inside a synced table). Each names a peer-local row, so the receiver keeps its own value
+   (2.4.3). Only `delete-mark-columns` are on the wire."
+  (merge delete-mark-columns
+    {:curricula ["staged_delete_id"]
+     :assistant_runs ["owner_slot"]
+     :assistant_chats ["staged_delete_id"]}))
 
 (def derived-columns
   "Class 6 columns inside a synced table. Never sent; the apply recomputes
