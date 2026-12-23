@@ -53,7 +53,8 @@
 (defn sync-scope
   "The rows of `table` that belong to the account: the export scope (2.10)
    without its staged-delete filter. A staged topic still exists, and its rows
-   must keep syncing until the purge turns it into graves.
+   must keep syncing until the purge turns it into graves. The rows have the mark
+   of the delete (`schema/delete-mark-columns`), so a client can hide them.
    Post: {:where sql :params n}; `t` is the table alias."
   [table]
   (let [{:keys [where params]} (or (fmt/entity-scopes table)
@@ -246,7 +247,7 @@
                 (let [result (apply/apply-rows! tx ctx (get body "rows" []))]
                   {:xid (:x (jdbc/execute-one! tx ["SELECT pg_current_xact_id()::text::bigint AS x"] opts))
                    :result result
-                   :corrections (into [] (keep (fn [[table k]] (apply/read-row tx table k)))
+                   :corrections (into [] (keep (fn [[table k]] (apply/read-row tx table k {:delete-marks? true})))
                                   (:corrections result))})))]
         (doseq [row (get body "rows" []) [_ b] (get row "b")]
           (some-> (blob-file user-id (get b "sha256")) .delete))
@@ -286,7 +287,7 @@
    the limit. A small sync does not. It reads every synced table each time, so
    it keeps the cheap stored plan on the usn index."
   [conn table {:keys [where params wide?]} limit]
-  (apply/read-rows conn table where params {:limit limit :plan-for-values? wide?}))
+  (apply/read-rows conn table where params {:limit limit :plan-for-values? wide? :delete-marks? true}))
 
 (defn- window-count [conn table {:keys [where params]}]
   (:n (jdbc/execute-one! conn (into [(format "SELECT count(*) AS n FROM %s t WHERE %s" (name table) where)] params)

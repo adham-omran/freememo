@@ -129,12 +129,24 @@
   {:occlusion_groups ["next_ordinal"]})
 
 (def peer-local-columns
-  "Columns that are never sent (class 7 inside a synced table). Each names a
-   peer-local row, so the receiver keeps its own value (2.4.3)."
+  "Columns that no apply takes (class 7 inside a synced table). Each names a
+   peer-local row, so the receiver keeps its own value (2.4.3). Only
+   `delete-mark-columns` are on the wire."
   {:topics ["staged_delete_id" "new_in_delete_id"]
    :curricula ["staged_delete_id"]
    :assistant_runs ["owner_slot"]
    :assistant_chats ["staged_delete_id"]})
+
+(def delete-mark-columns
+  "The peer-local columns that the server sends all the same: the marks of a delete that
+   the user can undo for 12 hours (`db/stage-topics-for-deletion!`). `staged_delete_id` hides
+   a topic, and `new_in_delete_id` says that a topic is new in a document that this delete
+   hides. The values name a row of `undo_log`, so for a client each one is only the name of
+   a delete.
+   The browser app hides these topics (the browser app, ticket 31). A Local Install has the same
+   names for its own deletes, so it drops the values, as each column that is not in `:sent`.
+   The server drops them from an upload for the same reason."
+  {:topics ["staged_delete_id" "new_in_delete_id"]})
 
 (def derived-columns
   "Class 6 columns inside a synced table. Never sent; the apply recomputes

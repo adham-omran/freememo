@@ -138,19 +138,22 @@
    PostgreSQL builds the JSON of every selected row before the sort.
    With `:plan-for-values?`, PostgreSQL plans the query for these `params`. Use
    it when the best plan depends on them.
+   With `:delete-marks?`, a row also has the marks of a delete that the user can
+   undo (`schema/delete-mark-columns`). Only the server sends them.
    Pre:  `params` bind the placeholders in `where`.
-   Post: each row's `r` holds only `:sent` columns; `b` maps each blob column
-         that holds a value to {}."
+   Post: each row's `r` holds only `:sent` columns and those marks; `b` maps each
+         blob column that holds a value to {}."
   ([conn table where params] (read-rows conn table where params {}))
-  ([conn table where params {:keys [limit plan-for-values?]}]
+  ([conn table where params {:keys [limit plan-for-values? delete-marks?]}]
    (let [{:keys [name key sent-cols blob]} (table-meta conn table)
+         cols (cond-> sent-cols delete-marks? (into (schema/delete-mark-columns table)))
          flags (for [[c _] blob] (format ", (t.%s IS NOT NULL) AS has_%s" c c))
          by-key (str " ORDER BY " (str/join ", " (map #(str "t." %) key)))
          selected (str name " t WHERE " where)
          from (if limit
                 (str "(SELECT t.* FROM " selected by-key " LIMIT " (long limit) ") t" by-key)
                 selected)
-         sql (format "SELECT %s::text AS r%s FROM %s" (row-json sent-cols) (apply str flags) from)
+         sql (format "SELECT %s::text AS r%s FROM %s" (row-json cols) (apply str flags) from)
          execute! (if plan-for-values? execute-planned-for-values! jdbc/execute!)]
      (mapv (fn [rec]
              (let [r (json/parse-string (:r rec))]
@@ -161,10 +164,11 @@
        (execute! conn (into [sql] params) {:builder-fn rs/as-unqualified-lower-maps})))))
 
 (defn read-row
-  "The wire row for one key, or nil."
-  [conn table key-map]
-  (let [meta (table-meta conn table)]
-    (first (read-rows conn table (key-match meta) [(->json key-map)]))))
+  "The wire row for one key, or nil. `opts` are those of `read-rows`."
+  ([conn table key-map] (read-row conn table key-map {}))
+  ([conn table key-map opts]
+   (let [meta (table-meta conn table)]
+     (first (read-rows conn table (key-match meta) [(->json key-map)] opts)))))
 
 ;; ── Apply transaction ──────────────────────────────────────────────
 
@@ -872,15 +876,40 @@
                   (update :touched conj :topics :flashcards :card_versions))
           (= peer :server) (update :corrections into returned))))))
 
+(defn- name-deletes
+  "The batch `rows` can put work into a document that the user deleted, and the next download
+   of the sender leaves out what its own upload wrote. So the sender gets the marks of the
+   delete here (the browser app, ticket 31).
+   Post: each topic of the batch with a mark is in `:corrections`, and so is each topic with a
+         mark that a row of the batch is in, at any depth. The sender can need all of them: a
+         new topic names the delete only while it is still in the deleted document."
+  [tx state rows]
+  (let [ids (into #{}
+              (comp (mapcat (fn [{:strs [t r]}] (map #(get r %) (if (= "topics" t) ["id" "parent_id"] ["topic_id"])))) (filter int?))
+              rows)]
+    (if (empty? ids)
+      state
+      (update state :corrections into (map (fn [{:keys [id]}] [:topics {"id" id}]))
+        (jdbc/execute! tx ["WITH RECURSIVE above AS (
+                              SELECT id, parent_id FROM topics WHERE id = ANY(?)
+                              UNION
+                              SELECT t.id, t.parent_id FROM topics t JOIN above ON t.id = above.parent_id)
+                            SELECT t.id FROM topics t JOIN above ON above.id = t.id
+                            WHERE t.staged_delete_id IS NOT NULL OR t.new_in_delete_id IS NOT NULL"
+                           (long-array ids)]
+          {:builder-fn rs/as-unqualified-lower-maps})))))
+
 (defn- finish!
-  "Recompute class 6 columns for what the batch `rows` wrote (2.5), and keep the topics that
-   it moved out of a deleted document."
+  "Recompute class 6 columns for what the batch `rows` wrote (2.5), keep the topics that it
+   moved out of a deleted document, and name the deletes that it met."
   [tx {:keys [peer deleting] :as ctx} state rows]
   (when (seq (:restamp state))
     (db/restamp-card-digests! tx (vec (:restamp state))))
   (let [state (keep-moved-out! tx ctx state rows)]
     ;; In the early upload, a topic can still wait for its new parent.
-    (cond->> state (and (= peer :server) (nil? deleting)) (correct-roots! tx))))
+    (if (and (= peer :server) (nil? deleting))
+      (name-deletes tx (correct-roots! tx state) rows)
+      state)))
 
 (def ^:private removed-cards
   "The cards `f` that go when the row `t` of a table is deleted. `:topics` is

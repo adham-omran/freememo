@@ -386,7 +386,7 @@
       (is (= "edited here" (question in-b)))
       (is (= {in-b b} (roots in-b))))))
 
-;; ── This desktop moves a topic out of a document that the web deleted, before the purge (ticket 10) ──
+;; ── This desktop moves a topic out of a document that the web deleted, before the purge (tickets 10 and 11) ──
 
 (deftest a-topic-that-moves-out-during-the-undo-window-of-the-web-stays
   (when (e2e?)
@@ -410,6 +410,30 @@
             (on-the-web purge!)
             (sync!)
             (is-kept! library place)
+            (is (= [] (take-conflicts!)))))))))
+
+(deftest what-this-desktop-did-before-the-delete-of-the-web-is-not-lost
+  ;; Ticket 11, case 1. The mark of the delete is no edit, so the older move and the older edit win.
+  (when (e2e?)
+    (doseq [end [:purge :undo]]
+      (testing (str "the end of the delete: " end)
+        (let [{:keys [a b g o in-a in-b in-g] :as library} (two-documents!)]
+          (move! b o)
+          (edit-topic! db/ds a "edited here")
+          (let [entry (on-the-web #(delete! a))]
+            (sync!)
+            (is (= #{b g} (shown @server-ds a b g)) "the web shows B in its new place")
+            (is (= [] (take-conflicts!)))
+            (case end
+              :purge (do (on-the-web purge!)
+                       (sync!)
+                       (is-kept! library o))
+              :undo (do (is (:ok? (on-the-web #(undo/undo-entry! @desktop-user entry))))
+                      (sync!)
+                      (is (= {a nil b o g b} (tree a b g)))
+                      (is (= #{a b g} (shown @server-ds a b g)))
+                      (is (= "edited here" (content a)))
+                      (is (= {in-a a in-b o in-g o} (roots in-a in-b in-g)))))
             (is (= [] (take-conflicts!)))))))))
 
 (deftest what-the-web-changed-before-its-delete-comes-with-the-moved-topic

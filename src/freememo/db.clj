@@ -11867,6 +11867,18 @@
                 {:builder-fn rs/as-unqualified-maps}))
           0))))
 
+(defn- write-delete-mark!
+  "Run `(f)`, which writes only `staged_delete_id` of topics in `tx`. On the server this is
+   not an edit of the topics. A browser that did not sync yet can have an edit or a move of
+   such a topic. With a new edit time, the delete or its undo would replace it
+   (the browser app, ticket 31). Each topic still gets a new `usn`, so the clients hear of the
+   mark. A Local Install writes the mark as an edit, as before
+   (plans/sync-correctness ticket 11). Returns what `f` returns."
+  [tx f]
+  (if (:server (jdbc/execute-one! tx ["SELECT freememo_sync_peer() = 'server' AS server"] {:builder-fn rs/as-unqualified-maps}))
+    (not-as-an-edit! tx f)
+    (f)))
+
 (defn stage-topics-for-deletion!
   "Hide each topic of `topic-ids` + its whole subtree (set staged_delete_id)
    and hard-delete the subtrees' flashcards, all in one transaction, under ONE
@@ -11911,12 +11923,13 @@
           ;; already being destroyed and the client attempt is fire-and-forget.
           ;; An undo does not resurrect the note, so the tombstone stays correct.
           (record-anki-tombstones! tx user-id deleted)
-          (jdbc/execute! tx
-            ["UPDATE topics t SET staged_delete_id = ?
-              WHERE t.id = ANY(?) AND NOT EXISTS (
-                SELECT 1 FROM undo_log u, jsonb_array_elements(u.entity_refs) AS named
-                WHERE u.id = t.staged_delete_id AND named::bigint = ANY(?) AND NOT named::bigint = ANY(?))"
-             entry-id (long-array ids) (long-array ids) (long-array topic-ids)])
+          (write-delete-mark! tx
+            #(jdbc/execute! tx
+               ["UPDATE topics t SET staged_delete_id = ?
+                 WHERE t.id = ANY(?) AND NOT EXISTS (
+                   SELECT 1 FROM undo_log u, jsonb_array_elements(u.entity_refs) AS named
+                   WHERE u.id = t.staged_delete_id AND named::bigint = ANY(?) AND NOT named::bigint = ANY(?))"
+                entry-id (long-array ids) (long-array ids) (long-array topic-ids)]))
           (when (pos? freed) (bump-user-usage! tx user-id (- freed)))
           (prune-undo-log! tx user-id)
           {:entry-id entry-id :card-count (count deleted)
@@ -11964,9 +11977,10 @@
       {:in-deleted? true}
       (let [cards (:cards (:snapshot entry))]
         (restore-flashcards-tx! tx (without-lost-parents tx cards))
-        (let [topics (jdbc/execute! tx
-                       ["UPDATE topics SET staged_delete_id = NULL WHERE staged_delete_id = ? RETURNING id" (:id entry)]
-                       {:builder-fn rs/as-unqualified-maps})
+        (let [topics (write-delete-mark! tx
+                       #(jdbc/execute! tx
+                          ["UPDATE topics SET staged_delete_id = NULL WHERE staged_delete_id = ? RETURNING id" (:id entry)]
+                          {:builder-fn rs/as-unqualified-maps}))
               bytes (topics-file-bytes tx (map :id topics))]
           (when (pos? bytes) (bump-user-usage! tx user-id bytes))
           {:over-quota? (over-quota? tx user-id) :card-count (count cards)})))))
