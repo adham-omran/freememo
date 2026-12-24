@@ -11347,8 +11347,8 @@
                          :returning [:id]}))
         :topic_pins/id))))
 
-(defn remove-pin!
-  "Delete pin `pin-id` iff owned by `user-id` (the pin's topic's root carries the
+(defn- remove-pin-tx!
+  "Delete pin `pin-id` on `tx` iff owned by `user-id` (the pin's topic's root carries the
    owner). Returns the full deleted row (RETURNING *) for undo, or nil when not
    owned / absent."
   [tx user-id pin-id]
@@ -11487,6 +11487,8 @@
 (defn prune-undo-log!
   "Drop user-id's undo entries older than the undo window or beyond the 100 most recent.
    Idempotent; called after every insert to keep the log bounded.
+   An entry with a `request_id` stays for the whole window and does not count for the 100. A
+   browser made it, one for each card, and that browser offers its undo until the window ends.
    Excludes staged-delete entries entirely: removing one would SET NULL its
    root marker and resurface data whose dependent rows may already be gone.
    The staged purges delete their roots first, then remove their entries."
@@ -11498,7 +11500,7 @@
                                 'delete-assistant-chat')
         AND (occurred_at < " undo-window/start-sql "
              OR id IN (SELECT id FROM undo_log
-                       WHERE user_id = ?
+                       WHERE user_id = ? AND request_id IS NULL
                          AND action_type NOT IN ('delete-document', 'delete-curriculum',
                                 'delete-assistant-chat')
                        ORDER BY occurred_at DESC
@@ -11762,12 +11764,25 @@
       (reroot-cards! conn (distinct (keep :topic_id rows)) :pending? pending?)
       result)))
 
+(defn- restore-unless-twins!
+  "Run `(f tx)`, which brings the deleted-card `rows` back, in one transaction.
+   Post: nil, or :cards-exist with nothing written when no card came back, because live cards
+   of its topic hold the text of each one."
+  [rows f]
+  (jdbc/with-transaction [tx ds]
+    (f tx)
+    (when-not (or (empty? rows)
+                (jdbc/execute-one! tx ["SELECT 1 FROM flashcards WHERE id = ANY(?) LIMIT 1" (long-array (map :id rows))]))
+      (.rollback ^java.sql.Connection tx)
+      :cards-exist)))
+
 (defn restore-flashcards!
-  "Re-insert deleted flashcards from a snapshot in one transaction."
+  "Re-insert deleted flashcards from a snapshot in one transaction.
+   Returns what `restore-unless-twins!` returns."
   [snapshot-rows]
   (when (seq snapshot-rows)
-    (jdbc/with-transaction [tx ds]
-      (delete-or-undo! tx #(restore-flashcards-tx! tx snapshot-rows)))))
+    (restore-unless-twins! snapshot-rows
+      (fn [tx] (delete-or-undo! tx #(restore-flashcards-tx! tx snapshot-rows))))))
 
 (def ^:private group-ts-cols
   "Timestamp columns shared by occlusion_groups and score_groups."
@@ -11799,20 +11814,22 @@
          a card inserted before its group is rejected. One transaction, so a
          failure restores nothing rather than a group with no cards.
          Cards come back UNSYNCED (restore-flashcards-tx!), so the next push
-         re-creates their Anki notes and regenerates the group's mask media."
+         re-creates their Anki notes and regenerates the group's mask media.
+         Returns what `restore-unless-twins!` returns."
   [snapshot]
-  (jdbc/with-transaction [tx ds]
-    (restore-group-rows-tx! tx :occlusion_groups (:occlusion-groups snapshot))
-    (restore-group-rows-tx! tx :score_groups (:score-groups snapshot))
-    (delete-or-undo! tx #(do (restore-flashcards-tx! tx (:cards snapshot))
-                             (restore-card-records-tx! tx snapshot)))))
+  (restore-unless-twins! (:cards snapshot)
+    (fn [tx]
+      (restore-group-rows-tx! tx :occlusion_groups (:occlusion-groups snapshot))
+      (restore-group-rows-tx! tx :score_groups (:score-groups snapshot))
+      (delete-or-undo! tx #(do (restore-flashcards-tx! tx (:cards snapshot))
+                               (restore-card-records-tx! tx snapshot))))))
 
 (defn remove-pin-with-undo-tx!
   "Delete the pin `pin-id` of `user-id` on `tx`, with an undo entry.
    Returns the id of the entry, or nil when the pin is gone or of another user.
    The caller prunes the log (`prune-undo-log!`)."
   [tx user-id pin-id]
-  (when-let [removed (remove-pin! tx user-id pin-id)]
+  (when-let [removed (remove-pin-tx! tx user-id pin-id)]
     (insert-undo-entry-raw! tx user-id "remove-pin" "pin" [pin-id] [(unqualify-row removed)])))
 
 (defn remove-pin-with-undo!
@@ -12074,7 +12091,8 @@
    Pre : `topic-ids` are distinct and none lies in another's subtree (the
          caller reduces a selection to its topmost topics); nonempty.
    Post: {:entry-id :card-count :note-ids :parent-ids :freed-bytes}, or nil
-         with nothing written when user-id does not own every topic."
+         with nothing written when user-id does not own every topic.
+         The caller prunes the log (`prune-undo-log!`)."
   [tx user-id topic-ids]
   (let [topic-ids (vec topic-ids)]
     (when (and (seq topic-ids)
@@ -12114,7 +12132,6 @@
                  WHERE u.id = t.staged_delete_id AND named::bigint = ANY(?) AND NOT named::bigint = ANY(?))"
               entry-id (long-array ids) (long-array ids) (long-array topic-ids)]))
         (when (pos? freed) (bump-user-usage! tx user-id (- freed)))
-        (prune-undo-log! tx user-id)
         {:entry-id entry-id :card-count (count deleted)
          :note-ids note-ids :parent-ids (mapv parents topic-ids) :freed-bytes freed}))))
 
@@ -12122,7 +12139,9 @@
   "`stage-topics-for-deletion-tx!` in a transaction of its own."
   [user-id topic-ids]
   (jdbc/with-transaction [tx ds]
-    (stage-topics-for-deletion-tx! tx user-id topic-ids)))
+    (when-let [staged (stage-topics-for-deletion-tx! tx user-id topic-ids)]
+      (prune-undo-log! tx user-id)
+      staged)))
 
 (defn stage-topic-for-deletion!
   "Stage one topic: `stage-topics-for-deletion!` with one ref, so its entry

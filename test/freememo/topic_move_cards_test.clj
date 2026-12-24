@@ -594,4 +594,4 @@
         (is (:ok? (undo/undo-entry! u entry-id)))
         (is (= #{"in A" "in B" "in G"} (cards-of a)))
         (is (= (dissoc before :anki_conflict_at) (dissoc (card) :mtime :anki_conflict_at)))
-        (is (some? (:anki_conflict_at (card))))))))
+        (is (nil? (:anki_conflict_at (card))) "the undo takes the link to Anki away, and the conflict is a part of it")))))

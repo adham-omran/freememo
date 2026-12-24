@@ -47,8 +47,10 @@
     ;; row first (FK order). Vector = the pre-collapse shape, cards only.
     ("delete-card" "bulk-delete-cards")
     (let [s (:snapshot entry)]
-      (if (map? s) (db/restore-card-rows! s) (db/restore-flashcards! s))
-      nil)
+      (when (= :cards-exist (if (map? s) (db/restore-card-rows! s) (db/restore-flashcards! s)))
+        {:refused (if (= 1 (count (db/snapshot-cards s)))
+                    "That card already exists in this topic."
+                    "Those cards already exist in this topic.")}))
     "remove-pin"      (do (db/restore-pin! (first (:snapshot entry))) nil)
     ;; The prompt and its base stamp, restored together. Entries written before
     ;; stamps existed hold the prompt alone.

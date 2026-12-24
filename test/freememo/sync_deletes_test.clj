@@ -82,8 +82,8 @@
 
 (defn- delete! [account table id & [more]]
   (-> (send! account {:deletes [(merge {:t table :id id} more)]}) :deletes first))
-(defn- undo! [account table id]
-  (-> (send! account {:undos [{:t table :id id}]}) :undos first))
+(defn- undo! [account table id & [more]]
+  (-> (send! account {:undos [(merge {:t table :id id} more)]}) :undos first))
 
 (defn- records
   "Everything of a card that the user can see: its text, its schedule and its reviews."
@@ -184,6 +184,86 @@
         (doseq [[table id] [["topics" a] ["flashcards" in-b] ["topic_pins" pin]]]
           (is (= {:state "here"} (undo! account table id)) table))
         (is (some? (:anki_note_id (one "SELECT anki_note_id FROM flashcards WHERE id = ?" in-b))) "the card is still in Anki")))))
+
+(deftest an-undo-names-its-delete
+  (when (db-up?)
+    (account!
+      (fn [{:keys [u a in-b pin] :as account}]
+        (doseq [[table id] [["flashcards" in-b] ["topic_pins" pin] ["topics" a]]
+                :let [[one two three] (map #(str table " " %) ["one" "two" "three"])
+                      entry (:entry (delete! account table id {:request one}))]]
+          (testing table
+            (is (= {:state "undone"} (undo! account table id {:request one})))
+            (testing "the second delete did not arrive, and the undo of the first one is not its undo"
+              (is (= {:state "here"} (undo! account table id {:request two}))))
+            (testing "the server knew this delete by the entry of another one, which the user undid"
+              (is (= {:state "undone"} (undo! account table id {:request two :entry entry}))))
+            (testing "an undo that comes again leaves a later delete alone"
+              (let [later (:entry (delete! account table id {:request three}))]
+                (is (= {:state "undone"} (undo! account table id {:request one :entry entry})))
+                (is (= [later] (map first (history account))))
+                (is (= {:state "undone"} (undo! account table id {:request three :entry later})))))))
+        (testing "an entry of another account is no name"
+          (let [entry (:entry (delete! account "topics" a {:request "last"}))]
+            (account!
+              (fn [other]
+                (is (= {:state "here"} (undo! other "topics" (:a other) {:request "last"})))
+                (is (= {:state "gone"} (select-keys (undo! other "topics" a {:request "last" :entry entry}) [:state])))))
+            (is (= [entry] (staged a)))))
+        (is (= 1 (count (db/get-undo-entries u))))))))
+
+(deftest an-undo-waits-for-a-delete-that-still-runs
+  ;; The browser stops to wait for its delete after some time, but the server still makes it.
+  (when (db-up?)
+    (account!
+      (fn [{:keys [u in-b] :as account}]
+        (let [before (records in-b)
+              running (promise)
+              [delete undo] (jdbc/with-transaction [tx db/ds]
+                              (db/lock-topic-tree! tx u)
+                              (let [waiting #(:n (one "SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objid = ?::bigint" u))
+                                    wait-for! (fn [n] (let [deadline (+ (System/currentTimeMillis) 5000)]
+                                                        (while (and (< (waiting) n) (< (System/currentTimeMillis) deadline)) (Thread/sleep 10))))
+                                    delete (future (delete! account "flashcards" in-b {:request "slow"}))
+                                    _ (wait-for! 1)
+                                    undo (future (undo! account "flashcards" in-b {:request "slow"}))]
+                                (wait-for! 2)
+                                (deliver running (not (or (realized? delete) (realized? undo))))
+                                [delete undo]))]
+          (is (true? @running))
+          (is (= ["deleted" "undone"] (mapv #(:state (deref % 10000 nil)) [delete undo])))
+          (is (= before (records in-b))))))))
+
+(deftest a-card-that-the-topic-has-again-does-not-come-back
+  (when (db-up?)
+    (account!
+      (fn [{:keys [u b in-b] :as account}]
+        (let [before (records in-b)
+              {:keys [entry]} (delete! account "flashcards" in-b {:request "twin"})
+              twin (:id (one "INSERT INTO flashcards (topic_id, root_topic_id, question, answer, kind)
+                              VALUES (?, freememo_root_topic_id(?), 'in B', 'another', 'basic') RETURNING id" b b))
+              why "That card already exists in this topic."]
+          (is (= {:state "refused" :why why} (undo! account "flashcards" in-b {:request "twin"})))
+          (is (= {:ok? false :error why} (select-keys (undo/undo-entry! u entry) [:ok? :error])) "the Electric app says the same")
+          (is (= [entry] (map first (history account))) "the delete stays in Action history")
+          (one "DELETE FROM flashcards WHERE id = ?" twin)
+          (is (= {:state "undone"} (undo! account "flashcards" in-b {:request "twin"})))
+          (is (= before (records in-b))))))))
+
+(deftest the-log-keeps-each-delete-of-a-browser-for-the-whole-window
+  ;; A browser makes one entry for each card, and it offers the undo of all of them.
+  (when (db-up?)
+    (account!
+      (fn [{:keys [u o in-b] :as account}]
+        (let [ordinary (db/insert-undo-entry! u "remove-pin" "pin" [0] [])
+              first-card (:entry (delete! account "flashcards" in-b {:request "card"}))
+              items (mapv (fn [n] {:t "flashcards" :id (card! u o (str "many " n)) :request (str "many " n)}) (range 101))]
+          (is (= #{"deleted"} (set (map :state (:deletes (send! account {:deletes items}))))))
+          (is (every? some? (map db/get-undo-entry [ordinary first-card])))
+          (is (= {:state "undone"} (undo! account "flashcards" in-b {:request "card" :entry first-card}))))
+        (testing "the other actions still keep their newest 100"
+          (dotimes [_ 101] (db/insert-undo-entry! u "remove-pin" "pin" [0] []))
+          (is (= 100 (:n (one "SELECT count(*) AS n FROM undo_log WHERE user_id = ? AND request_id IS NULL" u)))))))))
 
 (deftest an-undo-after-the-time-or-the-purge-says-that-the-item-is-gone
   (when (db-up?)

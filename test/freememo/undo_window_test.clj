@@ -3,8 +3,8 @@
 
    `freememo.undo-window` has the one definition. The first tests read the sources and
    need no database. The last ones move the time of an entry to each side of the
-   deadline, and look at the log, at the check of the deadline and at each purge. They
-   skip when PostgreSQL is down."
+   deadline. Then they look at the log, at the check of the deadline and at each purge.
+   They skip when PostgreSQL is down."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]

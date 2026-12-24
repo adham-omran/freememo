@@ -18,7 +18,8 @@
    item when a subject fails a test, and `:enable-if` shows it disabled with the
    test's reason. The tests are named here, so the registry stays pure data.
 
-   Pure: no requires beyond clojure.string, so a clj test reaches all of it."
+   Pure: it requires only clojure.string and `freememo.undo-window`, so a clj test
+   reaches all of it."
   (:require [clojure.string :as str]
             [freememo.undo-window :as undo-window]))
 
