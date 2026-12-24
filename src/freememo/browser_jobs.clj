@@ -11,7 +11,7 @@
    | POST /api/web/jobs/cancel  | `job`                | cancels one, if it still runs     |
 
    A kind of job has a route of its own that starts it, such as
-   `freememo.browser-generate`, `freememo.browser-import` and
+   `freememo.browser-generate`, `freememo.browser-scan`, `freememo.browser-import` and
    `freememo.browser-assistant`. Each route takes the token of the browser, or its web
    session. Each answer is {jobs: [{id, state, message, reason}], credits}. A job that
    is not in `jobs` never started. `credits` is the balance, or null when this server
@@ -39,6 +39,7 @@
             [freememo.db :as db]
             [freememo.desktop-auth :as desktop-auth]
             [freememo.local-http :as local-http]
+            [freememo.work-run :as run]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
             [taoensso.telemere :as tel])
@@ -170,6 +171,32 @@
                        {:state "failed" :message "The server could not start this job. Try again later."}))]
       (end! user-id id end)))
   nil)
+
+(defn start-run!
+  "`start!` for work that is an attempt of `freememo.work-run`, which the Electric app shows and can
+   cancel too. The job ends with the attempt.
+   Pre:  `attempt` is new. `begin!` gets the hooks that the work must call: `:run`, the attempt,
+         `:commit!`, which runs the last write of the work, and `:on-settled`, which gets its result.
+         It returns nil, or the end of the job when the work cannot start. `cancel!` cancels this
+         attempt alone. `asked?` tells whether the model has its question, so that a cancel costs
+         credits. `done` and `failed` give the end of the job for a result."
+  [{:keys [user-id id attempt begin! cancel! asked? done failed] :as job}]
+  (let [end-job! #(end! user-id id %)
+        !cancel (atom nil)]
+    ;; The Electric app can cancel the work too, so this follows the attempt and not the route. The
+    ;; cancel can hold the lock of a queue, so the database gets its write on another thread.
+    (run/on-cancel! attempt
+      #(let [end {:state "cancelled" :reason (when-not (asked?) "not-started")}]
+         (reset! !cancel (future (end-job! end)))))
+    (start! (assoc (select-keys job [:user-id :id :kind :settled])
+              :cancel! #(do (cancel!) (some-> @!cancel deref))
+              :begin! #(begin! {:run attempt
+                                :commit! (fn [write!] (commit! user-id id write! done))
+                                :on-settled (fn [result]
+                                              (end-job! (cond
+                                                          (:success result) (done result)
+                                                          (:cancelled? result) {:state "cancelled"}
+                                                          :else (failed result))))})))))
 
 (defn- cancel-job!
   "Cancel the job, if it still runs. Another process can have it. Its next `beat!` or its

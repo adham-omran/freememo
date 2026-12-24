@@ -17,7 +17,8 @@
    Returns {:success true :text ...} or {:success false :error ...}
    DPI defaults to 150 if not provided.
    `:commit!` receives the final write thunk. Attempt owners use it to serialize
-   cancellation and deadline checks with the page write.
+   cancellation and deadline checks with the page write. The thunk can get a
+   transaction, and the page write is then a part of it.
 
    `:cancelled?` is a 0-arity predicate consulted immediately BEFORE the save,
    and that placement is the whole of it. Cancelling a scan cannot abort the OCR
@@ -55,8 +56,11 @@
                {:success false :cancelled? true :error "Scan cancelled"})
 
              (:success result)
-             (let [save! #(do (db/save-page-text! topic-id page-number (:text result))
-                             {:success true :text (:text result)})]
+             (let [save! (fn [& [tx]]
+                           (if tx
+                             (db/save-page-text! tx topic-id page-number (:text result))
+                             (db/save-page-text! topic-id page-number (:text result)))
+                           {:success true :text (:text result)})]
                (if commit! (commit! save!) (save!)))
 
              :else result))))

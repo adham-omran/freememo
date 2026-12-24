@@ -7809,23 +7809,24 @@
 
 (defn save-page-text!
   "Save or update OCR text for a page topic (by parent + page_number).
-   Upserts the page topic row."
-  [parent-id page-number html]
-  (let [plain (text/strip-html html)]
-    (jdbc/execute! ds
-      ["INSERT INTO topics (parent_id, kind, title, content, content_text, page_number,
-                            user_id)
-        SELECT ?, 'page', ?, ?, ?, ?,
-               (SELECT user_id FROM topics WHERE id = ?)
-        WHERE NOT EXISTS (SELECT 1 FROM topics WHERE parent_id = ? AND page_number = ?)
-        ON CONFLICT DO NOTHING"
-       parent-id (str "Page " page-number) html plain page-number
-       parent-id parent-id page-number])
-    ;; Update existing
-    (jdbc/execute! ds
-      ["UPDATE topics SET content = ?, content_text = ?
-        WHERE parent_id = ? AND page_number = ?"
-       html plain parent-id page-number])))
+   Upserts the page topic row. `connectable` can be a transaction of the caller."
+  ([parent-id page-number html] (save-page-text! ds parent-id page-number html))
+  ([connectable parent-id page-number html]
+   (let [plain (text/strip-html html)]
+     (jdbc/execute! connectable
+       ["INSERT INTO topics (parent_id, kind, title, content, content_text, page_number,
+                             user_id)
+         SELECT ?, 'page', ?, ?, ?, ?,
+                (SELECT user_id FROM topics WHERE id = ?)
+         WHERE NOT EXISTS (SELECT 1 FROM topics WHERE parent_id = ? AND page_number = ?)
+         ON CONFLICT DO NOTHING"
+        parent-id (str "Page " page-number) html plain page-number
+        parent-id parent-id page-number])
+     ;; Update existing
+     (jdbc/execute! connectable
+       ["UPDATE topics SET content = ?, content_text = ?
+         WHERE parent_id = ? AND page_number = ?"
+        html plain parent-id page-number]))))
 
 (defn get-page-text
   "Get the content (OCR text) for a page by parent + page_number."

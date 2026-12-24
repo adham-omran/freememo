@@ -24,6 +24,7 @@
    [freememo.browser-generate :as browser-generate]
    [freememo.browser-import :as browser-import]
    [freememo.browser-jobs :as browser-jobs]
+   [freememo.browser-scan :as browser-scan]
    [freememo.browser-sign-in :as browser-sign-in]
    [freememo.content-type :as ct]
    [freememo.input-check :as input]
@@ -1535,6 +1536,7 @@
    {:method :get  :path "/api/web/jobs"         :handler #'browser-jobs/list-handler}
    {:method :post :path "/api/web/jobs/cancel"  :handler #'browser-jobs/cancel-handler :body :small}
    {:method :post :path "/api/web/jobs/generate-cards" :handler #'browser-generate/start-handler :body :small}
+   {:method :post :path "/api/web/jobs/scan-page" :handler #'browser-scan/start-handler :body :small}
    {:method :get  :path "/api/web/assistant/chat" :handler #'browser-assistant/chat-handler}
    {:method :get  :path "/api/web/assistant/runs" :handler #'browser-assistant/runs-handler}
    {:method :post :path "/api/web/assistant/ask"  :handler #'browser-assistant/ask-handler :body :small}

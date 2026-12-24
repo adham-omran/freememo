@@ -15,11 +15,23 @@
         (doto (Thread. runnable "freememo-ocr") (.setDaemon true))))))
 (def ^:dynamic *timeout-ms* 30000)
 
-(defn- settle! [uid key attempt result]
+(def busy-message "This page is being scanned already. Wait for the end of that scan.")
+
+(defn new-attempt
+  "An attempt for one scan, with its deadline. `start!` makes one if its caller has none."
+  []
+  (run/start *timeout-ms*))
+
+(defn timed-out
+  "The result of an attempt that is past its deadline."
+  []
+  {:success false :timed-out? true :error "Scan timed out after 30 seconds"})
+
+(defn- settle! [uid key attempt on-settled result]
   (let [owners (us/get-atom uid :scan-runs)
         result (case (run/state attempt)
                  :cancelled {:success false :cancelled? true}
-                 :timed-out {:success false :timed-out? true :error "Scan timed out after 30 seconds"}
+                 :timed-out (timed-out)
                  result)]
     (locking owners
       (when (identical? attempt (get @owners key))
@@ -38,34 +50,62 @@
         (swap! owners dissoc key)
         (swap! (us/get-atom uid :scan-cancellers) dissoc key)
         (swap! (us/get-atom uid :scan-cancelled) disj key)
-        (swap! (us/get-atom uid :scanning-pages) disj key)))))
+        (swap! (us/get-atom uid :scanning-pages) disj key)))
+    (when on-settled (on-settled result))))
 
-(defn start! [uid doc page-number enc-key dpi]
+(defn cancel!
+  "Cancel the scan `attempt` of a page. A scan that ended, or another scan of the page, stays as it is."
+  [uid doc page-number attempt]
   (let [key [doc page-number]
-        owners (us/get-atom uid :scan-runs)
-        attempt (run/start *timeout-ms*)]
+        owners (us/get-atom uid :scan-runs)]
     (locking owners
-      (when-let [old (get @owners key)] (run/cancel! old))
-      (swap! owners assoc key attempt)
-      (swap! (us/get-atom uid :scan-cancelled) disj key)
-      (swap! (us/get-atom uid :scanning-pages) conj key)
-      (swap! (us/get-atom uid :ocr-errors) dissoc key)
-      (swap! (us/get-atom uid :scan-cancellers) assoc key
-        (fn []
-          (locking owners
-            (when (identical? attempt (get @owners key))
-              (run/cancel! attempt)
-              (swap! (us/get-atom uid :scan-cancelled) conj key)))))
-      (log/log-info (str "OCR scan started topic-id=" doc " page=" page-number
-                        " run=" (:id attempt))))
-    ((m/via executor
-       (case (run/state attempt)
-         :active (page/extract-page-text uid doc page-number enc-key dpi
-                   {:cancelled? #(= :cancelled (run/state attempt))
-                    :commit! #(run/commit! attempt %)})
-         :timed-out {:success false :timed-out? true :error "Scan timed out after 30 seconds"}
-         {:success false :cancelled? true}))
-     #(settle! uid key attempt %)
-     #(settle! uid key attempt {:success false :error (.getMessage %)}))
-    (us/work-started! uid)
+      (when (identical? attempt (get @owners key))
+        (run/cancel! attempt)
+        (swap! (us/get-atom uid :scan-cancelled) conj key)))
     nil))
+
+(defn- own!
+  "Make `attempt` the scan of the page `key`. Post: true, or nil when another scan of this page still runs."
+  [uid [doc page-number :as key] attempt]
+  (let [owners (us/get-atom uid :scan-runs)]
+    (locking owners
+      (when-not (some-> (get @owners key) run/state (= :active))
+        (swap! owners assoc key attempt)
+        (swap! (us/get-atom uid :scan-cancelled) disj key)
+        (swap! (us/get-atom uid :scanning-pages) conj key)
+        (swap! (us/get-atom uid :ocr-errors) dissoc key)
+        (swap! (us/get-atom uid :scan-cancellers) assoc key #(cancel! uid doc page-number attempt))
+        (log/log-info (str "OCR scan started topic-id=" doc " page=" page-number
+                          " run=" (:id attempt)))
+        true))))
+
+(defn start!
+  "Scan a page of the PDF `doc` on a thread of `executor`, and save its text.
+   A page has one scan at a time, because each scan costs credits. A scan that was cancelled, or that is
+   past its deadline, does not hold up the next one.
+   `hooks` is for a caller that follows the scan. Each key can be absent:
+     :run         the attempt, from `new-attempt`
+     :on-started  runs on the thread of the scan before the attempt is read a last time. Without a cancel
+                  before that, the model gets the page.
+     :commit!     runs the page write that it gets, in its own transaction if it gives one, and can refuse it
+     :on-settled  gets the result of the scan, one time
+   Post: nil, or {:success false :error S} when the page has a scan already. No hook runs then."
+  [uid doc page-number enc-key dpi & [{:keys [on-started commit! on-settled] :as hooks}]]
+  (let [key [doc page-number]
+        attempt (or (:run hooks) (new-attempt))
+        commit! (or commit! (fn [write!] (write!)))
+        settle! (partial settle! uid key attempt on-settled)]
+    (if-not (own! uid key attempt)
+      {:success false :error busy-message}
+      (do ((m/via executor
+             (when on-started (on-started))
+             (case (run/state attempt)
+               :active (page/extract-page-text uid doc page-number enc-key dpi
+                         {:cancelled? #(= :cancelled (run/state attempt))
+                          :commit! (fn [write!] (run/commit! attempt #(commit! write!)))})
+               :timed-out (timed-out)
+               {:success false :cancelled? true}))
+           settle!
+           #(settle! {:success false :error (.getMessage ^Throwable %)}))
+          (us/work-started! uid)
+          nil))))
