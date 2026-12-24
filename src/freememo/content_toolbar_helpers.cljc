@@ -231,7 +231,8 @@
              goal (settings/get-learning-goal user-id root-topic-id)
              ;; Cards from a known idea are made from its quotes, which are the
              ;; material; facts would replace them (plans/known-ideas.md §2.3).
-             resolved (if entity-id
+             ;; `:own-text?` says the same of the text of a reply (`text-item`).
+             resolved (if (or entity-id (:own-text? item))
                         {:content content :from-facts? false}
                         (resolve-gen-content content user-id root-topic-id))]
          (if (false? (:success resolved))
@@ -272,6 +273,28 @@
 (def nothing-to-generate-from "Extract text first to generate flashcards.")
 
 #?(:clj
+   (defn- saved-item
+     "The keys of an `enqueue-card-gen!` item that do not depend on its text."
+     [user-id topic root-id]
+     {:id (str (random-uuid))
+      :card-type (settings/get-card-type user-id)
+      :card-count (settings/get-card-count user-id)
+      :user-id user-id :topic-id (:topics/id topic) :root-topic-id root-id
+      :pre-prompt nil :pre-prompt-mode nil}))
+
+#?(:clj
+   (defn- root-of [topic]
+     (if (= "page" (:topics/kind topic)) (:topics/parent_id topic) (db/get-root-topic-id (:topics/id topic)))))
+
+#?(:clj
+   (defn text-item
+     "The item of `enqueue-card-gen!` that makes the cards of `topic` from `text` alone: no text of
+      the document is its context, and no facts take its place.
+      Pre: `user-id` owns `topic`, and `text` is not blank."
+     [user-id topic text]
+     (assoc (saved-item user-id topic (root-of topic)) :content text :context nil :own-text? true)))
+
+#?(:clj
    (defn topic-item
      "The item of `enqueue-card-gen!` that generates from the whole text of `topic`, with the
       saved settings of `user-id`: the values from which the toolbar seeds its own controls
@@ -283,7 +306,7 @@
            page? (= "page" (:topics/kind topic))
            code? (some? (:topics/repo_path topic))
            content-text (or (:topics/content_text topic) "")
-           root-id (if page? (:topics/parent_id topic) (db/get-root-topic-id id))]
+           root-id (root-of topic)]
        (when (or code? (not (str/blank? content-text)))
          (merge
            (build-gen-context*
@@ -295,11 +318,7 @@
               :topic-id id :root-topic-id root-id
               :page-number (:topics/page_number topic)
               :is-code? code? :user-id user-id})
-           {:id (str (random-uuid))
-            :card-type (settings/get-card-type user-id)
-            :card-count (settings/get-card-count user-id)
-            :user-id user-id :topic-id id :root-topic-id root-id
-            :pre-prompt nil :pre-prompt-mode nil})))))
+           (saved-item user-id topic root-id))))))
 
 #?(:clj
    (defn- capacity-limits []

@@ -2645,6 +2645,8 @@
       (str/trim (if end (subs after 0 end) after)))
     (str/trim (or reply ""))))
 
+(def ^:private only-a-question "No feedback to capture yet — the reply is only a question.")
+
 (defn reply->cards!
   "Generate basic flashcards from an assistant reply and save them under the
    reading page (`page-topic-id`). `cardable-text` decides what part of the reply
@@ -2661,8 +2663,7 @@
   [user-id page-topic-id root-topic-id reply-text]
   (let [capture (cardable-text reply-text)
         result (if (str/blank? capture)
-                 {:success false
-                  :error "No feedback to capture yet — the reply is only a question."}
+                 {:success false :error only-a-question}
                  (let [gen (cards/generate-basic-cards
                              {:content capture
                               :card-count (settings/get-card-count user-id)
@@ -2687,6 +2688,21 @@
    because they name sources the card model never sees."
   [answer]
   (str/trim (str/replace (or answer "") evidence-token-pattern "")))
+
+(defn reply-card-text
+  "The text of one settled reply that cards can be made from, for a caller that queues the generation
+   itself. It is that of `reply->cards!`, without the evidence tokens.
+   Pre:  none: `message-id` can be of another account, or no answer.
+   Post: {:text s}, or {:error s}."
+  [user-id message-id]
+  (let [row (first (history/message-rows user-id [message-id]))
+        text (cardable-text (answer-context-text (map-block/prose (or (:response_text row) (:content row)))))]
+    (cond
+      (or (not= "assistant" (:role row)) (nil? (db/get-assistant-chat user-id (:chat_id row))))
+      {:error "This reply is not on the server any more."}
+      (contains? #{"queued" "streaming" "stop-requested"} (:status row)) {:error wait-for-answer-error}
+      (str/blank? text) {:error only-a-question}
+      :else {:text text})))
 
 (defn- escape-html [s]
   (str/escape (or s "") {\& "&amp;" \< "&lt;" \> "&gt;" \" "&quot;"}))

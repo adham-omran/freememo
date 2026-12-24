@@ -1544,6 +1544,9 @@
    {:method :get  :path "/api/web/assistant/chat" :handler #'browser-assistant/chat-handler}
    {:method :get  :path "/api/web/assistant/runs" :handler #'browser-assistant/runs-handler}
    {:method :post :path "/api/web/assistant/ask"  :handler #'browser-assistant/ask-handler :body :small}
+   {:method :post :path "/api/web/assistant/retry" :handler #'browser-assistant/retry-handler :body :small}
+   {:method :get  :path "/api/web/assistant/chats" :handler #'browser-assistant/chats-handler}
+   {:method :post :path "/api/web/assistant/chats" :handler #'browser-assistant/change-handler :body :small}
    {:method :post :path "/api/web/jobs/import-pdf" :handler #'browser-import/pdf-handler :body :small}
    {:method :post :path "/api/web/jobs/import-page" :handler #'browser-import/page-handler :body :small}
    {:method :get  :path "/api/desktop/feed"     :handler #'update-feed/feed-handler}

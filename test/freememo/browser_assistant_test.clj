@@ -317,20 +317,20 @@
 (deftest a-document-has-the-chat-that-it-had-open-last
   (when (db-up?)
     (let [user (user!) topic (topic! user "Heaps") page (topic! user "A page" topic) id (new-id)]
-      (is (= {:chat nil :rows [] :more false :running false} (chat-of user topic)))
+      (is (= {:chat nil :rows [] :more false :before nil :running false} (chat-of user topic)))
       (with-provider (provider "Read [evidence:E1] and \\(x < y\\).")
         #(do (ask! user id topic)
              (ended user id)))
       (let [{:keys [chat rows running more]} (chat-of user topic)
             [question answer] rows]
         (is (= ["What is a heap?" "tutor" false false false] [(:title chat) (:mode chat) (:webSearch chat) running more]))
-        (is (= {:role "user" :text "What is a heap?" :job id :images []} (dissoc question :id)))
+        (is (= {:role "user" :inherited false :text "What is a heap?" :job id :images []} (dissoc question :id)))
         (is (str/includes? (:html answer) "title=\"evidence:E1\""))
         (is (str/includes? (:html answer) "\\(x &lt; y\\)"))
         (is (= ["E1"] (map :key (:sources answer))))
         (is (every? string? ((juxt :label :title) (first (:sources answer)))))
         (is (= chat (:chat (chat-of user page))) "each page of the document has the same chat"))
-      (is (= {:chat nil :rows [] :more false :running false} (chat-of (user!) topic)) "not for another account"))))
+      (is (= {:chat nil :rows [] :more false :before nil :running false} (chat-of (user!) topic)) "not for another account"))))
 
 (deftest a-run-of-the-electric-app-shows-as-running
   (when (db-up?)
