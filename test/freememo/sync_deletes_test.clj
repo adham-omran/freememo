@@ -5,16 +5,20 @@
 
    Needs PostgreSQL with the server schema on `db/ds`. The tests skip when it is down."
   (:require [clojure.set :as set]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [cheshire.core :as json]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
+            [freememo.anki-digest :as digest]
+            [freememo.anki-reconcile :as reconcile]
             [freememo.cards :as cards]
             [freememo.db :as db]
             [freememo.desktop-auth :as auth]
             [freememo.pin-side-panel :as pins]
             [freememo.staged-delete :as staged-delete]
             [freememo.sync-deletes :as deletes]
+            [freememo.sync-schema :as sync-schema]
             [freememo.sync-server :as server]
             [freememo.undo :as undo]
             [freememo.undo-window :as window])
@@ -145,6 +149,20 @@
             (pins/remove-pin!* u pin)
             (is (:ok? (undo/undo-entry! u (ffirst (history account)))))
             (is (= a (:topic_id (one "SELECT topic_id FROM topic_pins WHERE id = ?" pin))))))))))
+
+(deftest the-next-anki-run-makes-one-new-note-for-a-card-that-comes-back
+  (when (db-up?)
+    (account!
+      (fn [{:keys [u a in-a in-o] :as account}]
+        (one "UPDATE flashcards SET anki_baseline_digest = repeat('b', 64), anki_baseline_mod = 7, anki_conflict_at = now() WHERE id IN (?, ?)" in-a in-o)
+        (db/restamp-card-digests! db/ds [in-a in-o])
+        (one "UPDATE flashcards SET local_baseline_digest = local_current_digest, baseline_digest_version = ? WHERE id IN (?, ?)" (int digest/digest-version) in-a in-o)
+        (doseq [[table id card] [["topics" a in-a] ["flashcards" in-o in-o]]]
+          (testing table
+            (delete! account table id)
+            (is (= {:state "undone"} (undo! account table id)))
+            (is (= #{nil} (set (vals (one (str "SELECT " (str/join ", " (get-in sync-schema/anki-link [:flashcards :columns])) " FROM flashcards WHERE id = ?") card)))))
+            (is (= :create (:outcome (reconcile/card-decision (first (db/get-cards-for-reconcile u [card])) {} #{}))))))))))
 
 (deftest a-delete-that-was-undone-in-the-electric-app-is-not-made-again
   (when (db-up?)

@@ -11737,14 +11737,16 @@
 
    Each card gets the root that its topic has now (`with-current-roots`).
 
-   Clears each card's Anki association (anki_note_id, anki_synced_at): the delete
-   path removed the Anki notes, so a restored card must come back UNSYNCED rather
-   than falsely rendering as pushed/synced.
+   Clears each card's Anki association (`sync-schema/anki-link`): the delete path
+   removed the Anki notes, so a restored card must come back UNSYNCED rather than
+   falsely rendering as pushed/synced. The baselines go too. A baseline with no note
+   reads as a note that the user deleted in Anki, and then no run makes a new one.
    `pending?` is as in `set-topic-parent!`."
   [conn snapshot-rows & {:keys [pending?]}]
   (when (seq snapshot-rows)
-    (let [rows (mapv #(as-> % row
-                        (assoc row :anki_note_id nil :anki_synced_at nil)
+    (let [no-note (zipmap (map keyword (get-in sync-schema/anki-link [:flashcards :columns])) (repeat nil))
+          rows (mapv #(as-> % row
+                        (merge row no-note)
                         (cast-timestamps row flashcard-ts-cols)
                         (cond-> row
                           pending? (assoc :usn -1)
