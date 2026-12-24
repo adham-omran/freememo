@@ -55,7 +55,8 @@
      :pull            write Anki's content locally, then restamp
      :conflict        apply nothing, mark the card
      :create          add the note, record its id and both baselines
-     :delete-local    remove the local card
+     :delete-local    ask the person if the local card goes too. Until the answer,
+                      each run gives this outcome again
      :delete-anki     delete the Anki note, then drop the tombstone
      :drop-tombstone  both sides are already gone
      :needs-baseline  a synced card whose baselines are missing, or were computed
@@ -139,8 +140,8 @@
    user's every future run, with no way past it. Three is the smallest count
    where a majority is more than one card's worth of coincidence.
 
-   The residual risk is stated rather than removed: a collection of one or two
-   cards pointed at the wrong profile loses them."
+   A collection of one or two cards pointed at the wrong profile gets past it. No
+   card is lost then, because the person decides about each missing note."
   3)
 
 (defn bulk-absence?
@@ -153,10 +154,9 @@
 
    Pointing the app at an empty or foreign Anki profile makes every note read as
    absent, which classifies every card `:delete-local` and wipes the collection.
-   The shipped overlay documents that wipe as accepted risk. A run that decides
-   deletions per card cannot accept it, because it deletes without a further
-   click. A caller that sees true MUST apply nothing at all — a partial run would
-   still delete the cards it reached."
+   A run deletes no card itself: it asks (`anki-reconcile-server/set-missing-notes!`).
+   But a question about each card of a collection is useless, and one wrong answer
+   wipes it. A caller that sees true MUST apply nothing at all."
   [synced-count absent-count]
   (and (pos? synced-count)
     (>= absent-count min-absent-for-guard)
@@ -269,7 +269,7 @@
    bury the rest. `outcomes-are-all-reportable` asserts the coverage, so a new
    outcome cannot be added and then go unmentioned in every run report."
   [[:push "pushed"] [:pull "pulled"] [:create "created"]
-   [:delete-anki "deleted in Anki"] [:delete-local "deleted locally"]
+   [:delete-anki "deleted in Anki"] [:delete-local "to ask about, because their note is gone"]
    [:conflict "conflicts"] [:drop-tombstone "tombstones cleared"]
    [:needs-baseline "need a baseline"]])
 
@@ -297,8 +297,8 @@
 
 (def ^:private outcome-order
   "Every step `anki-reconcile-server/finish-run!` counts, and how to say it.
-   `:conflicts` is omitted — the caller phrases it as an instruction, because a
-   conflict is the one outcome that asks the user to do something."
+   `:conflicts` and `:missing` are omitted — the caller phrases them as an
+   instruction, because they ask the user to do something."
   [[:writes "sent to Anki"]
    [:pulls "pulled from Anki"]
    [:tombstones "notes removed from Anki"]
@@ -328,7 +328,8 @@
    pre : `phase` is :done, :cancelled or :error. `counts` is `finish-run!`'s
          `:counts`, or nil for a dry run, which then says its `report`. `planned`
          and `written` count the cards to send and the cards sent. `decide-at`
-         names the place where the person resolves a conflict.
+         names the place where the person resolves a conflict, and `answer-at` the
+         one with the question about the cards whose note is gone.
    post: the text reports what HAPPENED, never what the plan intended. A run that
          planned 46 creates and wrote none must not say 46.
 
@@ -336,20 +337,25 @@
    visible only inside the Activity popover, so the caller sends it to the banner
    strip. Cards that need a decision stay here: they are a state to resolve, not a
    failure (plans/remove-toasts.md A-13)."
-  [phase {:keys [counts report planned written branch? decide-at]
-          :or {written 0 planned 0 decide-at "in Library"}}]
+  [phase {:keys [counts report planned written branch? decide-at answer-at]
+          :or {written 0 planned 0 decide-at "in Library" answer-at "at the top of the page"}}]
   (case phase
     :error nil
     :cancelled (str "Sync cancelled. " written " of " planned " cards sent to Anki.")
     (if (nil? counts)
       (str "Dry run, nothing applied. " report)
-      (let [conflicts (get counts :conflicts 0)]
+      (let [conflicts (get counts :conflicts 0)
+            missing (get counts :missing 0)]
         (str (when branch? "This branch: ")
           (outcome-text (assoc counts :writes written))
           (when (pos? conflicts)
             (str ". " conflicts
               (if (= 1 conflicts) " card needs" " cards need")
               " a decision " decide-at))
+          (when (pos? missing)
+            (str ". " missing
+              (if (= 1 missing) " card was deleted in Anki and needs" " cards were deleted in Anki and need")
+              " your answer " answer-at))
           ".")))))
 
 ;; ---------------------------------------------------------------------------

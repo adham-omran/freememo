@@ -24,6 +24,11 @@ Format contract (see freememo.changelog):
   sync now makes a new note for it.
 - Bug fix: **undo said nothing when the topic had the same card again.** It now
   tells you so, and the delete stays in Action history.
+- Bug fix: **a card that you deleted in Anki stayed in FreeMemo, and the sync
+  said nothing.** After a sync, FreeMemo now asks if the card goes here too.
+  You can undo the delete for 24 hours. If you keep the card, the next sync
+  adds it to Anki again. The first sync after this update can ask about all
+  the cards that you deleted in Anki before it.
 
 ### Technical
 
@@ -32,6 +37,9 @@ Format contract (see freememo.changelog):
   the landing page have a copy of the number, and a test compares them.
 - `POST /api/sync/deletes` takes a delete that the user can undo, and its undo.
   A grave stays a final delete.
+- The outcome `:delete-local` of the Anki reconcile had no code that carried it
+  out. The server table `anki_missing_notes` now keeps these cards until the
+  user answers (`anki-reconcile-server/settle-missing-notes!`).
 
 ## v20261223-3e62d39f
 

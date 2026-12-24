@@ -919,6 +919,9 @@
      ;; the row's stored command, and that command bumps its own views.
      :acknowledge-failure {:label "Dismiss a failure notice" :class :mutation :palette-hidden true
                            :table #{:activities} :views #{:activity-mutations}}
+     ;; The question about cards that were deleted in Anki, also a banner of the strip.
+     :answer-missing-notes {:label "Answer for cards deleted in Anki" :class :mutation :palette-hidden true
+                            :table #{:flashcards :anki_missing_notes} :views #{:sync-mutations :activity-mutations}}
      :retry-failure   {:label "Retry a failed action" :class :mutation :palette-hidden true
                        :table #{:activities} :views #{:activity-mutations}}
      ;; The removal notice (1.3.2). The banner strip watches :credits-refresh

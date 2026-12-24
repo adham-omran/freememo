@@ -661,8 +661,11 @@
              :detail "The same run with your saved settings, in the background — no modal."
              :commands #{:quick-sync}}
             {:label "What a run does"
-             :detail "Each card moves whichever way it changed: edited here it goes to Anki, edited in Anki it comes back, deleted on one side it goes from the other. There is no direction to pick."
+             :detail "Each card moves whichever way it changed: edited here it goes to Anki, edited in Anki it comes back, deleted here its note goes from Anki. There is no direction to pick."
              :commands #{}}
+            {:label "Cards deleted in Anki"
+             :detail (str "When you delete a note in Anki, the next sync asks at the top of the page if the card goes from FreeMemo too. Delete here too removes it, and you can undo that for " undo-window/label ". Keep here leaves it, and the next sync adds it to Anki again.")
+             :commands #{:answer-missing-notes}}
             {:label "Conflicts"
              :detail "A card edited on BOTH sides is left untouched and reported. Filter Library › Cards by Conflict, then choose Keep FreeMemo or Keep Anki."
              :commands #{}}]}

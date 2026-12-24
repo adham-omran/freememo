@@ -42,6 +42,18 @@
     (is (nil? (:subject-id (first banners))) "no Open for many subjects")
     (is (false? (:retry? (first banners))) "no Retry for many commands")))
 
+(deftest the-question-about-cards-deleted-in-anki
+  (is (= [] (fb/missing-note-banners [])))
+  (let [[b & more] (fb/missing-note-banners [{:id 4 :label "Question 13"}])]
+    (is (nil? more))
+    (is (= (str "1 card was deleted in Anki: “Question 13”. Delete it here too? You can undo that for 24 hours."
+             " If you keep it, the next sync adds it to Anki again.")
+          (:message b)))
+    (is (= [[4] true nil] ((juxt :ids :missing? :dismiss) b)) "it stays until the person answers"))
+  (let [[b] (fb/missing-note-banners (map (fn [n] {:id n :label (str "Q" n)}) (range 1 13)))]
+    (is (re-find #"^12 cards were deleted in Anki: “Q1”, “Q2”, “Q3” and 9 more\. Delete them here too\?" (:message b)))
+    (is (= (range 1 13) (:ids b)))))
+
 (deftest one-failure-of-a-kind-stays-single-and-shows-its-action
   (let [[b] (fb/collapse-failures [(failure 1 :error-kind "insufficient-credits" :subject-id 5)])]
     (is (= "failure-1" (:key b)))

@@ -414,7 +414,8 @@
   ;; A new table whose rows go with a card needs one: the undo of a delete brings its rows
   ;; back (`db/card-records`), or it has a reason here.
   (when (db-up?)
-    (let [left-out {"anki_card_states" "the note in Anki is deleted, and the card comes back as not synced"}
+    (let [left-out {"anki_card_states" "the note in Anki is deleted, and the card comes back as not synced"
+                    "anki_missing_notes" "the card comes back with no note, so there is no question about it"}
           tables (into #{} (map :child)
                    (all "SELECT conrelid::regclass::text AS child FROM pg_constraint WHERE contype = 'f' AND confrelid = 'flashcards'::regclass"))]
       (is (= tables (set/union (set (vals db/card-records)) (set (keys left-out))))))))

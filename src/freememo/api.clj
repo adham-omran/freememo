@@ -1567,6 +1567,8 @@
    {:method :post :path "/api/web/anki/finish"  :handler #'browser-anki/finish-handler  :body :small}
    {:method :get  :path "/api/web/anki/conflicts" :handler #'browser-anki/conflicts-handler}
    {:method :post :path "/api/web/anki/conflicts" :handler #'browser-anki/resolve-handler :body :small}
+   {:method :get  :path "/api/web/anki/missing" :handler #'browser-anki/missing-handler}
+   {:method :post :path "/api/web/anki/missing" :handler #'browser-anki/answer-missing-handler :body :small}
    {:method :get  :path "/api/desktop/feed"     :handler #'update-feed/feed-handler}
    {:method :post :path "/api/desktop/id-block" :handler #'desktop-auth/id-block-handler :body :small}
    {:method :post :path "/api/announcements"    :handler #'announcements/handler :body :small}

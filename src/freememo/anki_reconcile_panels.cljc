@@ -293,6 +293,7 @@
                                    :backfill (:backfill p)
                                    :conflict-card-ids (vec (concat (:conflict-card-ids p)
                                                            (get-in io-result [:pulls :conflict-card-ids])))
+                                   :missing-card-ids (:missing-card-ids p)
                                    :finished-note-ids finished
                                    :root-id root-id}
                           result (e/server (e/Offload #(finish-run!* user-id run-id outcome)))]

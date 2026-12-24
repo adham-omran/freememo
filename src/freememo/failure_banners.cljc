@@ -4,7 +4,8 @@
 
    Two kinds of banner, one strip. Account-state banners come first (A-10):
    the pause banner while video playback is blocked, and the removal notice
-   after the sweep removed video files. Failure banners follow, one for each
+   after the sweep removed video files. The question about cards that were
+   deleted in Anki follows. Failure banners come last, one for each
    unacknowledged `activities` failure, newest first.
 
    Everything is DERIVED from the server, never pushed. The strip re-queries on
@@ -23,10 +24,14 @@
    [clojure.string :as str]
    [hyperfiddle.electric3 :as e]
    [hyperfiddle.electric-dom3 :as dom]
+   [freememo.card-row-label :as card-row-label]
    [freememo.icons :as icons]
    [freememo.navigation :as nav]
+   [freememo.undo-window :as undo-window]
    #?(:clj [freememo.activity :as activity])
+   #?(:clj [freememo.anki-reconcile-server :as recon])
    #?(:clj [freememo.app-update :as app-update])
+   #?(:clj [freememo.db :as db])
    #?(:clj [freememo.storage-meter :as meter])
    #?(:clj [freememo.update-feed :as update-feed])
    #?(:clj [freememo.user-state :as us])))
@@ -43,6 +48,7 @@
 ;;   :dismiss     nil (cannot be dismissed) | :failures | :removal
 ;;   :href        a URL for a link button (the update banners: the installer), or nil
 ;;   :href-label  the text of that link; both keys are set together
+;;   :missing?    the two answers about cards deleted in Anki show. `:ids` has the cards
 ;; ---------------------------------------------------------------------------
 
 (defn failure-lead
@@ -140,6 +146,34 @@
            :topup? false
            :dismiss :removal})))
 
+(def ^:private named-cards
+  "How many cards the question names. The others are a number."
+  3)
+
+(defn missing-note-banners
+  "The question about the cards that the person deleted in Anki, or no banner.
+   `cards` are {:id :label}, `db/list-missing-notes` with their one-line labels."
+  [cards]
+  (let [n (count cards)
+        [named others] (split-at named-cards cards)
+        short (fn [{:keys [label]}] (if (> (count label) 60) (str (subs label 0 60) "…") label))]
+    (if (zero? n)
+      []
+      [{:key "missing-notes"
+        :tone :warning
+        :message (str (if (= 1 n) "1 card was deleted in Anki: " (str n " cards were deleted in Anki: "))
+                   (str/join ", " (map #(str "“" (short %) "”") named))
+                   (when (seq others) (str " and " (count others) " more"))
+                   ". Delete " (if (= 1 n) "it" "them") " here too? You can undo that for " undo-window/label "."
+                   " If you keep " (if (= 1 n) "it" "them") ", the next sync adds " (if (= 1 n) "it" "them")
+                   " to Anki again.")
+        :ids (mapv :id cards)
+        :subject-id nil
+        :retry? false
+        :topup? false
+        :missing? true
+        :dismiss nil}])))
+
 (defn update-banners
   "The Local Install's update banners (plans/local-install.md, New: updates).
    `state` is `update-feed/banner-state`'s answer.
@@ -194,8 +228,23 @@
   #?(:clj (-> (account-banners (meter/account-banner-state user-id))
             (into (update-banners (assoc (update-feed/banner-state)
                                     :app-update (app-update/banner-state))))
+            (into (missing-note-banners
+                    (mapv (fn [card] {:id (:flashcards/id card) :label (card-row-label/card-label card)})
+                      (db/list-missing-notes user-id))))
             (into (collapse-failures (activity/unseen-failures user-id))))
      :cljs []))
+
+(defn answer-missing!*
+  "Carry out the answer about the cards `ids`, which are gone from Anki. `side` is
+   :delete or :keep. A failure becomes a banner of its own, and the question stays.
+   Returns :done."
+  [user-id side ids]
+  #?(:clj (let [{:keys [success error]} (recon/settle-missing-notes! user-id ids side)]
+            (when-not success
+              (activity/record-failure! user-id
+                {:what (if (= :delete side) "Delete cards" "Keep cards") :error error}))
+            :done)
+     :cljs nil))
 
 (defn dismiss!*
   "Dismiss a banner: acknowledge its failures, mark the removal notice read, or
@@ -280,6 +329,20 @@
         (when t
           (case (e/server (restart!*)) (t)))))))
 
+(e/defn MissingAction
+  "One answer to the question about cards deleted in Anki. The other answer stays
+   enabled, but the server then finds no card that waits."
+  [side label busy-label ids user-id]
+  (e/client
+    (dom/button
+      (dom/props {:class (if (= :delete side) "btn btn-sm btn-primary" "btn btn-sm btn-secondary") :type "button"})
+      (let [click (dom/On "click" identity nil)
+            [t _] (e/Token click)]
+        (dom/props {:disabled (some? t)})
+        (dom/text (if (some? t) busy-label label))
+        (when t
+          (case (e/server (e/Offload #(answer-missing!* user-id side ids))) (t)))))))
+
 (e/defn DismissAction [kind ids user-id]
   (e/client
     (dom/button
@@ -291,7 +354,7 @@
           (case (e/server (dismiss!* user-id kind ids)) (t)))))))
 
 (e/defn Banner
-  [{:keys [tone message ids subject-id retry? restart? topup? dismiss href href-label]} user-id navigate!]
+  [{:keys [tone message ids subject-id retry? restart? topup? dismiss href href-label missing?]} user-id navigate!]
   (e/client
     (dom/div
       (dom/props {:class (str "banner banner--" (name tone))
@@ -310,6 +373,10 @@
           (RetryAction (first ids) user-id))
         (when restart?
           (RestartAction))
+        (when missing?
+          (MissingAction :delete "Delete here too" "Deleting…" ids user-id))
+        (when missing?
+          (MissingAction :keep "Keep here" "Keeping…" ids user-id))
         (when (some? href)
           (dom/a
             (dom/props {:class "btn btn-sm btn-primary" :href href :target "_blank"

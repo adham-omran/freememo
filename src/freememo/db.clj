@@ -2185,6 +2185,18 @@
   (jdbc/execute! ds ["CREATE INDEX IF NOT EXISTS idx_anki_card_states_flashcard
                       ON anki_card_states(flashcard_id) WHERE flashcard_id IS NOT NULL"])
 
+  ;; The cards whose note the person deleted in Anki, as the last reconcile found them. The
+  ;; person decides if the card goes too (`set-missing-notes!`).
+  (jdbc/execute! ds ["
+    CREATE TABLE IF NOT EXISTS anki_missing_notes (
+      flashcard_id INTEGER PRIMARY KEY REFERENCES flashcards(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      anki_note_id BIGINT NOT NULL,
+      found_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )"])
+  (jdbc/execute! ds ["CREATE INDEX IF NOT EXISTS idx_anki_missing_notes_user
+                      ON anki_missing_notes(user_id)"])
+
   ;; The deck config, cached beside the state it governs. §8.2 requires a
   ;; forecast to still render when Anki is unreachable, and a forecast needs
   ;; the WEIGHTS: `anki_card_states` stores a fingerprint OVER the config, not
@@ -8945,6 +8957,71 @@
                    :where [:and [:= :root.user_id user-id]
                            [:not= :f.anki_conflict_at nil]]
                    :order-by [[:f.anki_conflict_at :asc]]}))))
+
+;; ── The cards whose note is gone from Anki ─────────────────────────
+;; A reconcile asks before it deletes a card (plans/anki-reconcile.md). The answer can come
+;; days later and from another tab, so the question is in the database.
+
+(defn set-missing-notes!
+  "Make the cards that wait for an answer exactly `card-ids`.
+
+   pre : as for `set-anki-conflicts!`: the ids come from one run over the whole collection, or
+         over the Branch of `root-id`.
+   post: each of them that is a card of `user-id` with a note has a row, with that note. A card
+         that this run looked at and did not name has none. Returns the number of the rows."
+  [user-id card-ids root-id]
+  (jdbc/with-transaction [tx ds]
+    (let [ids (long-array card-ids)
+          in-branch (when root-id (card-in-subtree-pred :f.topic_id :f.root_topic_id root-id))
+          of-user {:select [:f.id] :from [[:flashcards :f]] :join [[:topics :root] [:= :f.root_topic_id :root.id]]
+                   :where (cond-> [:and [:= :root.user_id user-id]] in-branch (conj in-branch))}]
+      (jdbc/execute! tx
+        (sql/format {:delete-from :anki_missing_notes
+                     :where [:and [:= :user_id user-id] [:in :flashcard_id of-user]
+                             [:not= :flashcard_id [:all [:lift ids]]]]}))
+      (count
+        (jdbc/execute! tx
+          (sql/format {:insert-into [[:anki_missing_notes [:flashcard_id :user_id :anki_note_id]]
+                                     (-> of-user
+                                       (assoc :select [:f.id [[:inline user-id]] :f.anki_note_id])
+                                       (update :where conj [:= :f.id [:any [:lift ids]]] [:not= :f.anki_note_id nil]))]
+                       :on-conflict [:flashcard_id]
+                       :do-update-set [:anki_note_id]
+                       :returning [:flashcard_id]}))))))
+
+(defn list-missing-notes
+  "The cards of `user-id` that wait for an answer, because the person deleted their note in Anki.
+   Full flashcard rows, the newest card first.
+
+   A card that changed since the run is not here. Its note is another one now, or it has an edit
+   that a delete would lose, and the next run says what it is. A card of an image is here only
+   with each other card of that image: the undo of a delete brings back the group as a whole."
+  [user-id]
+  (mapv parse-digest-jsonb
+   (jdbc/execute! ds
+    ["SELECT f.* FROM anki_missing_notes m
+        JOIN flashcards f ON f.id = m.flashcard_id AND f.anki_note_id = m.anki_note_id
+        JOIN topics root ON root.id = f.root_topic_id AND root.user_id = m.user_id
+       WHERE m.user_id = ? AND f.local_current_digest IS NOT DISTINCT FROM f.local_baseline_digest
+         AND NOT EXISTS (SELECT 1 FROM flashcards o LEFT JOIN anki_missing_notes n ON n.flashcard_id = o.id
+                         WHERE o.occlusion_group_id = f.occlusion_group_id AND n.flashcard_id IS NULL)
+       ORDER BY f.created_at DESC, f.id DESC" user-id])))
+
+(defn unlink-anki-notes!
+  "Take the note from the cards `card-ids` of `user-id`, so the next reconcile makes a new one.
+   The baselines go too. A baseline with no note reads as a note that is gone from Anki.
+   Post: the cards read unsynced, and none of them waits for an answer. Returns their number."
+  [user-id card-ids]
+  (jdbc/with-transaction [tx ds]
+    (jdbc/execute! tx ["DELETE FROM anki_missing_notes WHERE user_id = ? AND flashcard_id = ANY(?)" user-id (long-array card-ids)])
+    (count
+      (jdbc/execute! tx
+        (sql/format {:update :flashcards
+                     :set (zipmap (map keyword (get-in sync-schema/anki-link [:flashcards :columns])) (repeat nil))
+                     :where [:and
+                             [:in :root_topic_id {:select [:id] :from [:topics] :where [:= :user_id user-id]}]
+                             [:= :id [:any [:lift (long-array card-ids)]]]]
+                     :returning [:id]})))))
 
 (def ^:private baseline-value-columns
   "Bound parameters per card in `set-card-baselines!`' VALUES list:

@@ -19,6 +19,7 @@
   (:require
    [clojure.string :as str]
    [freememo.activity :as activity]
+   [freememo.cards :as cards]
    [freememo.db :as db]
    [freememo.commands :as commands]
    [freememo.anki-digest :as digest]
@@ -133,6 +134,7 @@
            :pull-versions      local digest and note ID captured when planning
            :backfill           [{:card-id :note-id}] for `:needs-baseline`
            :conflict-card-ids  the exact set `set-conflicts!` will store
+           :missing-card-ids   the exact set `set-missing-notes!` will store
            :note-ids-to-delete tombstones whose note must go
            :note-ids-to-drop   tombstones already satisfied
 
@@ -170,6 +172,7 @@
       :backfill           (mapv #(select-keys % [:card-id :note-id])
                             (get by-outcome :needs-baseline))
       :conflict-card-ids  (mapv :card-id (get by-outcome :conflict))
+      :missing-card-ids   (mapv :card-id (get by-outcome :delete-local))
       :note-ids-to-delete (mapv :note-id (get tomb-by :delete-anki))
       :note-ids-to-drop   (mapv :note-id (get tomb-by :drop-tombstone))})))
 
@@ -455,6 +458,52 @@
       (tel/error! {:id ::resolve-conflicts!} e)
       {:success false :error (.getMessage e)})))
 
+(defn set-missing-notes!
+  "Keep the question about the cards `card-ids`, whose note the person deleted in Anki. The
+   run deletes none of them. `settle-missing-notes!` carries the answer out.
+
+   pre : the ids come from ONE run's plan, as in `set-conflicts!`. nil says that the page does
+         not know about them, so the stored set stays.
+   post: {:success true :count n}, where n is what the person must answer."
+  [user-id card-ids root-id]
+  (try
+    (if (nil? card-ids)
+      {:success true :count 0}
+      (do (db/set-missing-notes! user-id card-ids root-id)
+          (commands/bump! user-id :answer-missing-notes)
+          {:success true :count (count (filter (comp (set card-ids) :flashcards/id) (db/list-missing-notes user-id)))}))
+    (catch Exception e
+      (tel/error! {:id ::set-missing-notes!} e)
+      {:success false :error (.getMessage e)})))
+
+(defn settle-missing-notes!
+  "Carry out the answer of the person about cards whose note is gone from Anki.
+
+   pre : `side` is `:delete` or `:keep`. `card-ids` are cards that the page showed.
+   post: `:delete` deletes them with one undo entry, as any delete of cards. `:keep` takes their
+         note away, so the next run makes a new one. A card that waits for no answer any more
+         stays as it is (`db/list-missing-notes`), and a card of an image takes the others of its
+         image with it. Returns {:success bool :count n}."
+  [user-id card-ids side]
+  (try
+    (let [waiting (db/list-missing-notes user-id)
+          named? (comp (set card-ids) :flashcards/id)
+          images (into #{} (comp (filter named?) (keep :flashcards/occlusion_group_id)) waiting)
+          ids (into [] (comp (filter #(or (named? %) (contains? images (:flashcards/occlusion_group_id %))))
+                         (map :flashcards/id))
+                waiting)
+          {:keys [success error]} (case side
+                                    :delete (cards/delete-cards! user-id ids)
+                                    :keep (do (db/unlink-anki-notes! user-id ids) {:success true}))]
+      (commands/bump! user-id :answer-missing-notes)
+      (tel/log! {:level :info :id ::settle-missing-notes!
+                 :data {:user-id user-id :side side :count (count ids) :success success}}
+        "answer about the cards that were deleted in Anki")
+      (if success {:success true :count (count ids)} {:success false :error error}))
+    (catch Exception e
+      (tel/error! {:id ::settle-missing-notes!} e)
+      {:success false :error (.getMessage e)})))
+
 (defn- confine-outcome
   "Narrow a branch run's outcome to the cards under `root-id`.
 
@@ -494,6 +543,7 @@
             :digests           {note-id hex}
             :backfill          [{:card-id :note-id} …]
             :conflict-card-ids [n …]
+            :missing-card-ids  [n …]?
             :finished-note-ids [n …]
             :root-id           n?}
          The caller has already done the Anki-side work and re-read what it
@@ -514,7 +564,7 @@
    another, or the next run would re-do work it cannot see was done."
   [user-id {:keys [root-id] :as outcome}]
   (let [{:keys [pull-card-ids pull-notes digests backfill pull-versions
-                conflict-card-ids finished-note-ids]}
+                conflict-card-ids missing-card-ids finished-note-ids]}
         (confine-outcome user-id root-id outcome)
         pulls (apply-pulls! user-id pull-card-ids pull-notes digests pull-versions)
         conflicts (vec (distinct (concat conflict-card-ids (:conflict-card-ids pulls))))
@@ -524,6 +574,7 @@
                                          :anki-digest (get digests note-id)})
                                   backfill))]
                [:conflicts   #(set-conflicts! user-id conflicts root-id)]
+               [:missing     #(set-missing-notes! user-id missing-card-ids root-id)]
                [:tombstones  #(finish-tombstones! user-id finished-note-ids)]]
         results (reduce (fn [acc [k f]] (assoc acc k (f))) {:pulls pulls} steps)
         failures (into {} (remove (comp :success val)) results)]

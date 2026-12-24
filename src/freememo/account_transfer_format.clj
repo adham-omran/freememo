@@ -191,6 +191,8 @@
                       target instance re-derives on the next Schedule refresh"
    :anki_deck_configs "the deck config the cache above was derived under —
                        re-read from Anki on the next Schedule refresh"
+   :anki_missing_notes "a question of the last Anki reconcile, and the next one on
+                        the target asks it again"
    :kg_sessions "quiz session transcript — kg_reviews holds the durable record"
    :kg_answers "quiz session transcript — kg_reviews holds the durable record"
    :account_imports "import bookkeeping — target-instance state (§5.5.7)"
@@ -277,7 +279,7 @@
    :comprehension_followups 7 :comprehension_scans 7
    :users 7 :app_migrations 7 :user_events 7 :credit_orders 7 :learn_session_queues 7 :browser_jobs 7
    :credit_transactions 7 :undo_log 7 :chapter_confirmations 7 :upload_sessions 7 :kg_staged_triples 7
-   :anki_card_states 7 :anki_deck_configs 7 :kg_sessions 7 :kg_answers 7
+   :anki_card_states 7 :anki_deck_configs 7 :anki_missing_notes 7 :kg_sessions 7 :kg_answers 7
    :account_imports 7 :account_import_ids 7 :anki_note_tombstones 7
    :activities 7 :sync_graves 7 :sync_conflicts 7 :sync_state 7 :id_blocks 7
    :local_id_blocks 7 :desktop_tokens 7 :desktop_auth_codes 7

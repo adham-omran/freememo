@@ -11,11 +11,13 @@
             [freememo.activity :as activity]
             [freememo.anki-digest :as digest]
             [freememo.anki-lease :as lease]
+            [freememo.anki-reconcile-server :as recon]
             [freememo.anki-sync-helpers :as helpers]
             [freememo.api :as api]
             [freememo.browser-anki :as browser-anki]
             [freememo.db :as db]
             [freememo.settings :as settings]
+            [freememo.undo :as undo]
             [freememo.user-state :as us]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs])
@@ -203,6 +205,81 @@
       (let [run (get (ask user :post "claim" {}) "run")]
         (is (= [card] (get (ask user :post "plan" {:run run :digests {7301 there} :absent []}) "write"))
           "the next run sends the text of FreeMemo")))))
+
+(defn- run-without!
+  "A whole run in which Anki does not have the notes `gone`. `digests` has the others. Returns the
+   plan, the closing line and what waits for an answer."
+  [user gone digests]
+  (let [run (get (ask user :post "claim" {}) "run")
+        plan (ask user :post "plan" {:run run :digests digests :absent gone})
+        {:strs [counts]} (ask user :post "finish" {:run run :backfill [] :conflicts (plan "conflicts") :gone (plan "gone") :missing (plan "missing")})]
+    {:plan plan
+     :line (get (ask user :post "release" {:run run :end "done" :counts counts}) "line")
+     :waits (mapv (juxt #(get % "card") #(get % "text")) (get (ask user :get "missing") "cards"))}))
+
+(deftest a-card-that-was-deleted-in-anki-waits-for-the-answer-of-the-person
+  (with-account [user]
+    (let [topic (topic! user "Cells")
+          [a b c] (map (fn [n] (pushed! topic (+ 7500 n) (str "<p>Q" n "</p>") "<p>A</p>")) [1 2 3])
+          here {7502 (digest-in-anki "basic" {"Front" "<p>Q2</p>" "Back" "<p>A</p>"}) 7503 (digest-in-anki "basic" {"Front" "<p>Q3</p>" "Back" "<p>A</p>"})}
+          {:keys [plan line waits]} (run-without! user [7501] here)]
+      (is (= [[a] [] []] [(plan "missing") (plan "write") (plan "conflicts")]))
+      (is (= "already in sync. 1 card was deleted in Anki and needs your answer in Anki Sync." line))
+      (is (= [[a "Q1"]] waits))
+      (is (= [a] (get (ask user :get "unsynced") "missing")))
+      (is (some? (one "SELECT 1 FROM flashcards WHERE id = ?" a)) "no run deletes a card")
+      (testing "the question stays, and a run that does not know about it does not take it away"
+        (is (= [[a "Q1"]] (:waits (run-without! user [7501] here))))
+        (let [run (get (ask user :post "claim" {}) "run")]
+          (ask user :post "finish" {:run run :backfill [] :conflicts [] :gone []})
+          (ask user :post "release" {:run run :end "done" :counts {}}))
+        (is (= 1 (count (get (ask user :get "missing") "cards")))))
+      (testing "keep: the next run makes a new note"
+        (is (= {"count" 1} (ask user :post "missing" {:side "keep" :cards [a]})))
+        (is (= [[] [a]] [(get (ask user :get "missing") "cards") (get (ask user :get "unsynced") "cards")]))
+        (is (= [a] (get-in (run-without! user [] here) [:plan "write"]))))
+      (testing "delete: only the cards that wait, and an undo brings them back with no note"
+        (is (= [[b "Q2"]] (:waits (run-without! user [7502] (dissoc here 7502)))))
+        (is (= {"count" 1} (ask user :post "missing" {:side "delete" :cards [b c]})))
+        (is (= [nil {:anki_note_id 7503}] (mapv #(one "SELECT anki_note_id FROM flashcards WHERE id = ?" %) [b c])))
+        (is (= {"count" 0} (ask user :post "missing" {:side "delete" :cards [b]})))
+        (is (= [] (get (ask user :get "missing") "cards")))
+        (undo/undo-entry! user (:id (first (db/get-undo-entries user))))
+        (is (= {:anki_note_id nil :local_baseline_digest nil} (one "SELECT anki_note_id, local_baseline_digest FROM flashcards WHERE id = ?" b)))))))
+
+(deftest a-card-with-an-edit-is-not-one-that-waits
+  (with-account [user]
+    (let [topic (topic! user "Cells")
+          card (pushed! topic 7601 "<p>Q</p>" "<p>A</p>")
+          {:keys [waits]} (run-without! user [7601] {})]
+      (is (= [[card "Q"]] waits))
+      (db/update-flashcard! user card {:answer "<p>New</p>"})
+      (is (= [] (get (ask user :get "missing") "cards")) "a delete would lose the edit")
+      (is (= {"count" 0} (ask user :post "missing" {:side "delete" :cards [card]})))
+      (is (= [card] (get-in (run-without! user [7601] {}) [:plan "conflicts"]))))))
+
+(deftest the-cards-of-one-image-wait-together
+  (with-account [user]
+    (let [topic (topic! user "Cells")
+          group (:id (one "WITH image AS (INSERT INTO media (user_id, kind, bytes, mime_type, sha256, byte_size) VALUES (?, 'image', '\\x00', 'image/png', repeat('0', 64), 1) RETURNING id)
+                            INSERT INTO occlusion_groups (anki_key, image_media_id, mode, geometry) SELECT 'k', id, 'hide-all', '[]' FROM image RETURNING id" user))
+          [a b] (map (fn [n] (let [card (pushed! topic (+ 7700 n) (str "Q" n) "A")]
+                               (one "UPDATE flashcards SET occlusion_group_id = ?, mask_ordinal = ? WHERE id = ?" group n card)
+                               card)) [1 2])
+          set-missing (fn [& cards] (recon/set-missing-notes! user cards nil))]
+      (is (= {:success true :count 0} (set-missing a)) "the undo of a delete brings an image back as a whole")
+      (is (= {:success true :count 2} (set-missing a b)))
+      (is (= {"count" 2} (ask user :post "missing" {:side "keep" :cards [a]}))))))
+
+(deftest a-run-of-a-branch-changes-no-question-of-another-branch
+  (with-account [user]
+    (let [[one-topic other] (map #(topic! user %) ["Cells" "Organs"])
+          [a b] (map (fn [topic n] (pushed! topic n "<p>Q</p>" "<p>A</p>")) [one-topic other] [7801 7802])
+          waits (fn [] (set (map #(get % "card") (get (ask user :get "missing") "cards"))))]
+      (recon/set-missing-notes! user [a b] nil)
+      (is (= #{a b} (waits)))
+      (is (= {:success true :count 0} (recon/set-missing-notes! user [] one-topic)))
+      (is (= #{b} (waits))))))
 
 (deftest a-wrong-anki-profile-stops-the-run
   (with-account [user]

@@ -6,7 +6,7 @@
 
    | Route under /api/web/anki | Takes                                        | Answers                                                |
    |---------------------------|----------------------------------------------|--------------------------------------------------------|
-   | GET  unsynced             |                                              | {cards, busy}: the ids of the unsynced cards           |
+   | GET  unsynced             |                                              | {cards, busy, missing}: the ids of the unsynced cards, and of those that wait for an answer |
    | GET  settings             | `topic`                                      | what the dialog of a document shows                    |
    | POST settings             | `topic` with `header` or `tags`, or `deck`   | {ok}                                                   |
    | POST claim                |                                              | {run}, or {busy} while another run goes                |
@@ -17,10 +17,12 @@
    | POST record               | `run`, `notes`, `local`, `done`, `total`     | {verdict}, after it kept the notes of the batch        |
    | POST pull                 | `run`, `pulls`                               | {count, conflicts}                                     |
    | POST deleted              | `run`, `notes`                               | {count}                                                |
-   | POST finish               | `run`, `backfill`, `conflicts`, `gone`       | {success, counts, report}                              |
+   | POST finish               | `run`, `backfill`, `conflicts`, `gone`, `missing` | {success, counts, report}                         |
    | POST release              | `run`, `end`, `error` and the counts         | {released, line}: the closing line of the run          |
    | GET  conflicts            |                                              | {conflicts: [{card, note, kind}], recipe}              |
    | POST conflicts            | `side`, `cards`, `digests`                   | {count}                                                |
+   | GET  missing              |                                              | {cards: [{card, kind, text}]}: the cards that the person deleted in Anki |
+   | POST missing              | `side` (`delete` or `keep`), `cards`         | {count}                                                |
 
    Each route takes the token of the browser, or its web session. A step that did not work
    answers {error} with a text for the person. `verdict` is `continue`, `cancel` (the person
@@ -39,6 +41,7 @@
             [freememo.anki-sync-helpers :as helpers]
             [freememo.anki-sync-server :as sync]
             [freememo.browser-jobs :refer [json-response]]
+            [freememo.card-row-label :as card-row-label]
             [freememo.db :as db]
             [freememo.desktop-auth :as desktop-auth]
             [freememo.local-http :as local-http]
@@ -109,15 +112,16 @@
   (posted (fn [user-id {:strs [run end error written planned refused counts]}]
             (let [phase (get {"done" :done "cancelled" :cancelled "error" :error} end)
                   error (when (= :error phase) (let [e (text error)] (subs e 0 (min longest-error (count e)))))
-                  line (fn [place]
+                  line (fn [places]
                          (rec/closing-line phase
-                           {:written (amount written) :planned (amount planned) :decide-at place
-                            :counts (into {} (map (fn [k] [k (amount (get counts (name k)))]))
-                                      [:pulls :tombstones :backfilled :conflicts])}))]
+                           (merge {:written (amount written) :planned (amount planned)
+                                   :counts (into {} (map (fn [k] [k (amount (get counts (name k)))]))
+                                             [:pulls :tombstones :backfilled :conflicts :missing])}
+                             places)))]
               (check some? phase)
               (recon/record-refused! user-id (amount refused))
-              {:released (= :released (recon/release-run! user-id (text run) error (line "in Library")))
-               :line (line "in Anki Sync")}))))
+              {:released (= :released (recon/release-run! user-id (text run) error (line {})))
+               :line (line {:decide-at "in Anki Sync" :answer-at "in Anki Sync"})}))))
 
 ;; ── The plan ───────────────────────────────────────────────────────
 
@@ -137,7 +141,7 @@
         {:notes (mapv (juxt identity kind-by-note) note-ids) :recipe recipe}))))
 
 (defn- plan-for-page [{:keys [aborted? write-card-ids pull-kind-by-card pull-versions backfill conflict-card-ids
-                              note-ids-to-delete note-ids-to-drop pull-card-ids]}]
+                              missing-card-ids note-ids-to-delete note-ids-to-drop pull-card-ids]}]
   (if aborted?
     {:aborted true}
     {:aborted false
@@ -147,6 +151,7 @@
              pull-card-ids)
      :backfill (mapv (fn [{:keys [card-id note-id]}] {:card card-id :note note-id}) backfill)
      :conflicts conflict-card-ids
+     :missing missing-card-ids
      :delete note-ids-to-delete
      :gone note-ids-to-drop}))
 
@@ -248,8 +253,9 @@
             (counted (recon/finish-request! user-id (text run) nil {:op :deleted :note-ids (ids notes)})))))
 
 (def finish-handler
-  "POST /api/web/anki/finish. `gone` has the notes of deleted cards that Anki did not have."
-  (posted (fn [user-id {:strs [run backfill conflicts gone]}]
+  "POST /api/web/anki/finish. `gone` has the notes of deleted cards that Anki did not have.
+   `missing` has the cards whose note is gone. A page of an older release does not send it."
+  (posted (fn [user-id {:strs [run backfill conflicts gone missing]}]
             (let [backfill (mapv (fn [{:strs [card note digest]}] {:card-id (id card) :note-id (id note) :digest (text digest)})
                              (check sequential? backfill))
                   result (recon/finish-run! user-id (text run)
@@ -257,6 +263,7 @@
                             :backfill (mapv #(dissoc % :digest) backfill)
                             :digests (into {} (map (juxt :note-id :digest)) backfill)
                             :conflict-card-ids (ids conflicts)
+                            :missing-card-ids (some-> missing ids)
                             :finished-note-ids (ids gone)})]
               (if-let [verdict (:verdict result)]
                 {:verdict verdict}
@@ -266,7 +273,21 @@
 
 (def unsynced-handler
   "GET /api/web/anki/unsynced"
-  (asked (fn [user-id _] {:cards (db/list-unsynced-cards user-id) :busy (lease/busy? user-id)})))
+  (asked (fn [user-id _] {:cards (db/list-unsynced-cards user-id) :busy (lease/busy? user-id)
+                          :missing (mapv :flashcards/id (db/list-missing-notes user-id))})))
+
+(def missing-handler
+  "GET /api/web/anki/missing"
+  (asked (fn [user-id _]
+           {:cards (mapv (fn [{:flashcards/keys [id kind] :as card}] {:card id :kind kind :text (card-row-label/card-label card)})
+                     (db/list-missing-notes user-id))})))
+
+(def answer-missing-handler
+  "POST /api/web/anki/missing. The page deletes a card itself when it can, so a person can undo that
+   there. `delete` is for the others."
+  (posted (fn [user-id {:strs [side cards]}]
+            (counted (recon/settle-missing-notes! user-id (ids cards)
+                       (or (get {"delete" :delete "keep" :keep} side) (bad!)))))))
 
 (def conflicts-handler
   "GET /api/web/anki/conflicts"
