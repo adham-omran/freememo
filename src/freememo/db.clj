@@ -1277,6 +1277,9 @@
     )"])
   (jdbc/execute! ds ["CREATE INDEX IF NOT EXISTS idx_undo_log_user
                       ON undo_log(user_id, occurred_at DESC)"])
+  ;; The name that a browser gives to its delete (freememo.sync-deletes). A request that comes a
+  ;; second time finds its entry by it.
+  (jdbc/execute! ds ["ALTER TABLE undo_log ADD COLUMN IF NOT EXISTS request_id TEXT"])
   ;; Widen the CHECK lists on installs created before 'delete-document'/'document'
   ;; and before 'mark-duplicate-facts' (CREATE TABLE IF NOT EXISTS won't alter a
   ;; live constraint). Without the widening the duplicate sweep's undo insert
@@ -8811,7 +8814,7 @@
          gone, so afterwards there is nothing left to snapshot.
    Post: {:occlusion-groups [row ...] :score-groups [row ...]}, with qualified
          keys and PGobject geometry exactly as jdbc returns them —
-         insert-card-delete-undo! owns the unqualifying and JSONB parsing.
+         delete-cards-with-undo-tx! owns the unqualifying and JSONB parsing.
          A group with a surviving member is ABSENT: a partial delete leaves its
          group standing, which remove-occlusion-mask! then reconciles.
    Ownership is scoped through the root topic, matching delete-user-flashcards!,
@@ -9055,6 +9058,20 @@
                                 [:= :anki_note_id [:any [:lift (long-array note-ids)]]]]})))
       0)))
 
+(defn- delete-user-flashcards-tx!
+  "`delete-user-flashcards!` on the transaction `tx`."
+  [tx user-id card-ids]
+  (let [deleted (jdbc/execute! tx
+                  (sql/format {:delete-from :flashcards
+                               :using [[:topics :root]]
+                               :where [:and
+                                       [:= :flashcards.root_topic_id :root.id]
+                                       [:= :root.user_id user-id]
+                                       [:= :flashcards.id [:any [:lift (long-array card-ids)]]]]
+                               :returning [:flashcards.*]}))]
+    (record-anki-tombstones! tx user-id deleted)
+    deleted))
+
 (defn delete-user-flashcards!
   "Bulk delete of user-id's flashcards. Ownership enforced via the root
    topic join. Returns the full deleted rows (RETURNING flashcards.*) so
@@ -9064,16 +9081,7 @@
   (if (empty? card-ids)
     []
     (jdbc/with-transaction [tx ds]
-      (let [deleted (jdbc/execute! tx
-                      (sql/format {:delete-from :flashcards
-                                   :using [[:topics :root]]
-                                   :where [:and
-                                           [:= :flashcards.root_topic_id :root.id]
-                                           [:= :root.user_id user-id]
-                                           [:= :flashcards.id [:any [:lift (long-array card-ids)]]]]
-                                   :returning [:flashcards.*]}))]
-        (record-anki-tombstones! tx user-id deleted)
-        deleted))))
+      (delete-user-flashcards-tx! tx user-id card-ids))))
 
 (defn get-flashcards-by-anki-note-ids
   "Flashcards owned by user-id (via root topic) whose anki_note_id is in
@@ -11343,15 +11351,14 @@
   "Delete pin `pin-id` iff owned by `user-id` (the pin's topic's root carries the
    owner). Returns the full deleted row (RETURNING *) for undo, or nil when not
    owned / absent."
-  [user-id pin-id]
-  (jdbc/with-transaction [tx ds]
-    (when-let [pin (jdbc/execute-one! tx
-                     ["SELECT topic_id FROM topic_pins WHERE id = ?" pin-id])]
-      (when (= user-id (subtree-owner tx (:topic_pins/topic_id pin)))
-        (jdbc/execute-one! tx
-          (sql/format {:delete-from :topic_pins
-                       :where [:= :id pin-id]
-                       :returning [:*]}))))))
+  [tx user-id pin-id]
+  (when-let [pin (jdbc/execute-one! tx
+                   ["SELECT topic_id FROM topic_pins WHERE id = ?" pin-id])]
+    (when (= user-id (subtree-owner tx (:topic_pins/topic_id pin)))
+      (jdbc/execute-one! tx
+        (sql/format {:delete-from :topic_pins
+                     :where [:= :id pin-id]
+                     :returning [:*]})))))
 
 (defn update-pin-placement!
   "Update pin `pin-id`'s placement iff owned by `user-id`. Throws on invalid value."
@@ -11445,11 +11452,18 @@
   "Strip the table namespace from a next.jdbc row's keys (:flashcards/id → :id)
    so a stored snapshot is portable across the wire and back into an INSERT.
    JSONB column values (PGobject) are parsed to plain data — cheshire cannot
-   encode PGobject when the snapshot itself is stored as JSONB."
+   encode PGobject when the snapshot itself is stored as JSONB.
+   A time becomes its exact text. Cheshire writes it in UTC and with no fraction, so a card
+   came back at another place in its list. `mtime` is the one column with a time zone."
   [row]
-  (-> row
-    (update-keys (comp keyword name))
-    (update-vals pgobject->clj)))
+  (into {}
+    (map (fn [[k v]]
+           (let [k (keyword (name k))]
+             [k (cond
+                  (not (instance? java.sql.Timestamp v)) (pgobject->clj v)
+                  (= :mtime k) (str (.toInstant ^java.sql.Timestamp v))
+                  :else (str (.toLocalDateTime ^java.sql.Timestamp v)))])))
+    row))
 
 (def ^:private flashcard-ts-cols
   "Timestamp columns that arrive as ISO strings after a JSONB round-trip and
@@ -11520,28 +11534,91 @@
 
 (defn snapshot-cards
   "The card rows inside an undo snapshot, whichever shape it has.
-   A card delete writes a MAP (insert-card-delete-undo!) so it can carry the
+   A card delete writes a MAP (delete-cards-with-undo-tx!) so it can carry the
    group rows the delete destroyed; entries written before groups collapsed
    hold a bare vector of card rows, and those stay readable while the log
    keeps them. Every reader of a 'flashcard' snapshot goes through here."
   [snapshot]
   (if (map? snapshot) (:cards snapshot) snapshot))
 
-(defn insert-card-delete-undo!
-  "Undo entry for a card delete that may have destroyed whole groups.
-   Pre:  snapshot = {:cards [row ...] :occlusion-groups [row ...]
-         :score-groups [row ...]}, rows exactly as jdbc returned them.
-   Post: keys unqualified and JSONB values parsed for every row in every
-         vector — the nesting puts them out of reach of insert-undo-entry!'s
-         flat mapv, and cheshire cannot encode a PGobject.
-   Returns the entry id. Reversed by restore-card-rows!, which the undo
-   dispatch selects on the snapshot being a MAP; the flat-vector shape written
-   before this existed still restores through restore-flashcards!."
-  [user-id action-type card-ids snapshot]
-  (let [id (insert-undo-entry-raw! ds user-id action-type "flashcard" card-ids
-             (update-vals snapshot #(mapv unqualify-row %)))]
-    (prune-undo-log! ds user-id)
-    id))
+(def card-records
+  "The tables whose rows go with a card by a cascade and come back with it: the key in the
+   snapshot of a delete, and the table. `anki_card_states` is not here, because the note in
+   Anki is deleted. `sync-deletes-test` reads the foreign keys, so a new table needs a decision."
+  {:card-schedules "card_schedules", :card-reviews "kg_reviews", :card-entities "flashcard_entities"})
+
+(defn- card-records-of
+  "The rows of `card-records` of the cards `card-ids`, for the snapshot of a delete:
+   {key [row ...]}, with no key for a table that has none.
+   Pre: called in the transaction of the delete, before it.
+   Post: the cards are locked, so no review comes between this and the delete."
+  [tx card-ids]
+  (jdbc/execute! tx ["SELECT id FROM flashcards WHERE id = ANY(?) ORDER BY id FOR UPDATE" (long-array card-ids)])
+  (into {}
+    (keep (fn [[k table]]
+            (when-let [rows (seq (jdbc/execute! tx
+                                   [(str "SELECT to_jsonb(t) AS row FROM " table " t WHERE t.flashcard_id = ANY(?)") (long-array card-ids)]
+                                   {:builder-fn rs/as-unqualified-maps}))]
+              [k (mapv (comp pgobject->clj :row) rows)])))
+    card-records))
+
+(defn- records-of-cards
+  "The rows of `card-records` in `snapshot` that are of the cards `card-ids`."
+  [snapshot card-ids]
+  (update-vals (select-keys snapshot (keys card-records))
+    (fn [rows] (filterv (comp (set card-ids) :flashcard_id) rows))))
+
+(defn- restore-card-records-tx!
+  "Bring back the schedules, the reviews and the entities of cards from `snapshot`.
+   A row of a card that did not come back stays away, and so does a row that is here.
+   `pending?` is as in `set-topic-parent!`.
+   Pre: the cards are back."
+  [tx snapshot & {:keys [pending?]}]
+  (doseq [[k table] card-records
+          :let [rows (cond->> (get snapshot k)
+                       (and pending? (not= :card-entities k)) (mapv #(assoc % :usn -1)))]
+          :when (seq rows)
+          ;; Only the columns of the snapshot, so that a new column gets its default.
+          :let [cols (str/join ", " (map #(str "\"" (name %) "\"") (keys (first rows))))]]
+    (jdbc/execute-one! tx
+      [(str "INSERT INTO " table " (" cols ") SELECT " cols " FROM jsonb_populate_recordset(null::" table ", ?::jsonb) r
+             WHERE EXISTS (SELECT 1 FROM flashcards f WHERE f.id = r.flashcard_id)"
+         (when (= :card-entities k) " AND EXISTS (SELECT 1 FROM kg_entities e WHERE e.id = r.entity_id)")
+         " ON CONFLICT DO NOTHING")
+       (->jsonb (vec rows))])))
+
+(defn delete-cards-with-undo-tx!
+  "Delete the cards `card-ids` of `user-id` on `tx`, with ONE undo entry. An owner is checked
+   as in `delete-user-flashcards!`.
+   Pre:  `groups` = {:occlusion-groups [row ...] :score-groups [row ...]}, the groups that the
+         delete empties, as jdbc returned them (`fully-deleted-group-rows`), or nil.
+   Post: {:deleted [row ...] :undo-id id-or-nil}. The snapshot of the entry is a MAP with
+         :cards, the groups and the rows of `card-records`, for `restore-card-rows!`. The
+         flat vector of before still restores through `restore-flashcards!`.
+         The caller prunes the log (`prune-undo-log!`)."
+  [tx user-id card-ids action-type groups]
+  (let [records (card-records-of tx card-ids)
+        deleted (delete-user-flashcards-tx! tx user-id card-ids)
+        ids (mapv :flashcards/id deleted)]
+    {:deleted deleted
+     :undo-id (when (seq deleted)
+                (insert-undo-entry-raw! tx user-id action-type "flashcard" ids
+                  (merge (update-vals (assoc groups :cards deleted) #(mapv unqualify-row %))
+                    ;; A card of another user stays, and so do its records.
+                    (records-of-cards records ids))))}))
+
+(defn delete-cards-with-undo!
+  "`delete-cards-with-undo-tx!` in a transaction of its own, for any cards of `user-id`. A
+   group whose last card goes is in the snapshot. The caller removes the group itself.
+   Post: {:deleted [row ...] :undo-id id-or-nil}."
+  [user-id card-ids action-type]
+  (if (empty? card-ids)
+    {:deleted [] :undo-id nil}
+    (let [groups (fully-deleted-group-rows user-id card-ids)
+          result (jdbc/with-transaction [tx ds]
+                   (delete-cards-with-undo-tx! tx user-id card-ids action-type groups))]
+      (prune-undo-log! ds user-id)
+      result)))
 
 (defn- parse-undo-row
   "Decode a raw undo_log row: keywordized unqualified keys with :entity_refs
@@ -11714,7 +11791,7 @@
 (defn restore-card-rows!
   "Reverse a card delete from its map-shaped snapshot.
    Pre:  snapshot = {:cards [...] :occlusion-groups [...] :score-groups [...]},
-         as written by insert-card-delete-undo!.
+         as written by delete-cards-with-undo-tx!, with the rows of `card-records`.
    Post: every row is back under its original id. Group rows go in FIRST —
          flashcards.occlusion_group_id and .score_group_id are foreign keys, so
          a card inserted before its group is rejected. One transaction, so a
@@ -11725,7 +11802,23 @@
   (jdbc/with-transaction [tx ds]
     (restore-group-rows-tx! tx :occlusion_groups (:occlusion-groups snapshot))
     (restore-group-rows-tx! tx :score_groups (:score-groups snapshot))
-    (delete-or-undo! tx #(restore-flashcards-tx! tx (:cards snapshot)))))
+    (delete-or-undo! tx #(do (restore-flashcards-tx! tx (:cards snapshot))
+                             (restore-card-records-tx! tx snapshot)))))
+
+(defn remove-pin-with-undo-tx!
+  "Delete the pin `pin-id` of `user-id` on `tx`, with an undo entry.
+   Returns the id of the entry, or nil when the pin is gone or of another user.
+   The caller prunes the log (`prune-undo-log!`)."
+  [tx user-id pin-id]
+  (when-let [removed (remove-pin! tx user-id pin-id)]
+    (insert-undo-entry-raw! tx user-id "remove-pin" "pin" [pin-id] [(unqualify-row removed)])))
+
+(defn remove-pin-with-undo!
+  "`remove-pin-with-undo-tx!` in a transaction of its own."
+  [user-id pin-id]
+  (let [entry-id (jdbc/with-transaction [tx ds] (remove-pin-with-undo-tx! tx user-id pin-id))]
+    (prune-undo-log! ds user-id)
+    entry-id))
 
 (defn restore-pin!
   "Re-insert a removed pin from its snapshot, preserving the original id.
@@ -11733,11 +11826,13 @@
    exactly what was removed, so the cap cannot be exceeded."
   [snapshot-row]
   (when snapshot-row
-    (jdbc/execute! ds
-      (sql/format {:insert-into :topic_pins
-                   :values [snapshot-row]
-                   :on-conflict [:id]
-                   :do-nothing true}))))
+    (jdbc/with-transaction [tx ds]
+      (delete-or-undo! tx
+        #(jdbc/execute! tx
+           (sql/format {:insert-into :topic_pins
+                        :values [(cast-timestamps snapshot-row [:mtime])]
+                        :on-conflict [:id]
+                        :do-nothing true}))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Staged document deletion — soft-hide a topic subtree + its binary, hard-
@@ -11964,9 +12059,9 @@
                 {:builder-fn rs/as-unqualified-maps}))
           0))))
 
-(defn stage-topics-for-deletion!
+(defn stage-topics-for-deletion-tx!
   "Hide each topic of `topic-ids` + its whole subtree (set staged_delete_id)
-   and hard-delete the subtrees' flashcards, all in one transaction, under ONE
+   and hard-delete the subtrees' flashcards, all on the transaction `tx`, under ONE
    'delete-document' undo entry whose entity_refs list `topic-ids` and whose
    snapshot holds every deleted card
    (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D3). Frees
@@ -11978,47 +12073,54 @@
          caller reduces a selection to its topmost topics); nonempty.
    Post: {:entry-id :card-count :note-ids :parent-ids :freed-bytes}, or nil
          with nothing written when user-id does not own every topic."
-  [user-id topic-ids]
+  [tx user-id topic-ids]
   (let [topic-ids (vec topic-ids)]
-    (jdbc/with-transaction [tx ds]
-      (when (and (seq topic-ids)
-                 (every? #(= user-id (subtree-owner tx %)) topic-ids))
-        (let [ids (vec (mapcat #(subtree-topic-ids tx %) topic-ids))
-              parents (into {} (map (juxt :id :parent_id))
-                        (jdbc/execute! tx
-                          (sql/format {:select [:id :parent_id] :from [:topics]
-                                       :where [:= :id [:any [:lift (long-array topic-ids)]]]})
-                          {:builder-fn rs/as-unqualified-maps}))
-              deleted (jdbc/execute! tx
-                        (sql/format {:delete-from :flashcards
-                                     :where [:= :topic_id [:any [:lift (long-array ids)]]]
-                                     :returning [:*]}))
-              note-ids (into [] (keep :flashcards/anki_note_id) deleted)
-              entry-id (insert-undo-entry-raw! tx user-id "delete-document" "document"
-                         topic-ids {:cards (mapv unqualify-row deleted)})
-              live (mapv :id (jdbc/execute! tx ["SELECT id FROM topics WHERE id = ANY(?) AND staged_delete_id IS NULL"
-                                                (long-array ids)]
-                               {:builder-fn rs/as-unqualified-maps}))
-              freed (topics-file-bytes tx live)]
-          ;; Staging DOES destroy the Anki notes — the caller hands `:note-ids`
-          ;; straight to `try-delete-anki-notes!` (the :delete-topic outcome
-          ;; handler in freememo.target-handlers), and
-          ;; `restore-flashcards-tx!` brings a card back UNSYNCED because of it.
-          ;; So the tombstone belongs here and not at purge time: the note is
-          ;; already being destroyed and the client attempt is fire-and-forget.
-          ;; An undo does not resurrect the note, so the tombstone stays correct.
-          (record-anki-tombstones! tx user-id deleted)
-          (delete-or-undo! tx
-            #(jdbc/execute! tx
-               ["UPDATE topics t SET staged_delete_id = ?
-                 WHERE t.id = ANY(?) AND NOT EXISTS (
-                   SELECT 1 FROM undo_log u, jsonb_array_elements(u.entity_refs) AS named
-                   WHERE u.id = t.staged_delete_id AND named::bigint = ANY(?) AND NOT named::bigint = ANY(?))"
-                entry-id (long-array ids) (long-array ids) (long-array topic-ids)]))
-          (when (pos? freed) (bump-user-usage! tx user-id (- freed)))
-          (prune-undo-log! tx user-id)
-          {:entry-id entry-id :card-count (count deleted)
-           :note-ids note-ids :parent-ids (mapv parents topic-ids) :freed-bytes freed})))))
+    (when (and (seq topic-ids)
+               (every? #(= user-id (subtree-owner tx %)) topic-ids))
+      (let [ids (vec (mapcat #(subtree-topic-ids tx %) topic-ids))
+            parents (into {} (map (juxt :id :parent_id))
+                      (jdbc/execute! tx
+                        (sql/format {:select [:id :parent_id] :from [:topics]
+                                     :where [:= :id [:any [:lift (long-array topic-ids)]]]})
+                        {:builder-fn rs/as-unqualified-maps}))
+            records (card-records-of tx (map :id (jdbc/execute! tx ["SELECT id FROM flashcards WHERE topic_id = ANY(?)" (long-array ids)]
+                                                   {:builder-fn rs/as-unqualified-maps})))
+            deleted (jdbc/execute! tx
+                      (sql/format {:delete-from :flashcards
+                                   :where [:= :topic_id [:any [:lift (long-array ids)]]]
+                                   :returning [:*]}))
+            note-ids (into [] (keep :flashcards/anki_note_id) deleted)
+            entry-id (insert-undo-entry-raw! tx user-id "delete-document" "document"
+                       topic-ids (assoc records :cards (mapv unqualify-row deleted)))
+            live (mapv :id (jdbc/execute! tx ["SELECT id FROM topics WHERE id = ANY(?) AND staged_delete_id IS NULL"
+                                              (long-array ids)]
+                             {:builder-fn rs/as-unqualified-maps}))
+            freed (topics-file-bytes tx live)]
+        ;; Staging DOES destroy the Anki notes — the caller hands `:note-ids`
+        ;; straight to `try-delete-anki-notes!` (the :delete-topic outcome
+        ;; handler in freememo.target-handlers), and
+        ;; `restore-flashcards-tx!` brings a card back UNSYNCED because of it.
+        ;; So the tombstone belongs here and not at purge time: the note is
+        ;; already being destroyed and the client attempt is fire-and-forget.
+        ;; An undo does not resurrect the note, so the tombstone stays correct.
+        (record-anki-tombstones! tx user-id deleted)
+        (delete-or-undo! tx
+          #(jdbc/execute! tx
+             ["UPDATE topics t SET staged_delete_id = ?
+               WHERE t.id = ANY(?) AND NOT EXISTS (
+                 SELECT 1 FROM undo_log u, jsonb_array_elements(u.entity_refs) AS named
+                 WHERE u.id = t.staged_delete_id AND named::bigint = ANY(?) AND NOT named::bigint = ANY(?))"
+              entry-id (long-array ids) (long-array ids) (long-array topic-ids)]))
+        (when (pos? freed) (bump-user-usage! tx user-id (- freed)))
+        (prune-undo-log! tx user-id)
+        {:entry-id entry-id :card-count (count deleted)
+         :note-ids note-ids :parent-ids (mapv parents topic-ids) :freed-bytes freed}))))
+
+(defn stage-topics-for-deletion!
+  "`stage-topics-for-deletion-tx!` in a transaction of its own."
+  [user-id topic-ids]
+  (jdbc/with-transaction [tx ds]
+    (stage-topics-for-deletion-tx! tx user-id topic-ids)))
 
 (defn stage-topic-for-deletion!
   "Stage one topic: `stage-topics-for-deletion!` with one ref, so its entry
@@ -12061,7 +12163,8 @@
     (if (in-another-delete? tx (:id entry) (:entity_refs entry))
       {:in-deleted? true}
       (let [cards (:cards (:snapshot entry))]
-        (delete-or-undo! tx #(restore-flashcards-tx! tx (without-lost-parents tx cards)))
+        (delete-or-undo! tx #(do (restore-flashcards-tx! tx (without-lost-parents tx cards))
+                                 (restore-card-records-tx! tx (:snapshot entry))))
         (let [topics (delete-or-undo! tx
                        #(jdbc/execute! tx
                           ["UPDATE topics SET staged_delete_id = NULL WHERE staged_delete_id = ? RETURNING id" (:id entry)]
@@ -12130,6 +12233,7 @@
         bytes (topics-file-bytes tx topics)]
     (when (seq moved)
       (restore-flashcards-tx! tx (without-lost-parents tx back) :pending? true)
+      (restore-card-records-tx! tx (records-of-cards snapshot (map :id back)) :pending? true)
       ;; A sync counts a group only while a card names it. So a Local Install that counts
       ;; the group of a pending card has one more than the server, and that asks for a full
       ;; sync. A pending group does not count.
@@ -12138,7 +12242,7 @@
               :when (seq groups)]
         (jdbc/execute-one! tx [(str "UPDATE " table " SET usn = -1 WHERE id = ANY(?)") (long-array groups)]))
       (jdbc/execute-one! tx ["UPDATE undo_log SET snapshot = ? WHERE id = ?"
-                             (->jsonb (assoc snapshot :cards (vec others))) entry-id]))
+                             (->jsonb (merge snapshot {:cards (vec others)} (records-of-cards snapshot (map :id others)))) entry-id]))
     (when (pos? bytes) (bump-user-usage! tx user-id bytes))
     {:topics topics :cards (mapv :id back)}))
 

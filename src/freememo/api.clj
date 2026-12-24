@@ -50,6 +50,7 @@
    [freememo.desktop-auth :as desktop-auth]
    [freememo.release-sessions :as releases]
    [freememo.update-feed :as update-feed]
+   [freememo.sync-deletes :as sync-deletes]
    [freememo.sync-server :as sync-server]
    [freememo.announcements :as announcements]
    [freememo.comprehension-http :as comprehension-http]
@@ -1571,6 +1572,7 @@
    {:method :post :path "/api/announcements"    :handler #'announcements/handler :body :small}
    {:method :post :path "/api/sync/meta"        :handler #'sync-server/meta-handler     :body :small}
    {:method :post :path "/api/sync/graves"      :handler #'sync-server/graves-handler   :body :small}
+   {:method :post :path "/api/sync/deletes"     :handler #'sync-deletes/deletes-handler :body :small}
    {:method :post :path "/api/sync/upload"      :handler #'sync-server/upload-handler   :body :small}
    {:method :post :path "/api/sync/download"    :handler #'sync-server/download-handler :body :small}
    {:method :post :path "/api/sync/finish"      :handler #'sync-server/finish-handler   :body :small}

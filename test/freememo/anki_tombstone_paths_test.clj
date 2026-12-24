@@ -94,14 +94,14 @@
     (is (str/includes? db-source "(defn subtree-synced-cards"))))
 
 (deftest t5-staging-tombstones-because-it-destroys-the-notes
-  (testing "stage-topics-for-deletion! hard-deletes cards AND its caller deletes
+  (testing "stage-topics-for-deletion-tx! hard-deletes cards AND its caller deletes
             the Anki notes, so it owes a tombstone like any other path. The
             one-topic stage-topic-for-deletion! stages through it
             (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D3)"
     (let [by-name (into {} (map (juxt :name :body)) (top-level-defns db-source))
-          bulk (get by-name "stage-topics-for-deletion!")
+          bulk (get by-name "stage-topics-for-deletion-tx!")
           one (get by-name "stage-topic-for-deletion!")]
-      (is (some? bulk) "stage-topics-for-deletion! not found")
+      (is (some? bulk) "stage-topics-for-deletion-tx! not found")
       (is (some? one) "stage-topic-for-deletion! not found")
       (is (str/includes? (str bulk) "record-anki-tombstones!"))
       (is (or (str/includes? (str one) "record-anki-tombstones!")

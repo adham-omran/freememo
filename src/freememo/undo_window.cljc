@@ -8,9 +8,9 @@
    the database. Both apps share that one window, the Electric app and the browser app. A
    Local Install has a log and a window of its own, from the release that it runs.
 
-   Three texts cannot read this namespace, so `undo_window_test` compares them:
-   `freememo.legal-copy` and `freememo.landing-copy` have no requires, and the browser
-   app is JavaScript.
+   Three texts cannot read this namespace. `freememo.legal-copy` and
+   `freememo.landing-copy` have no requires, so `undo_window_test` compares them. The
+   browser app is JavaScript, and a Node test of its own compares it.
 
    No requires, so both peers and the tests load it.")
 

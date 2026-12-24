@@ -751,29 +751,21 @@
          (a display row deletes as a whole, freememo.card-rows).
    post: {:deleted [row ...] :note-ids [...] :undo-id id-or-nil}. Nothing is
          deleted and no entry is written when card-ids is empty.
-   Group rows are read BEFORE the delete: remove-occlusion-mask! and
-   remove-score-card-cleanup! drop a group once its last member is gone, so
-   afterwards there is nothing left to snapshot. A partially deleted group is
-   absent from that read, so it keeps today's behaviour — the cleanup retires
+   The entry and the delete are one transaction, and a group goes after it. Its
+   rows are already in the entry then. A partially deleted group is
+   absent from them, so it keeps today's behaviour — the cleanup retires
    the rect and the group stands.
    Blame: a caller passing a strict subset of a group's ids gets a card-only
    snapshot, whose restore would dangle against retired geometry. No caller
    does that; the editor's reconcile path removes masks without coming here."
   [user-id card-ids action-type]
-  (if (empty? card-ids)
-    {:deleted [] :note-ids [] :undo-id nil}
-    (let [groups (db/fully-deleted-group-rows user-id card-ids)
-          deleted (db/delete-user-flashcards! user-id card-ids)
-          note-ids (into [] (keep :flashcards/anki_note_id) deleted)]
-      (doseq [row deleted]
-        (cleanup-occlusion-mask! row)
-        (cleanup-score-group! row))
-      {:deleted deleted
-       :note-ids note-ids
-       :undo-id (when (seq deleted)
-                  (db/insert-card-delete-undo! user-id action-type
-                    (mapv :flashcards/id deleted)
-                    (assoc groups :cards (vec deleted))))})))
+  (let [{:keys [deleted undo-id]} (db/delete-cards-with-undo! user-id card-ids action-type)]
+    (doseq [row deleted]
+      (cleanup-occlusion-mask! row)
+      (cleanup-score-group! row))
+    {:deleted deleted
+     :note-ids (into [] (keep :flashcards/anki_note_id) deleted)
+     :undo-id undo-id}))
 
 (defn delete-card-row!
   "Delete one card-table row — every flashcard it stands for.

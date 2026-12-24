@@ -35,12 +35,10 @@
    then bump :pin-mutations on behalf of the caller."
   [user-id pin-id]
   #?(:clj
-     (let [removed (db/remove-pin! user-id pin-id)]
-       (when removed
+     (do
+       (when (db/remove-pin-with-undo! user-id pin-id)
          (log/audit! {:id ::remove-pin :user-id user-id :action :delete
-                      :entity :pin :entity-id pin-id})
-         (db/insert-undo-entry! user-id "remove-pin" "pin"
-           [pin-id] [removed]))
+                      :entity :pin :entity-id pin-id}))
        (commands/bump! user-id :remove-pin)
        :ok)
      :cljs nil))

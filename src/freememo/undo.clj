@@ -35,7 +35,7 @@
     "document"  (boolean (some :anki_note_id (:cards (:snapshot entry))))
     false))
 
-(def ^:private in-deleted-document "Undo the delete of the document first.")
+(def in-deleted-document "Undo the delete of the document first.")
 
 (defn- restore!
   "Apply the inverse of entry. Returns the db result map for documents

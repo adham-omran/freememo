@@ -6,6 +6,7 @@
    |-----------------------------|------------|------------------|
    | POST /api/sync/meta         | 1          | :meta            |
    | POST /api/sync/graves       | 2          | :graves          |
+   | POST /api/sync/deletes      | browser app   | :graves          |
    | PUT  /api/sync/blob/<sha>   | 3          | :upload          |
    | POST /api/sync/upload       | 3          | :upload          |
    | POST /api/sync/download     | 4          | :download        |
@@ -15,6 +16,8 @@
    | POST /api/sync/counts       | browser app   | :finish          |
    | POST /api/sync/full/upload  | 2.8        | :full-upload     |
    | POST /api/sync/full/download| 2.8        | :full-download   |
+
+   `/api/sync/deletes` is in `freememo.sync-deletes`.
 
    **The usn window (2.2).** A row's usn is the id of the transaction that
    last wrote it. A download serves `from ≤ usn < to`, where `to` is the
@@ -76,7 +79,7 @@
 
 ;; ── Request plumbing ───────────────────────────────────────────────
 
-(defn- json-response [status body]
+(defn json-response [status body]
   {:status status :headers {"Content-Type" "application/json"} :body (json/generate-string body)})
 
 (defn- body-json [request]
