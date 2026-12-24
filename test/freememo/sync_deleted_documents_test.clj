@@ -1,6 +1,6 @@
 (ns freememo.sync-deleted-documents-test
   "What a browser of the browser app gets when the user deletes a document in the Electric
-   app, and what its own changes do there (the browser app, ticket 31). The delete, the
+   app, and what its own changes do there (ticket 31 of the browser app). The delete, the
    undo and the purge are those of the app. The requests go through the handlers of
    Sync Protocol 1, with Ring request maps.
 

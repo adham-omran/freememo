@@ -150,7 +150,7 @@
    a topic, and `new_in_delete_id` says that a topic is new in a document that this delete
    hides. The values name a row of `undo_log`, so for a client each one is only the name of
    a delete.
-   The browser app hides these topics (the browser app, ticket 31). A Local Install has the same
+   The browser app hides these topics (ticket 31 of the browser app). A Local Install has the same
    names for its own deletes, so it drops the values, as each column that is not in `:sent`.
    The server drops them from an upload for the same reason."
   {:topics ["staged_delete_id" "new_in_delete_id"]})

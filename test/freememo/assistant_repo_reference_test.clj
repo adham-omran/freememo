@@ -100,7 +100,7 @@
   (let [!file-calls (atom [])]
     (with-redefs [history/document-options
                   (fn [_ _ query]
-                    [{:id 7 :title "Grid layout notes"}])
+                    [{:id 7 :title "Atlas layout notes"}])
                   db/get-referenceable-repo-files
                   (fn [user-id needle limit]
                     (swap! !file-calls conj [user-id needle limit])
@@ -109,16 +109,16 @@
        :file-calls @!file-calls})))
 
 (deftest the-picker-offers-repo-files-and-no-root-without-text
-  (let [{:keys [docs file-calls]} (picker "GRID")]
-    (is (= [{:id 7 :title "Grid layout notes"}
+  (let [{:keys [docs file-calls]} (picker "ATLAS")]
+    (is (= [{:id 7 :title "Atlas layout notes"}
             {:id 42 :title "adham/atlas/docs/ir-spec.md"}]
           docs)
       (str "documents first, then files. The repository root and the score both "
         "match the query, and neither is offered."))
-    (is (= [[5 "grid" 49]] file-calls) "the needle reaches the query in lower case")))
+    (is (= [[5 "atlas" 49]] file-calls) "the needle reaches the query in lower case")))
 
 (deftest a-blank-query-lists-documents-only
   (doseq [query ["" nil]]
     (let [{:keys [docs file-calls]} (picker query)]
-      (is (= [{:id 7 :title "Grid layout notes"}] docs))
+      (is (= [{:id 7 :title "Atlas layout notes"}] docs))
       (is (empty? file-calls) "the closed menu runs no repository walk"))))

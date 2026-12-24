@@ -3,7 +3,7 @@
 
    A hash-named file never changes, so it is `immutable` for one year.
    `index.html`, `version.json` and `sw.js` change under a fixed name, so they
-   are `no-cache`. See ticket 01 of the browser app."
+   are `no-cache`."
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [freememo.browser-app :as browser-app]

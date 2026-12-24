@@ -2,12 +2,11 @@
   "Serves the browser app at `/app/` from a folder on disk, on the origin of the
    Electric app, with no CORS code.
 
-   `publish.mjs` fills the folder. It holds the files of the last 4
+   The publish script of the browser app fills the folder. It holds the files of the last 4
    builds, `index.html`, `sw.js` and `version.json`. `version.json` names the
    current build. A rollback publishes an older build again, and that writes an
    older `version.json`. Production mounts the folder read-only and names it in
-   `BROWSER_APP_DIR`. See
-   ticket 01 of the browser app."
+   `BROWSER_APP_DIR`."
   (:require [clojure.java.io :as io]
             [clojure.string :as str])
   (:import (java.security MessageDigest)))
@@ -35,7 +34,7 @@
   "A name that holds the SHA-256 of the file's bytes: dot-separated words, the
    64 hex digits, and an extension. `<hash>.bin`, `ir.<hash>.wasm` and
    `build.<hash>.json` match. No `/` and no `..` can match.
-   Keep it the same as `hashNamed` in sw.js and publish.mjs."
+   Keep it the same as `hashNamed` in `sw.js` and in the publish script."
   #"(?:[A-Za-z0-9_@-]+\.)*[0-9a-f]{64}\.([a-z0-9]+)")
 
 (defn- extension [name] (subs name (inc (.lastIndexOf ^String name "."))))

@@ -1,5 +1,5 @@
 (ns freememo.undo-window-test
-  "A person can undo a delete for 24 hours (the browser app, ticket 36).
+  "A person can undo a delete for 24 hours (ticket 36 of the browser app).
 
    `freememo.undo-window` has the one definition. The first tests read the sources and
    need no database. The last ones move the time of an entry to each side of the

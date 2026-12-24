@@ -1,6 +1,6 @@
 (ns freememo.sync-deletes-test
-  "A browser sends a delete that the user can undo, and the undo of it (the browser app,
-   ticket 36). The requests go through the handler of the route, with Ring request maps.
+  "A browser sends a delete that the user can undo, and the undo of it (ticket 36 of
+   the browser app). The requests go through the handler of the route, with Ring request maps.
    The delete, the undo and the purge are those of the Electric app.
 
    Needs PostgreSQL with the server schema on `db/ds`. The tests skip when it is down."

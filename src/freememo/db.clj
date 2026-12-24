@@ -4003,7 +4003,7 @@
   "Run `(f)`, which writes the mark of a delete on topics in `tx`, or which undoes a delete.
    On the server this is not an edit of the topics and the cards. A browser that did not sync
    yet can have an edit or a move of one of them. With a new edit time, the delete or its undo
-   would replace it (the browser app, tickets 31 and 18). Each row still gets a new `usn`, so the
+   would replace it (tickets 31 and 18 of the browser app). Each row still gets a new `usn`, so the
    clients hear of it. A Local Install writes these rows as an edit, as before
    (plans/sync-correctness ticket 11). Returns what `f` returns."
   [tx f]

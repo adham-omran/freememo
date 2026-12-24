@@ -203,7 +203,7 @@
               :manifest-path "public/freememo/js/manifest.edn"})]
        (log/info (pr-str config))
        (log/info "Release Version" (config/release-version))
-       (log/info "browser app folder" (or (browser-app/configured-dir) "none, /app/ answers 404"))
+       (log/info "Browser app folder" (or (browser-app/configured-dir) "none, /app/ answers 404"))
        (assert (string? (:hyperfiddle/electric-user-version config)))
 
        ;; Memory evidence for a kernel kill. First, so that boot is on record.

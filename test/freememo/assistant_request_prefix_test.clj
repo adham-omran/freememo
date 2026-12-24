@@ -12,7 +12,7 @@
 (def ^:private answer-request #'assistant/answer-request)
 
 (def ^:private topics
-  {1 {:topics/id 1 :topics/kind "repo" :topics/title "grid"}
+  {1 {:topics/id 1 :topics/kind "repo" :topics/title "atlas"}
    42 {:topics/id 42 :topics/kind "code" :topics/title "ir-spec.md"
        :topics/repo_path "atlas/docs/ir-spec.md" :topics/page_number 37
        :topics/content "<p>My note.</p>"}

@@ -6,14 +6,14 @@
    |-----------------------------|------------|------------------|
    | POST /api/sync/meta         | 1          | :meta            |
    | POST /api/sync/graves       | 2          | :graves          |
-   | POST /api/sync/deletes      | browser app   | :graves          |
+   | POST /api/sync/deletes      | browser app| :graves          |
    | PUT  /api/sync/blob/<sha>   | 3          | :upload          |
    | POST /api/sync/upload       | 3          | :upload          |
    | POST /api/sync/download     | 4          | :download        |
    | GET  /api/sync/blob         | 4          | :blob            |
    | POST /api/sync/finish       | 6, 7       | :finish          |
-   | POST /api/sync/conflicts    | browser app   | :finish          |
-   | POST /api/sync/counts       | browser app   | :finish          |
+   | POST /api/sync/conflicts    | browser app| :finish          |
+   | POST /api/sync/counts       | browser app| :finish          |
    | POST /api/sync/full/upload  | 2.8        | :full-upload     |
    | POST /api/sync/full/download| 2.8        | :full-download   |
 

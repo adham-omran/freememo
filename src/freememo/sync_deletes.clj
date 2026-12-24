@@ -1,6 +1,6 @@
 (ns freememo.sync-deletes
   "POST /api/sync/deletes: the deletes of a browser that the user can undo, and their undos
-   (the browser app, ticket 36). It is a part of Sync Protocol 1 beside the routes of
+   (ticket 36 of the browser app). It is a part of Sync Protocol 1 beside the routes of
    `freememo.sync-server`.
 
    A grave (`/api/sync/graves`) is a final delete. A Local Install has an undo of its own, and

@@ -24,7 +24,7 @@
                                     (when (= id (:topics/id topic)) code))
                 db/get-media-info-for-user (fn [_ _] {})]
     (topic-context-packet 7 {:root-id 1 :page-topic-id (:topics/id topic)}
-      "grid" 1)))
+      "atlas" 1)))
 
 (defn- repo-file [content]
   {:topics/id 42 :topics/kind "code" :topics/repo_path "atlas/docs/ir-spec.md"
@@ -126,7 +126,7 @@
                    :topics/content "<p>Body.</p>"}
             {:source "never read" :lang "clojure"})]
       (is (= ["Body."] (map :quoted-text evidence)))
-      (is (= "browser" (:document-title (first evidence))))
+      (is (= "atlas" (:document-title (first evidence))))
       (is (= 3 (:page-number (first evidence)))))))
 
 ;; plans/fix-images-uploaded-being-omitted-from-the-context.md D3: a repo

@@ -886,7 +886,7 @@
 (defn- name-deletes
   "The batch `rows` can put work into a document that the user deleted, and the next download
    of the sender leaves out what its own upload wrote. So the sender gets the marks of the
-   delete here (the browser app, ticket 31).
+   delete here (ticket 31 of the browser app).
    Post: each topic of the batch with a mark is in `:corrections`, and so is each topic with a
          mark that a row of the batch is in, at any depth. The sender can need all of them: a
          new topic names the delete only while it is still in the deleted document."

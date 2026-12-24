@@ -159,7 +159,7 @@ Format contract (see freememo.changelog):
 - **Sync download.** It takes an optional `tables` list and returns
   `total_rows` with the first page. It picks the rows of a page before it
   builds their JSON. A sync request with a form content type gets 415.
-- **browser app.** `freememo.browser-app` serves the folder `BROWSER_APP_DIR` at
+- **Browser app.** `freememo.browser-app` serves the folder `BROWSER_APP_DIR` at
   `/app/`. The folder is empty in production, so `/app/` answers 404.
 - **Assistant.** A streamed answer runs one query less for each token.
 - **Jetty 9.** Its entry points, its alias and its shadow builds are gone.

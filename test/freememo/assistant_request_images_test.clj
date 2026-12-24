@@ -25,7 +25,7 @@
 (def ^:private compact-target! #'assistant/compact-target!)
 
 (def ^:private topics
-  {1 {:topics/id 1 :topics/kind "repo" :topics/title "grid"}
+  {1 {:topics/id 1 :topics/kind "repo" :topics/title "atlas"}
    42 {:topics/id 42 :topics/kind "code" :topics/title "ir-spec.md"
        :topics/repo_path "atlas/docs/ir-spec.md" :topics/page_number 37
        :topics/content "<p>My note.</p>"}
@@ -501,7 +501,7 @@
     #(let [r (page-request 51)
            [turn :as turns] (source-turns (get-in r [:provider-request :messages]))]
        (is (= 1 (count turns)))
-       (is (= [{:type "text" :text "Source E1 — grid — Source image 1"}
+       (is (= [{:type "text" :text "Source E1 — atlas — Source image 1"}
                (ref-part 31)]
              (plain (:content turn)))
          "the header line, then the image part that names its media")
@@ -517,16 +517,16 @@
     #(let [[turn] (source-turns (get-in (page-request 52) [:provider-request :messages]))
            [text-only] (source-turns (get-in (page-request 53) [:provider-request :messages]))]
        (is (= [{:type "text" :text (plain-text text-only)}
-               {:type "text" :text "Source E2 — grid — Source image 1"}
+               {:type "text" :text "Source E2 — atlas — Source image 1"}
                (ref-part 32)
-               {:type "text" :text "Source E3 — grid — Source excerpt 2\nAfter."}]
+               {:type "text" :text "Source E3 — atlas — Source excerpt 2\nAfter."}]
              (plain (:content turn)))))))
 
 (deftest a-topic-with-no-image-reads-no-media
   (reset! media-reads [])
   (with-reads {}
     #(let [[turn] (source-turns (get-in (page-request 53) [:provider-request :messages]))]
-       (is (= [{:type "text" :text "Source E1 — grid — Source excerpt 1\nBefore."
+       (is (= [{:type "text" :text "Source E1 — atlas — Source excerpt 1\nBefore."
                 :cache_control {:type "ephemeral"}}]
              (:content turn))
          "a string turn, wrapped by the breakpoint as before")
