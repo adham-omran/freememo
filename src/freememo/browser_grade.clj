@@ -4,10 +4,11 @@
    | Route                      | Takes                   | Answers                                         |
    |----------------------------|-------------------------|-------------------------------------------------|
    | GET  /api/web/card-grading |                         | {funded}: whether the credit gate is open now   |
-   | POST /api/web/card-grading | `card`, `ord`, `answer` | {verdict, rating, explanation}, or {error, reason} |
+   | POST /api/web/card-grading | `card`, `ord`, `answer` | {verdict, rating, explanation, reference}, or {error, reason} |
 
-   Each route takes the token of the browser, or its web session. `reason` is
-   `insufficient-credits`, or null.
+   Each route takes the token of the browser, or its web session. `reference` is the
+   stored HTML of the answer that the model compared with. The browser can have an
+   older one. `reason` is `insufficient-credits`, or null.
 
    THE BROWSER WRITES THE REVIEW, because it has the schedule. So this writes nothing
    but the charge, and a request whose reply got lost leaves no half of a review. The
@@ -30,9 +31,10 @@
     (not (settings/card-quiz-llm-grading? user-id)) (refused "AI grading is off in your settings.")
     (nil? (db/get-card-item user-id card ord)) (refused "This card is not on the server any more.")
     :else
-    (let [{:keys [success verdict explanation error error-type]} (grade/grade-card user-id card ord answer)]
+    (let [{:keys [success verdict explanation reference-answer error error-type]} (grade/grade-card user-id card ord answer)]
       (if success
-        {:verdict verdict :rating (grade/verdict->rating verdict) :explanation explanation}
+        {:verdict verdict :rating (grade/verdict->rating verdict) :explanation explanation
+         :reference reference-answer}
         (refused error (some-> error-type name))))))
 
 (defn grade-handler

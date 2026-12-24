@@ -45,13 +45,14 @@
   (with-server {:model (fn [{:keys [prompt reference-answer answer]}]
                          {:verdict "Correct" :explanation (str prompt " / " reference-answer " / " answer)})}
     (fn [!done]
-      (is (= [200 {:verdict "correct" :rating 3 :explanation "DNA is in [...] / the nucleus / the nucleus"}] (grade!)))
+      (is (= [200 {:verdict "correct" :rating 3 :explanation "DNA is in [...] / the nucleus / the nucleus"
+                   :reference "<b>the nucleus</b>"}] (grade!)))
       (is (= [[:charge 50 "cards.grade"]] (mapv #(update % 2 (fn [f] (subs (str f) 1))) @!done))))))
 
 (deftest each-other-verdict-gives-the-rating-again
   (doseq [verdict ["partial" "incorrect"]]
     (with-server {:model (constantly {:verdict verdict :explanation "Not all of it."})}
-      (fn [_] (is (= [200 {:verdict verdict :rating 1 :explanation "Not all of it."}] (grade!)))))))
+      (fn [_] (is (= [verdict 1] ((juxt :verdict :rating) (second (grade!)))))))))
 
 (deftest the-credit-gate-is-that-of-each-ai-action
   (with-server {:out? true}
