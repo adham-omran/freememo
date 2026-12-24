@@ -19,6 +19,7 @@
    `:commit!` receives the final write thunk. Attempt owners use it to serialize
    cancellation and deadline checks with the page write. The thunk can get a
    transaction, and the page write is then a part of it.
+   `:ask?` is the last question before the model gets the page (`ocr/extract-text`).
 
    `:cancelled?` is a 0-arity predicate consulted immediately BEFORE the save,
    and that placement is the whole of it. Cancelling a scan cannot abort the OCR
@@ -39,13 +40,14 @@
    (extract-page-text user-id topic-id page-number enc-key 150 {}))
   ([user-id topic-id page-number enc-key dpi]
    (extract-page-text user-id topic-id page-number enc-key dpi {}))
-  ([user-id topic-id page-number enc-key dpi {:keys [cancelled? commit!]}]
+  ([user-id topic-id page-number enc-key dpi {:keys [ask? cancelled? commit!]}]
    (try
      (let [file-row (db/get-topic-file topic-id)]
        (if-not file-row
          {:success false :error "Document not found"}
          (let [pdf-bytes (:topic_files/file_data file-row)
-               result (ocr/extract-text user-id topic-id pdf-bytes (dec page-number) enc-key dpi)]
+               result (ocr/extract-text user-id topic-id pdf-bytes (dec page-number) enc-key dpi
+                        (or ask? (constantly true)))]
            (cond
              ;; Checked after the call and before the write, because that is the
              ;; only point between them where cancellation can still be honoured.
@@ -57,9 +59,7 @@
 
              (:success result)
              (let [save! (fn [& [tx]]
-                           (if tx
-                             (db/save-page-text! tx topic-id page-number (:text result))
-                             (db/save-page-text! topic-id page-number (:text result)))
+                           (db/save-page-text! (or tx db/ds) topic-id page-number (:text result))
                            {:success true :text (:text result)})]
                (if commit! (commit! save!) (save!)))
 

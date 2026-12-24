@@ -30,8 +30,9 @@
    THE ROW DECIDES. The last write of a job runs through `commit!`, which locks the
    row and writes nothing if the job does not run any more. So Cancel works when
    another process has the job, as during a deployment, and a job that a browser
-   heard is stopped never saves something later. A job with `:settled` (`start!`) is the
-   exception: another part of the app saves its result, and that part decides its end."
+   heard is stopped never saves something later. `:settled` (`start!`) gives an end that
+   another part of the app decides, such as a deadline. The Assistant is the exception to
+   `commit!`: it saves the text of a turn itself."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [freememo.activity :as activity]
@@ -175,18 +176,20 @@
 (defn start-run!
   "`start!` for work that is an attempt of `freememo.work-run`, which the Electric app shows and can
    cancel too. The job ends with the attempt.
-   Pre:  `attempt` is new. `begin!` gets the hooks that the work must call: `:run`, the attempt,
-         `:commit!`, which runs the last write of the work, and `:on-settled`, which gets its result.
-         It returns nil, or the end of the job when the work cannot start. `cancel!` cancels this
-         attempt alone. `asked?` tells whether the model has its question, so that a cancel costs
-         credits. `done` and `failed` give the end of the job for a result."
+   Pre:  `attempt` is new. `begin!` gets a map for the work. `:run` is the attempt. The work runs its
+         last write in `:commit!`, and it gives its result to `:on-settled`. `begin!` returns nil, or
+         the end of the job when the work cannot start. `cancel!` cancels this attempt alone.
+         `asked?` tells whether the model has its question, so that a cancel costs credits. `done`
+         and `failed` give the end of the job for a result. `settled` is that of `start!`, for work
+         that can go on after the end of its attempt."
   [{:keys [user-id id attempt begin! cancel! asked? done failed] :as job}]
   (let [end-job! #(end! user-id id %)
+        cancelled #(do {:state "cancelled" :reason (when-not (asked?) "not-started")})
         !cancel (atom nil)]
     ;; The Electric app can cancel the work too, so this follows the attempt and not the route. The
     ;; cancel can hold the lock of a queue, so the database gets its write on another thread.
     (run/on-cancel! attempt
-      #(let [end {:state "cancelled" :reason (when-not (asked?) "not-started")}]
+      #(let [end (cancelled)]
          (reset! !cancel (future (end-job! end)))))
     (start! (assoc (select-keys job [:user-id :id :kind :settled])
               :cancel! #(do (cancel!) (some-> @!cancel deref))
@@ -195,7 +198,7 @@
                                 :on-settled (fn [result]
                                               (end-job! (cond
                                                           (:success result) (done result)
-                                                          (:cancelled? result) {:state "cancelled"}
+                                                          (:cancelled? result) (cancelled)
                                                           :else (failed result))))})))))
 
 (defn- cancel-job!

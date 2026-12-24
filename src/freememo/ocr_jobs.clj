@@ -85,12 +85,12 @@
    past its deadline, does not hold up the next one.
    `hooks` is for a caller that follows the scan. Each key can be absent:
      :run         the attempt, from `new-attempt`
-     :on-started  runs on the thread of the scan before the attempt is read a last time. Without a cancel
-                  before that, the model gets the page.
+     :on-asked    runs after the render of the page. The attempt is read one more time after it. If it still
+                  runs, the model gets the page.
      :commit!     runs the page write that it gets, in its own transaction if it gives one, and can refuse it
      :on-settled  gets the result of the scan, one time
    Post: nil, or {:success false :error S} when the page has a scan already. No hook runs then."
-  [uid doc page-number enc-key dpi & [{:keys [on-started commit! on-settled] :as hooks}]]
+  [uid doc page-number enc-key dpi & [{:keys [on-asked commit! on-settled] :as hooks}]]
   (let [key [doc page-number]
         attempt (or (:run hooks) (new-attempt))
         commit! (or commit! (fn [write!] (write!)))
@@ -98,10 +98,12 @@
     (if-not (own! uid key attempt)
       {:success false :error busy-message}
       (do ((m/via executor
-             (when on-started (on-started))
              (case (run/state attempt)
                :active (page/extract-page-text uid doc page-number enc-key dpi
-                         {:cancelled? #(= :cancelled (run/state attempt))
+                         {:ask? (fn []
+                                  (when on-asked (on-asked))
+                                  (= :active (run/state attempt)))
+                          :cancelled? #(= :cancelled (run/state attempt))
                           :commit! (fn [write!] (run/commit! attempt #(commit! write!)))})
                :timed-out (timed-out)
                {:success false :cancelled? true}))

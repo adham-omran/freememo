@@ -278,10 +278,16 @@
   "OCR a PDF page through the user's resolved model (per-doc → global → default).
    Returns {:success true :text html} or {:success false :error msg}.
    `page-idx` is 0-based. `enc-key` is reserved for future per-user BYOK and is
-   currently unused — all OCR uses the platform OpenRouter key. DPI defaults to 150."
+   currently unused — all OCR uses the platform OpenRouter key. DPI defaults to 150.
+   `ask?` runs after the render of the page, which can take seconds, and before the model gets
+   it. When it gives false, no model gets the page: {:success false :cancelled? true}."
   ([user-id topic-id pdf-bytes page-idx enc-key]
    (extract-text user-id topic-id pdf-bytes page-idx enc-key 150))
-  ([user-id topic-id pdf-bytes page-idx _enc-key dpi]
+  ([user-id topic-id pdf-bytes page-idx enc-key dpi]
+   (extract-text user-id topic-id pdf-bytes page-idx enc-key dpi (constantly true)))
+  ([user-id topic-id pdf-bytes page-idx _enc-key dpi ask?]
    (let [entry (effective-ocr-model user-id topic-id)
          prepared (prepare-ocr-page pdf-bytes page-idx dpi #{(:shape entry)})]
-     (extract-text-with-model user-id (:id entry) prepared))))
+     (if (ask?)
+       (extract-text-with-model user-id (:id entry) prepared)
+       {:success false :cancelled? true :error "Scan cancelled"}))))

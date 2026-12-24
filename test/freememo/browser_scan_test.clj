@@ -1,8 +1,7 @@
 (ns freememo.browser-scan-test
-  "The page scan that a browser starts with an id of its own, through the routes:
-   one scan for each id, its text in the page, Cancel, the deadline, and a page
-   that is being scanned already. The OCR call is a stand-in. Needs PostgreSQL with
-   the server schema; the tests skip when it is down."
+  "The page scan that a browser starts with an id of its own, through the routes.
+   The render of the page and the model are stand-ins. The tests need PostgreSQL with
+   the server schema. They skip when it is down."
   (:require [cheshire.core :as json]
             [clojure.test :refer [deftest is testing]]
             [freememo.api :as api]
@@ -11,6 +10,7 @@
             [freememo.ocr :as ocr]
             [freememo.ocr-jobs :as ocr-jobs]
             [freememo.user-state :as us]
+            [freememo.work-run :as run]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs])
   (:import (java.io ByteArrayInputStream)
@@ -72,9 +72,11 @@
 (defn- scans [user-id] @(us/get-atom user-id :scan-runs))
 
 (defn- with-ocr
-  "Run `work` while `model` answers for the OCR call. It gets the page from 1. Then wait for the scans of `user-id`."
-  [user-id model work]
-  (with-redefs [ocr/extract-text (fn [_ _ _ page-idx & _] (model (inc page-idx)))]
+  "Run `work` while `model` answers for the model, and `render`, if there is one, runs in place of the render of the page.
+   Both get the page from 1. Then wait for the scans of `user-id`."
+  [user-id model work & [render]]
+  (with-redefs [ocr/prepare-ocr-page (fn [_ page-idx _ _] (when render (render (inc page-idx))) {:page (inc page-idx)})
+                ocr/extract-text-with-model (fn [_ _ {:keys [page]}] (model page))]
     (try (work) (finally (is (eventually #(empty? (scans user-id))) "each scan ends")))))
 
 (defn- text-of [page] {:success true :text (str "<p>Text " page "</p>")})
@@ -229,7 +231,59 @@
       (is (= 2 @calls))
       (is (= [["<p>Text 1</p>" "Text 1"] ["<p>Text 2</p>" "Text 2"]] (texts doc)) "the first scan goes on"))))
 
+(deftest a-cancel-before-the-model-has-the-page-costs-nothing
+  (when (db-up?)
+    (let [user (user!) doc (document! user 1) id (new-id) calls (atom 0)
+          {render :model rendering :called go! :go!} (model-that-waits)]
+      (with-ocr user (fn [page] (swap! calls inc) (text-of page))
+        #(do (scan! user id (page-id doc 1))
+             (await! rendering)
+             (is (= ["cancelled" "not-started"] ((juxt :state :reason) (cancel! user id))))
+             (go!))
+        render)
+      (is (= 0 @calls))
+      (is (= [[nil nil]] (texts doc))))))
+
+(deftest each-end-of-a-cancelled-attempt-has-the-same-reason
+  (when (db-up?)
+    (let [user (user!)
+          ends (fn [asked?]
+                 (let [id (new-id)]
+                   (jobs/start-run! {:user-id user :id id :kind "scan-page" :attempt (run/start) :asked? (constantly asked?)
+                                     :begin! (fn [{:keys [on-settled]}] (on-settled {:success false :cancelled? true}) nil)})
+                   ((juxt :state :reason) (job user id))))]
+      (is (= [["cancelled" "not-started"] ["cancelled" nil]] [(ends false) (ends true)])
+        "also when the work ends before the cancel wrote its end"))))
+
+;; ── A page that goes ───────────────────────────────────────────────
+
+(deftest a-page-that-goes-during-the-scan-does-not-come-back
+  (when (db-up?)
+    (doseq [what [:page :document]]
+      (let [user (user!) doc (document! user 2) id (new-id)
+            {:keys [model called go!]} (model-that-waits)]
+        (with-ocr user model
+          #(do (scan! user id (page-id doc 1))
+               (await! called)
+               (rows "DELETE FROM topics WHERE id = ? RETURNING id" (if (= what :page) (page-id doc 1) doc))
+               (go!)
+               (is (= ["failed" "This page is not on the server any more."] ((juxt :state :message) (ended user id))) what)))
+        (is (= (if (= what :page) [[nil nil]] []) (texts doc)) what)))))
+
 ;; ── The deadline ───────────────────────────────────────────────────
+
+(deftest a-scan-past-its-deadline-asks-no-model
+  (when (db-up?)
+    (let [user (user!) doc (document! user 1) id (new-id) calls (atom 0)
+          {render :model rendering :called go! :go!} (model-that-waits)]
+      (with-ocr user (fn [page] (swap! calls inc) (text-of page))
+        #(do (binding [ocr-jobs/*timeout-ms* 300] (scan! user id (page-id doc 1)))
+             (await! rendering)
+             (Thread/sleep 400)
+             (go!)
+             (is (= ["failed" "Scan timed out after 30 seconds"] ((juxt :state :message) (ended user id)))))
+        render)
+      (is (= 0 @calls)))))
 
 (deftest a-scan-that-takes-too-long-ends-before-its-answer
   (when (db-up?)

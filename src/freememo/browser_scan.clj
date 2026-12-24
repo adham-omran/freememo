@@ -9,10 +9,13 @@
             [freememo.db :as db]
             [freememo.ocr-jobs :as ocr-jobs]
             [freememo.settings :as settings]
-            [freememo.work-run :as run]))
+            [freememo.work-run :as run]
+            [next.jdbc :as jdbc]))
 
 (defn- failed [error]
   (jobs/failed error "Could not scan this page."))
+
+(def ^:private gone {:success false :error "This page is not on the server any more."})
 
 (defn- page-of
   "The PDF page that the topic `topic-id` is: {:doc N :page N}, or {:error S} when this account
@@ -22,7 +25,7 @@
         doc (:topics/parent_id topic)]
     (cond
       (or (nil? topic) (:topics/staged_delete_id topic))
-      {:error "This page is not on the server any more."}
+      gone
 
       (not (and (= "page" (:topics/kind topic)) (:topics/page_number topic)
              (= "pdf" (:topics/kind (db/get-topic doc)))))
@@ -32,6 +35,16 @@
       {:error "This PDF has no file on the server."}
 
       :else {:doc doc :page (:topics/page_number topic)})))
+
+(defn- in-page
+  "`commit!`, for a write to the page `topic-id`. The write makes a page that is absent, so without
+   this a page that a sync deleted during the scan would come back."
+  [commit! topic-id]
+  (fn [write!]
+    (commit! (fn [tx]
+               (if (jdbc/execute-one! tx ["SELECT 1 FROM topics WHERE id = ? FOR UPDATE" topic-id])
+                 (write! tx)
+                 gone)))))
 
 (defn start-handler
   "POST /api/web/jobs/scan-page"
@@ -49,7 +62,9 @@
                        (if (:error target)
                          (failed target)
                          (some-> (ocr-jobs/start! user-id doc page nil (settings/get-scan-dpi user-id)
-                                   (assoc hooks :on-started #(reset! !asked true)))
+                                   (-> hooks
+                                     (update :commit! in-page topic)
+                                     (assoc :on-asked #(reset! !asked true))))
                            failed)))
              :cancel! #(ocr-jobs/cancel! user-id doc page attempt)
              :asked? #(deref !asked)

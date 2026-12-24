@@ -36,7 +36,7 @@
                                            {:success true :text "old"})
                                        (do (.countDown entered-b) (drain-interrupts release-b)
                                            {:success true :text "new"})))
-                  db/save-page-text! (fn [_ _ text] (swap! writes conj text) (.countDown saved-b))
+                  db/save-page-text! (fn [_ _ _ text] (swap! writes conj text) (.countDown saved-b))
                   commands/bump! (fn [& _])
                   us/work-started! (fn [& _])
                   ]
