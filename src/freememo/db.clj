@@ -2467,7 +2467,10 @@
    `alive_at` is a heartbeat of the process that runs the job. A job that runs with
    an old heartbeat belongs to a process that ended.
 
-   `state` has no CHECK, as `activities.type` has none: the namespace owns the words."
+   `state` has no CHECK, as `activities.type` has none: the namespace owns the words.
+
+   `topic_id` is the document that the job made. It has no foreign key, because each delete of
+   a topic would then look for it here. The browser looks for the document, and it can be gone."
   []
   (jdbc/execute! ds ["
     CREATE TABLE IF NOT EXISTS browser_jobs (
@@ -2481,6 +2484,7 @@
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       PRIMARY KEY (user_id, id)
     )"])
+  (jdbc/execute! ds ["ALTER TABLE browser_jobs ADD COLUMN IF NOT EXISTS topic_id BIGINT"])
   ;; The sweep deletes old rows.
   (jdbc/execute! ds ["CREATE INDEX IF NOT EXISTS idx_browser_jobs_created ON browser_jobs(created_at)"]))
 
@@ -6973,23 +6977,24 @@
   "Insert a sources row. attrs = {:user-id :csl-type :csl :url :title}.
    :csl is a CSL-JSON map (may be nil → {}). Returns full row with :sources/id.
    container_title is denormalized from csl.container-title."
-  [{:keys [user-id csl-type csl url title] :as attrs}]
-  (when (or (nil? user-id) (str/blank? csl-type))
-    (throw (ex-info "create-source! requires :user-id and :csl-type"
-             {:type ::invalid-source-attrs :attrs attrs})))
-  (let [container (when (map? csl) (:container-title csl))
-        row (jdbc/execute-one! ds
-              (sql/format {:insert-into :sources
-                           :values [{:user_id user-id
-                                     :csl_type csl-type
-                                     :csl (->jsonb (or csl {}))
-                                     :url url
-                                     :title title
-                                     :container_title container}]
-                           :returning [:*]}))]
-    (log/audit! {:id ::source-created :user-id user-id :action :create
-                 :entity :source :entity-id (:sources/id row)})
-    (update row :sources/csl pgobject->clj)))
+  ([attrs] (create-source! ds attrs))
+  ([conn {:keys [user-id csl-type csl url title] :as attrs}]
+   (when (or (nil? user-id) (str/blank? csl-type))
+     (throw (ex-info "create-source! requires :user-id and :csl-type"
+              {:type ::invalid-source-attrs :attrs attrs})))
+   (let [container (when (map? csl) (:container-title csl))
+         row (jdbc/execute-one! conn
+               (sql/format {:insert-into :sources
+                            :values [{:user_id user-id
+                                      :csl_type csl-type
+                                      :csl (->jsonb (or csl {}))
+                                      :url url
+                                      :title title
+                                      :container_title container}]
+                            :returning [:*]}))]
+     (log/audit! {:id ::source-created :user-id user-id :action :create
+                  :entity :source :entity-id (:sources/id row)})
+     (update row :sources/csl pgobject->clj))))
 
 (defn get-source
   "Get a source by id. Parses csl JSONB to a Clojure map. Returns nil for nil id."
@@ -7014,15 +7019,16 @@
    to a topic. Unordered, this returned whichever row the planner reached
    first, so a dedupe could look past the attached one and import the page
    again. Oldest wins, matching that sibling."
-  [user-id url]
-  (when (and user-id (not (str/blank? url)))
-    (when-let [row (jdbc/execute-one! ds
-                     (sql/format {:select [:*]
-                                  :from [:sources]
-                                  :where [:and [:= :user_id user-id] [:= :url url]]
-                                  :order-by [[:id :asc]]
-                                  :limit 1}))]
-      (update row :sources/csl pgobject->clj))))
+  ([user-id url] (find-source-by-url ds user-id url))
+  ([conn user-id url]
+   (when (and user-id (not (str/blank? url)))
+     (when-let [row (jdbc/execute-one! conn
+                      (sql/format {:select [:*]
+                                   :from [:sources]
+                                   :where [:and [:= :user_id user-id] [:= :url url]]
+                                   :order-by [[:id :asc]]
+                                   :limit 1}))]
+       (update row :sources/csl pgobject->clj)))))
 
 (defn update-source!
   "Update a sources row. attrs = {:id :csl-type :csl :url :title}. id required;
@@ -7536,19 +7542,34 @@
    deliberately, and an unordered `LIMIT 1` over them returns whichever the
    planner reaches first — so the same re-import could resolve to a different
    topic on consecutive calls. Oldest wins."
-  [user-id source-id]
-  (when (and user-id source-id)
-    (jdbc/execute-one! ds
-      (sql/format {:select [:id :title]
-                   :from [:topics]
-                   :where [:and
-                           [:= :user_id user-id]
-                           [:= :kind "web"]
-                           [:is :parent_id nil]
-                           [:= :source_id source-id]
-                           [:is :staged_delete_id nil]]
-                   :order-by [[:id :asc]]
-                   :limit 1}))))
+  ([user-id source-id] (find-web-topic-by-source-id ds user-id source-id))
+  ([conn user-id source-id]
+   (when (and user-id source-id)
+     (jdbc/execute-one! conn
+       (sql/format {:select [:id :title]
+                    :from [:topics]
+                    :where [:and
+                            [:= :user_id user-id]
+                            [:= :kind "web"]
+                            [:is :parent_id nil]
+                            [:= :source_id source-id]
+                            [:is :staged_delete_id nil]]
+                    :order-by [[:id :asc]]
+                    :limit 1})))))
+
+(def ^:private url-import-lock
+  "The first key of the lock of `lock-url-import!`, as `topic-tree-lock` is of its own."
+  7)
+
+(defn lock-url-import!
+  "Wait until no other transaction saves the page at `url` for `user-id`, and keep them
+   out until `tx` ends. Two imports of one address at the same moment do not see each
+   other. Each one finds no document, and together they make two.
+   Post: a document that another import saved is there for the next query of `tx`."
+  [tx user-id url]
+  ;; Two addresses with the same key only wait for each other.
+  (jdbc/execute-one! tx ["SELECT pg_advisory_xact_lock(?::int, hashtext(?))" url-import-lock (str user-id " " url)])
+  nil)
 
 (defn find-topic-by-content-digest
   "The user's topic under `source-id` whose stored text matches `content-text`.
@@ -7604,50 +7625,53 @@
           :title nil-or-str
           :issued-date-parts nil-or-[[Y M? D?]]}.
    Used at import time to dedupe by URL."
-  [user-id url bib]
-  (when (and user-id (not (str/blank? url)))
-    (or (find-source-by-url user-id url)
-        (let [wikipedia? (= (:source-type bib) "wikipedia")
-              title (:title bib)
-              issued-dp (:issued-date-parts bib)
-              csl (cond-> {:type "webpage"
-                           :title title
-                           :URL url
-                           :accessed {:date-parts (now-date-parts)}}
-                    wikipedia? (assoc :container-title "Wikipedia")
-                    (seq issued-dp) (assoc :issued {:date-parts (csl/pad-date-parts issued-dp)}))]
-          (create-source! {:user-id user-id
-                           :csl-type "webpage"
-                           :csl csl
-                           :url url
-                           :title title})))))
+  ([user-id url bib] (ensure-source-for-url! ds user-id url bib))
+  ([conn user-id url bib]
+   (when (and user-id (not (str/blank? url)))
+     (or (find-source-by-url conn user-id url)
+         (let [wikipedia? (= (:source-type bib) "wikipedia")
+               title (:title bib)
+               issued-dp (:issued-date-parts bib)
+               csl (cond-> {:type "webpage"
+                            :title title
+                            :URL url
+                            :accessed {:date-parts (now-date-parts)}}
+                     wikipedia? (assoc :container-title "Wikipedia")
+                     (seq issued-dp) (assoc :issued {:date-parts (csl/pad-date-parts issued-dp)}))]
+           (create-source! conn {:user-id user-id
+                                 :csl-type "webpage"
+                                 :csl csl
+                                 :url url
+                                 :title title}))))))
 
 (defn create-web-topic!
   "Create a web article topic. Returns topic-id.
    `bib` (optional) = {:url ... :source-type 'wikipedia'|'webpage'|nil}.
    When :url is non-blank, ensures a `sources` row (per-user dedup by URL)
    and links topics.source_id. :source-type 'wikipedia' tags
-   csl.container-title='Wikipedia'."
-  [user-id title html-content bib]
-  (let [clean-title (input/prettify-title (input/sanitize-title title))
-        _ (input/check-length! :title clean-title input/title-max)
-        sanitized (sanitize-utf8 html-content)
-        url (some-> bib :url str/trim not-empty)
-        source-id (some-> (ensure-source-for-url! user-id url
-                            (assoc bib :title clean-title))
-                    :sources/id)
-        topic-title (available-import-title user-id clean-title)
-        topic (jdbc/execute-one! ds
-                (sql/format {:insert-into :topics
-                             :values [(cond-> {:user_id user-id
-                                               :kind "web"
-                                               :title topic-title
-                                               :content sanitized
-                                               :content_text (text/strip-html sanitized)}
-                                        source-id (assoc :source_id source-id))]
-                             :returning [:id]}))]
-    (audit-doc-created! user-id (:topics/id topic))
-    (:topics/id topic)))
+   csl.container-title='Wikipedia'.
+   With `conn`, a transaction, both rows are in it."
+  ([user-id title html-content bib] (create-web-topic! ds user-id title html-content bib))
+  ([conn user-id title html-content bib]
+   (let [clean-title (input/prettify-title (input/sanitize-title title))
+         _ (input/check-length! :title clean-title input/title-max)
+         sanitized (sanitize-utf8 html-content)
+         url (some-> bib :url str/trim not-empty)
+         source-id (some-> (ensure-source-for-url! conn user-id url
+                             (assoc bib :title clean-title))
+                     :sources/id)
+         topic-title (available-import-title conn user-id clean-title)
+         topic (jdbc/execute-one! conn
+                 (sql/format {:insert-into :topics
+                              :values [(cond-> {:user_id user-id
+                                                :kind "web"
+                                                :title topic-title
+                                                :content sanitized
+                                                :content_text (text/strip-html sanitized)}
+                                         source-id (assoc :source_id source-id))]
+                              :returning [:id]}))]
+     (audit-doc-created! user-id (:topics/id topic))
+     (:topics/id topic))))
 
 (defn create-markdown-topic!
   "Create a Markdown-imported topic. Returns topic-id."

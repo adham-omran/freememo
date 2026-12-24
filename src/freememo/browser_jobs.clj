@@ -11,16 +11,18 @@
    | POST /api/web/jobs/cancel  | `job`                | cancels one, if it still runs     |
 
    A kind of job has a route of its own that starts it, such as
-   `freememo.browser-generate` and `freememo.browser-assistant`. Each route takes the
-   token of the browser, or its web session. Each answer is
-   {jobs: [{id, state, message, reason}], credits}. A job that is not in `jobs` never
-   started. `credits` is the balance, or null when this server has no credits.
+   `freememo.browser-generate`, `freememo.browser-import` and
+   `freememo.browser-assistant`. Each route takes the token of the browser, or its web
+   session. Each answer is {jobs: [{id, state, message, reason}], credits}. A job that
+   is not in `jobs` never started. `credits` is the balance, or null when this server
+   has no credits. A job that made a document has its id in `topic` too.
 
    | State     | Means                                                                 |
    |-----------|-----------------------------------------------------------------------|
    | running   | a process works on it, or it waits for its turn there                 |
    | done      | its result is in the database. The message says what it did           |
-   | failed    | the message says why. The reason is `insufficient-credits` or null    |
+   | failed    | the message says why. The reason is `insufficient-credits`, a code    |
+   |           | of the import, such as `over-quota`, or null                          |
    | cancelled | a person cancelled it. The reason is `not-started` when no credits    |
    |           | were spent, or null                                                   |
    | stopped   | its process ended before the job did                                  |
@@ -113,15 +115,16 @@
 
 ;; ── The life of a job ──────────────────────────────────────────────
 
-(defn- write-end! [connectable user-id id {:keys [state message reason]}]
+(defn- write-end! [connectable user-id id {:keys [state message reason topic]}]
   (jdbc/execute-one! connectable
-    ["UPDATE browser_jobs SET state = ?, message = ?, reason = ?
+    ["UPDATE browser_jobs SET state = ?, message = ?, reason = ?, topic_id = ?
        WHERE user_id = ? AND id = CAST(? AS uuid) AND state = 'running'"
-     state message reason user-id id]))
+     state message reason topic user-id id]))
 
 (defn end!
   "End the job, unless it ended before.
-   Pre:  `end` is {:state :message :reason}.
+   Pre:  `end` is {:state :message :reason :topic}. `:topic` is the id of the document that
+         the job made, if it made one.
    Post: total. When the write fails, the job has no heartbeat, so it becomes `stopped`."
   [user-id id end]
   (try
@@ -196,10 +199,11 @@
       ["UPDATE browser_jobs SET state = 'stopped'
          WHERE user_id = ? AND id = ANY (CAST(? AS uuid[])) AND state = 'running' AND alive_at < now() - make_interval(secs => ?)"
        user-id (uuids others) lost-after-s]))
-  (jdbc/execute! db/ds
-    ["SELECT id::text AS id, state, message, reason FROM browser_jobs
-       WHERE user_id = ? AND id = ANY (CAST(? AS uuid[])) ORDER BY created_at, id" user-id (uuids ids)]
-    opts))
+  (mapv (fn [job] (if (:topic job) job (dissoc job :topic)))
+    (jdbc/execute! db/ds
+      ["SELECT id::text AS id, state, message, reason, topic_id AS topic FROM browser_jobs
+         WHERE user_id = ? AND id = ANY (CAST(? AS uuid[])) ORDER BY created_at, id" user-id (uuids ids)]
+      opts)))
 
 (defn states!
   "What each route says about the jobs `ids`: {:jobs :credits}."

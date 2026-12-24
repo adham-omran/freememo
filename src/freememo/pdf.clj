@@ -16,7 +16,12 @@
     (= (byte 0x46) (aget b 3))   ;; F
     (= (byte 0x2D) (aget b 4)))) ;; -
 
-(defn save-pdf [user-id filename file-bytes]
+(defn save-pdf
+  "Make a PDF document of `file-bytes`.
+   Pre:  `commit!`, if given, takes `write!`, runs it with a transaction and gives its result.
+         It can refuse, and it then gives {:success false :error S} and runs nothing.
+   Post: {:success true :id N}, or {:success false :error S :code C?} and no document."
+  [user-id filename file-bytes & [commit!]]
   (try
     (let [file-size (alength file-bytes)]
       (cond
@@ -25,11 +30,12 @@
 
         :else
         (let [page-count (ocr/get-page-count file-bytes)
-              topic (db/create-pdf-topic! user-id filename file-bytes file-size page-count)
-              topic-id (:topics/id topic)]
+              saved (fn [topic] {:success true :id (:topics/id topic)})]
           ;; No bump here: callers are command boundaries and bump
           ;; :import-document (freememo.commands single-authority rule).
-          {:success true :id topic-id})))
+          (if commit!
+            (commit! #(saved (db/create-pdf-topic-tx! % user-id filename file-bytes file-size page-count)))
+            (saved (db/create-pdf-topic! user-id filename file-bytes file-size page-count))))))
     (catch clojure.lang.ExceptionInfo e
       (let [data (ex-data e)]
         (if (quota/quota-error? data)

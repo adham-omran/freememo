@@ -22,6 +22,7 @@
    [freememo.biblio-import :as biblio-import]
    [freememo.browser-assistant :as browser-assistant]
    [freememo.browser-generate :as browser-generate]
+   [freememo.browser-import :as browser-import]
    [freememo.browser-jobs :as browser-jobs]
    [freememo.browser-sign-in :as browser-sign-in]
    [freememo.content-type :as ct]
@@ -1537,6 +1538,8 @@
    {:method :get  :path "/api/web/assistant/chat" :handler #'browser-assistant/chat-handler}
    {:method :get  :path "/api/web/assistant/runs" :handler #'browser-assistant/runs-handler}
    {:method :post :path "/api/web/assistant/ask"  :handler #'browser-assistant/ask-handler :body :small}
+   {:method :post :path "/api/web/jobs/import-pdf" :handler #'browser-import/pdf-handler :body :small}
+   {:method :post :path "/api/web/jobs/import-page" :handler #'browser-import/page-handler :body :small}
    {:method :get  :path "/api/desktop/feed"     :handler #'update-feed/feed-handler}
    {:method :post :path "/api/desktop/id-block" :handler #'desktop-auth/id-block-handler :body :small}
    {:method :post :path "/api/announcements"    :handler #'announcements/handler :body :small}

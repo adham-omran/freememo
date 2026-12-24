@@ -145,6 +145,15 @@
   (or (env-or-config "OPENROUTER_BASE_URL" [:deployment :openrouter-base-url])
       "https://openrouter.ai/api/v1"))
 
+(defn import-test-origin
+  "The one origin in the network of the server that an import can ask, such as
+   \"http://127.0.0.1:8224\", or nil. Only the server of a test sets IMPORT_TEST_ORIGIN,
+   so that no test asks a site on the internet. The official deployment ignores it,
+   because it is a hole in `url-validate/safe-url?`."
+  []
+  (when-not (credits-enabled?)
+    (some-> (launch-env/getenv "IMPORT_TEST_ORIGIN") str/trim not-empty)))
+
 (defn wayl-merchant-token []
   (env-or-config "WAYL_MERCHANT_TOKEN" [:secrets :wayl-merchant-token]))
 
