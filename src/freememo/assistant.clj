@@ -2645,7 +2645,7 @@
       (str/trim (if end (subs after 0 end) after)))
     (str/trim (or reply ""))))
 
-(def ^:private only-a-question "No feedback to capture yet — the reply is only a question.")
+(def ^:private only-a-question "No feedback to capture yet: the reply is only a question.")
 
 (defn reply->cards!
   "Generate basic flashcards from an assistant reply and save them under the

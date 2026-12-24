@@ -318,7 +318,7 @@
                    #(do (generate! user id topic {:reply both})
                         (job-of user id)
                         (generate! user empty-id topic {:reply question})
-                        (is (= ["failed" "No feedback to capture yet — the reply is only a question."]
+                        (is (= ["failed" "No feedback to capture yet: the reply is only a question."]
                               ((juxt :state :message) (job-of user empty-id))))))]
       (is (= ["You know heaps."] (map :content called))))))
 

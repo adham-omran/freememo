@@ -68,11 +68,7 @@
 (defn- run-of-answer
   "The id of the run that gave the message `answer` of `chat`, or nil."
   [user-id chat answer]
-  (:run_uuid
-    (jdbc/execute-one! db/ds
-      ["SELECT r.run_uuid FROM assistant_runs r JOIN assistant_chats c ON c.id = r.chat_id
-         WHERE c.user_id = ? AND c.id = ? AND r.assistant_message_id = ?" user-id chat answer]
-      opts)))
+  (some #(when (= chat (:chat_id %)) (:run_uuid %)) (history/message-rows user-id [answer])))
 
 (defn- end-of-run
   "The end of the job for `run`, or nil while the run is active."
@@ -192,7 +188,8 @@
       (jobs/end! user-id id (or end {:state "cancelled"})))))
 
 (defn- begin-retry!
-  "`begin!` for the turn of the failed answer `answer`. The provider gets the same request again."
+  "`begin!` for the turn of the failed answer `answer`. The provider gets the same request again, or a new one if the
+   last one was too long (`retry-answer-run!`)."
   [user-id id {:strs [topic chat answer]} !chat]
   (let [error (or (place-problem user-id (document-of user-id topic) chat)
                 (active-problem user-id chat))
