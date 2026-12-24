@@ -9,6 +9,21 @@ Format contract (see freememo.changelog):
   `### Technical` never leaves the repo — put developer-facing notes there.
 -->
 
+## v20261224-3e83c8c7
+
+### For users
+
+- **You can undo a delete for 24 hours.** Until now it was 12 hours. This is
+  for each action in Action history, such as the delete of a document, a card,
+  a chat or a curriculum. The desktop app keeps its 12 hours until you update
+  it. The privacy policy names the new time, because FreeMemo holds the files
+  of a deleted document for these 24 hours.
+
+### Technical
+
+- `freememo.undo-window` has the one definition of the window. Each query,
+  each purge, each check of the deadline and each text reads it.
+
 ## v20261223-3e62d39f
 
 ### For users
