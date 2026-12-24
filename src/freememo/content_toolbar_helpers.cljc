@@ -296,21 +296,21 @@
 
 #?(:clj
    (defn topic-item
-     "The item of `enqueue-card-gen!` that generates from the whole text of `topic`, with the
-      saved settings of `user-id`: the values from which the toolbar seeds its own controls
-      (content_toolbar.cljc).
-      Pre : `user-id` owns `topic`.
+     "The item of `enqueue-card-gen!` that generates from the whole text of `topic`, or from
+      `selection-html`, a passage of it, with the saved settings of `user-id`: the values from
+      which the toolbar seeds its own controls (content_toolbar.cljc).
+      Pre : `user-id` owns `topic`. `selection-html` is nil or has text.
       Post: nil when the topic has nothing to generate from."
-     [user-id topic]
+     [user-id topic & [selection-html]]
      (let [id (:topics/id topic)
            page? (= "page" (:topics/kind topic))
            code? (some? (:topics/repo_path topic))
            content-text (or (:topics/content_text topic) "")
            root-id (root-of topic)]
-       (when (or code? (not (str/blank? content-text)))
+       (when (or code? selection-html (not (str/blank? content-text)))
          (merge
            (build-gen-context*
-             {:selection-html nil
+             {:selection-html selection-html
               :content-text content-text
               :context-mode (if page? :page :extract)
               :use-context (settings/get-context-enabled user-id)

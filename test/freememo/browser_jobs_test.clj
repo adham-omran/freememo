@@ -185,6 +185,25 @@
            (is (= [4 20 1] @asked) "the number has the limits of the Electric app")
            (is (nil? (db/get-setting user "card_count")) "the saved settings of the account stay"))))))
 
+(deftest the-cards-can-be-from-a-passage-of-the-topic
+  (when (db-up?)
+    (let [user (user!) topic (topic! user "Cells and leaves") asked (atom [])
+          pdf (topic! user nil)
+          run (fn [of passage]
+                (let [id (new-id)]
+                  (generate! user id of {:passage passage})
+                  (ended user id)))]
+      (one "UPDATE topics SET kind = 'pdf' WHERE id = ? RETURNING id" pdf)
+      (with-model (fn [opts] (swap! asked conj (:content opts)) (cards-for opts))
+        #(do (is (= "done" (:state (run topic "<p id=\"x\">leaves<script>x</script></p>"))))
+             (is (= "done" (:state (run topic nil))))
+             (is (= "done" (:state (run topic ""))) "an empty passage is no passage")
+             (testing "a PDF with no text of its own has only the passage"
+               (is (= "done" (:state (run pdf "<p>From the file</p>")))))
+             (is (= ["<p>leaves</p>" "Cells and leaves" "Cells and leaves" "<p>From the file</p>"] @asked)
+               "the server cleans the passage, as it cleans an extract")
+             (is (= 400 (:status (generate! user (new-id) topic {:passage 1})))))))))
+
 (deftest a-model-that-fails-ends-the-job-with-its-error
   (when (db-up?)
     (let [user (user!) topic (topic! user "Cells") id (new-id)]
