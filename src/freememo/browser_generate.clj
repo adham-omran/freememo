@@ -5,17 +5,14 @@
    the settings are those that the account saved. The work is that of the toolbar of the
    Electric app (`freememo.content-toolbar-helpers`), so the credit gate, the queue and the
    Activity monitor are too."
-  (:require [freememo.activity :as activity]
-            [freememo.browser-jobs :as jobs]
+  (:require [freememo.browser-jobs :as jobs]
             [freememo.content-toolbar-helpers :as helpers]
             [freememo.db :as db]
             [freememo.gen-settings :as gen-settings]
             [freememo.work-run :as run]))
 
 (defn- failed [error]
-  {:state "failed"
-   :message (or (activity/error-message error) "Could not start card generation.")
-   :reason (activity/error-kind error)})
+  (jobs/failed error "Could not start card generation."))
 
 (defn- done [result]
   {:state "done" :message (helpers/generation-summary result)})

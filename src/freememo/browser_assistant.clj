@@ -22,7 +22,6 @@
 
    THE RUN DECIDES the end of the job, also when the Electric app stopped it."
   (:require [clojure.string :as str]
-            [freememo.activity :as activity]
             [freememo.assistant :as assistant]
             [freememo.assistant-history :as history]
             [freememo.assistant-modes :as modes]
@@ -39,9 +38,7 @@
 (def ^:private active? #{"queued" "streaming" "stop-requested"})
 
 (defn- failed [error]
-  {:state "failed"
-   :message (or (activity/error-message error) "The Assistant could not answer.")
-   :reason (activity/error-kind error)})
+  (jobs/failed error "The Assistant could not answer."))
 
 ;; ── The run of a turn ──────────────────────────────────────────────
 

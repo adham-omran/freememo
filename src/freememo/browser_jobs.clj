@@ -11,26 +11,28 @@
    | POST /api/web/jobs/cancel  | `job`                | cancels one, if it still runs     |
 
    A kind of job has a route of its own that starts it, such as
-   `freememo.browser-generate` and `freememo.browser-assistant`. Each route takes the token of the browser, or its web
-   session. Each answer is {jobs: [{id, state, message, reason}], credits}. A job that
-   is not in `jobs` never started. `credits` is the balance, or null when this server
-   has no credits.
+   `freememo.browser-generate` and `freememo.browser-assistant`. Each route takes the
+   token of the browser, or its web session. Each answer is
+   {jobs: [{id, state, message, reason}], credits}. A job that is not in `jobs` never
+   started. `credits` is the balance, or null when this server has no credits.
 
    | State     | Means                                                                 |
    |-----------|-----------------------------------------------------------------------|
    | running   | a process works on it, or it waits for its turn there                 |
    | done      | its result is in the database. The message says what it did           |
    | failed    | the message says why. The reason is `insufficient-credits` or null    |
-   | cancelled | a person cancelled it, and it saved nothing. The reason is            |
-   |           | `not-started` when no credits were spent, or null                     |
+   | cancelled | a person cancelled it. The reason is `not-started` when no credits    |
+   |           | were spent, or null                                                   |
    | stopped   | its process ended before the job did                                  |
 
    THE ROW DECIDES. The last write of a job runs through `commit!`, which locks the
    row and writes nothing if the job does not run any more. So Cancel works when
    another process has the job, as during a deployment, and a job that a browser
-   heard is stopped never saves something later."
+   heard is stopped never saves something later. A job with `:settled` (`start!`) is the
+   exception: another part of the app saves its result, and that part decides its end."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
+            [freememo.activity :as activity]
             [freememo.config :as config]
             [freememo.db :as db]
             [freememo.desktop-auth :as desktop-auth]
@@ -55,6 +57,11 @@
 (defonce ^:private !live
   ;; The jobs that this process runs: {[user-id id] {:cancel! :settled}}, as `start!` got them.
   (atom {}))
+
+(defn failed
+  "The end of a job that failed with `error`. `fallback` is the message of an error that has none."
+  [error fallback]
+  {:state "failed" :message (or (activity/error-message error) fallback) :reason (activity/error-kind error)})
 
 (defn- uuid-text
   "`value` as the text of a UUID in lower case, or nil."
