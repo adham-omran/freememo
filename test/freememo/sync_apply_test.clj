@@ -428,6 +428,55 @@
       (is (= 6 (:reps (one db/ds "SELECT reps FROM card_schedules WHERE flashcard_id = ?" c)))
         "the server's later review stands against a newer edit of an older review"))))
 
+;; ── The Anki link of a card ────────────────────────────────────────
+
+(defn- anki-run!
+  "Write what a reconcile writes: the link of the card `c` to `note`, and its baselines."
+  [conn c note baseline & {:keys [at] :or {at "now()"}}]
+  (jdbc/execute! conn [(str "UPDATE flashcards SET anki_note_id = ?, anki_synced_at = " at ",
+                               anki_baseline_digest = ?, local_baseline_digest = ?, baseline_digest_version = 3
+                             WHERE id = ?")
+                       note baseline baseline c]))
+
+(defn- anki-link [conn c]
+  (let [{:keys [question anki_note_id anki_baseline_digest]}
+        (one conn "SELECT question, anki_note_id, anki_baseline_digest FROM flashcards WHERE id = ?" c)]
+    [question anki_note_id anki_baseline_digest]))
+
+(deftest an-edit-that-did-not-see-the-anki-run-keeps-the-link-of-the-card
+  (when (db-up?)
+    (let [{u :user} (account!)
+          t (topic! u)
+          c (card! t "original")
+          edit (fn [row question ms] (update row "r" assoc "question" question "mtime" (at ms)))
+          [first-digest second-digest third-digest] (repeatedly 3 sha64)]
+      (testing "the edit is of the row before the first run"
+        (let [stale (wire :flashcards {"id" c})
+              base (xmin)
+              _ (anki-run! db/ds c 1001 first-digest)
+              result (upload! u base [(edit stale "edited" 60000)])]
+          (is (= ["edited" 1001 first-digest] (anki-link db/ds c))
+            "without the link, the next run makes a second note")
+          (is (contains? (:corrections result) [:flashcards {"id" c}]) "the sender gets the link")))
+      (testing "the edit is of the row between two runs"
+        (let [stale (wire :flashcards {"id" c})
+              base (xmin)]
+          (anki-run! db/ds c 1001 second-digest :at "now() + interval '1 second'")
+          (upload! u base [(edit stale "edited again" 120000)])
+          (is (= ["edited again" 1001 second-digest] (anki-link db/ds c)))))
+      (testing "a Local Install ran the reconcile after the last run of the server"
+        (let [base (xmin)
+              theirs (update (wire :flashcards {"id" c}) "r" assoc "anki_baseline_digest" third-digest
+                       "anki_synced_at" "2100-01-01T00:00:00")]
+          (jdbc/execute! db/ds ["UPDATE flashcards SET question = 'web edit' WHERE id = ?" c])
+          (upload! u base [(edit theirs "older text" -600000)])
+          (is (= ["web edit" 1001 third-digest] (anki-link db/ds c))
+            "the text and the link each come from the later write")))
+      (testing "a peer that saw the row can take the link away"
+        (upload! u (+ (xmin) 1000000)
+          [(update (wire :flashcards {"id" c}) "r" assoc "anki_note_id" nil "anki_synced_at" nil "anki_baseline_digest" nil)])
+        (is (= ["web edit" nil nil] (anki-link db/ds c)))))))
+
 ;; ── Class 4 (2.9.1) ────────────────────────────────────────────────
 
 (deftest class-4-a-duplicate-media-row-merges-and-references-follow
@@ -715,6 +764,28 @@
   (let [start (+ schema/client-id-floor 8000000000 (* 1000 (rand-int 1000000)))]
     (jdbc/execute! d ["INSERT INTO local_id_blocks (block_start, block_end, next_id)
                        VALUES (?, ?, ?) ON CONFLICT DO NOTHING" start (+ start 1000) start])))
+
+(deftest a-pending-edit-on-a-desktop-takes-the-link-of-the-anki-run
+  (when (desktop-up?)
+    (let [d @desktop-ds
+          u (:id (one d "INSERT INTO users (username) VALUES (?) RETURNING id" (str "desk-" (System/nanoTime))))
+          t (+ schema/client-id-floor 6000000000 (rand-int 1000000000))
+          c (inc t)
+          baseline (sha64)
+          card {"id" c "topic_id" t "root_topic_id" t "kind" "basic" "question" "original" "answer" "a"
+                "usn" 77 "mtime" "2026-01-01T00:00:00Z"}
+          download! (fn [& rows]
+                      (apply/with-apply-tx d
+                        #(apply/apply-rows! % {:peer :desktop :user-id u :blob-file (constantly nil)} rows)))]
+      (download! {"t" "topics" "k" {"id" t}
+                  "r" {"id" t "user_id" u "title" "T" "usn" 77 "mtime" "2026-01-01T00:00:00Z"}}
+        {"t" "flashcards" "k" {"id" c} "r" card})
+      (jdbc/execute! d ["UPDATE flashcards SET question = 'edited here' WHERE id = ?" c])
+      (download! {"t" "flashcards" "k" {"id" c}
+                  "r" (assoc card "usn" 78 "anki_note_id" 1001 "anki_synced_at" "2026-01-02T00:00:00"
+                        "anki_baseline_digest" baseline "local_baseline_digest" baseline)})
+      (is (= ["edited here" 1001 baseline] (anki-link d c))
+        "the next upload would take the link from the server"))))
 
 (deftest a-newer-pending-local-edit-stays-pending
   (when (desktop-up?)

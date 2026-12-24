@@ -90,6 +90,7 @@
                   :excluded excluded
                   :blob blob
                   :schedule (when group {:clock (:clock group) :columns schedule-cols})
+                  :anki (some-> (schema/anki-link table) (update :columns set))
                   :watermark (set (schema/watermark-columns table))
                   :place (schema/place-columns table)}]
         (swap! !table-meta assoc table meta)
@@ -370,9 +371,13 @@
             latest (if (pos? (compare (event-key (peek b)) (event-key (peek a)))) incoming stored)]
         (assoc (state latest) "chapter_history" (json/generate-string history))))))
 
+(defn- later-sql
+  "Whether the incoming row has the later time in the column `clock`."
+  [clock]
+  (format "(EXCLUDED.%s IS NOT NULL AND (t.%s IS NULL OR EXCLUDED.%s > t.%s))" clock clock clock clock))
+
 (defn- set-clause [meta peer base-usn col]
-  (let [{:keys [schedule watermark]} meta
-        clock (:clock schedule)]
+  (let [{:keys [schedule watermark anki]} meta]
     (cond
       ;; Desktop: a pending local row stays pending, so whatever survived of
       ;; it uploads next sync. Re-uploading a merged row is safe: the server
@@ -384,9 +389,11 @@
       (:merged-schedule? meta) (format "%s = EXCLUDED.%s" col col)
       (watermark col) (format "%s = GREATEST(t.%s, EXCLUDED.%s)" col col col)
       (and schedule ((:columns schedule) col))
-      (format "%s = CASE WHEN EXCLUDED.%s IS NOT NULL AND (t.%s IS NULL OR EXCLUDED.%s > t.%s)
-                         THEN EXCLUDED.%s ELSE t.%s END"
-        col clock clock clock clock col col)
+      (format "%s = CASE WHEN %s THEN EXCLUDED.%s ELSE t.%s END"
+        col (later-sql (:clock schedule)) col col)
+      (and anki ((:columns anki) col))
+      (format "%s = CASE WHEN NOT %s OR %s THEN EXCLUDED.%s ELSE t.%s END"
+        col (concurrent-sql peer base-usn) (later-sql (:clock anki)) col col)
       :else (format "%s = CASE WHEN %s THEN EXCLUDED.%s ELSE t.%s END"
               col (incoming-wins-sql peer base-usn) col col))))
 

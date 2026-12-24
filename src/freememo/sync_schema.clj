@@ -107,6 +107,18 @@
    :kg_questions {:clock "fsrs_last_review" :columns :fsrs}
    :card_schedules {:clock "last_review" :columns :all}})
 
+(def anki-link
+  "The columns that an Anki run writes: which note a card has, and what the two sides last agreed on.
+   They are one group, because a baseline is true only for its own note. A row that changed on both
+   peers takes the group of the later run (`:clock`), whatever the time of the edit. An edit that did
+   not see the run would clear the link, and the next run would then make a second note.
+   When only one peer changed the row, the group goes with the row. So a peer can take a link away.
+   The clock has no zone. A Local Install in another zone than the server can thus lose a run of the
+   last hours to the one of the server. The card keeps its note, and the next run asks about it."
+  {:flashcards {:clock "anki_synced_at"
+                :columns ["anki_note_id" "anki_synced_at" "anki_baseline_digest" "local_baseline_digest"
+                          "baseline_digest_version" "anki_baseline_mod" "anki_conflict_at"]}})
+
 (def chapter-review-columns
   "One Learn state on study_schedules. Its clock is the last history event,
    since Postpone leaves chapter_last_review_at unchanged. archived_at stays
