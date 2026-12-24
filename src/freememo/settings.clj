@@ -221,7 +221,7 @@
     {:success true}
     (catch Exception e
       (tel/error! {:id ::save-try-browser-app} e)
-      {:success false :error "Failed to save the browser app setting"})))
+      {:success false :error "Failed to save the beta version setting"})))
 
 (defn get-video-transcribe-on-upload
   "Whether an uploaded video is transcribed as part of its pipeline (§15.3 1.2).
