@@ -6,6 +6,7 @@
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [freememo.activity-reporter :as reporter]
             [freememo.api :as api]
             [freememo.browser-jobs :as jobs]
             [freememo.db :as db]
@@ -13,7 +14,6 @@
             [freememo.import-staging :as staging]
             [freememo.ocr :as ocr]
             [freememo.quota :as quota]
-            [freememo.user-state :as us]
             [freememo.wikipedia :as wiki]
             [freememo.youtube-import :as youtube-import]
             [next.jdbc :as jdbc]
@@ -221,7 +221,11 @@
       (is (= [] (documents user)))
       (is (= [] (rows "SELECT id FROM sources WHERE user_id = ?" user)))
       (testing "and the Activity monitor shows no failure for it"
-        (is (= [["cancelled" nil]] (map (juxt :outcome :error) (vals @(us/get-atom user :url-import-runs)))))))))
+        ;; The reporter takes a finished run out of `user-state`, so its row is what a person sees.
+        (let [recorded #(do (reporter/open-rows! user)
+                            (map (juxt :outcome :error) (rows "SELECT outcome, error FROM activities WHERE user_id = ? AND outcome IS NOT NULL" user)))]
+          (is (= [["cancelled" nil]] (loop [left 100]
+                                       (or (seq (recorded)) (when (pos? left) (Thread/sleep 20) (recur (dec left))))))))))))
 
 (deftest the-request-names-an-import
   (let [id (new-id)]
