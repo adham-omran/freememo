@@ -9,7 +9,7 @@ Format contract (see freememo.changelog):
   `### Technical` never leaves the repo — put developer-facing notes there.
 -->
 
-## v20261224-3e83c8c7
+## v20261224-3ce6e6d0
 
 ### For users
 
@@ -18,11 +18,20 @@ Format contract (see freememo.changelog):
   a chat or a curriculum. The desktop app keeps its 12 hours until you update
   it. The privacy policy names the new time, because FreeMemo holds the files
   of a deleted document for these 24 hours.
+- **Undo brings the review schedule back too.** A card or a document that you
+  bring back now has its old schedule and its reviews.
+- Bug fix: **a card that you brought back did not go to Anki again.** The Anki
+  sync now makes a new note for it.
+- Bug fix: **undo said nothing when the topic had the same card again.** It now
+  tells you so, and the delete stays in Action history.
 
 ### Technical
 
 - `freememo.undo-window` has the one definition of the window. Each query,
-  each purge, each check of the deadline and each text reads it.
+  each purge and each check of the deadline reads it. The privacy policy and
+  the landing page have a copy of the number, and a test compares them.
+- `POST /api/sync/deletes` takes a delete that the user can undo, and its undo.
+  A grave stays a final delete.
 
 ## v20261223-3e62d39f
 
