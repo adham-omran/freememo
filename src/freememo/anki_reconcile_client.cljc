@@ -35,11 +35,18 @@
 (defn- note-digest-entry
   "One notesInfo note reduced to {:note-id :digest :mod}, using the LOCAL card's
    kind to choose which fields count. `kind-by-note` comes from the server's
-   manifest; a note the server does not know about is skipped by the caller."
+   manifest; a note the server does not know about is skipped by the caller.
+
+   The note of a deleted card has no kind there. Its app-owned model gives the
+   kind, because the tombstone holds the digest that the card had as a card of
+   that kind. On a model of the user, every field counts, so the note reads as
+   changed and it stays."
   [note kind-by-note]
   (let [note-id (:noteId note)]
     {:note-id note-id
-     :digest  (digest/anki-digest (:fields note) (get kind-by-note note-id))
+     :digest  (digest/anki-digest (:fields note)
+                (or (get kind-by-note note-id)
+                  (get helpers/kind-by-model (:modelName note))))
      :mod     (:mod note)}))
 
 (defn scan-notes!

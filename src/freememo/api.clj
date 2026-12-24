@@ -20,6 +20,7 @@
    [freememo.commands :as commands]
    [freememo.user-state :as us]
    [freememo.biblio-import :as biblio-import]
+   [freememo.browser-anki :as browser-anki]
    [freememo.browser-assistant :as browser-assistant]
    [freememo.browser-generate :as browser-generate]
    [freememo.browser-grade :as browser-grade]
@@ -1546,6 +1547,22 @@
    {:method :post :path "/api/web/assistant/ask"  :handler #'browser-assistant/ask-handler :body :small}
    {:method :post :path "/api/web/jobs/import-pdf" :handler #'browser-import/pdf-handler :body :small}
    {:method :post :path "/api/web/jobs/import-page" :handler #'browser-import/page-handler :body :small}
+   ;; The Anki reconcile that a browser drives (freememo.browser-anki).
+   {:method :get  :path "/api/web/anki/unsynced" :handler #'browser-anki/unsynced-handler}
+   {:method :get  :path "/api/web/anki/settings" :handler #'browser-anki/settings-handler}
+   {:method :post :path "/api/web/anki/settings" :handler #'browser-anki/save-settings-handler :body :small}
+   {:method :post :path "/api/web/anki/claim"   :handler #'browser-anki/claim-handler   :body :small}
+   {:method :post :path "/api/web/anki/renew"   :handler #'browser-anki/renew-handler   :body :small}
+   {:method :post :path "/api/web/anki/release" :handler #'browser-anki/release-handler :body :small}
+   {:method :post :path "/api/web/anki/targets" :handler #'browser-anki/targets-handler :body :small}
+   {:method :post :path "/api/web/anki/plan"    :handler #'browser-anki/plan-handler    :body :small}
+   {:method :post :path "/api/web/anki/write"   :handler #'browser-anki/write-handler   :body :small}
+   {:method :post :path "/api/web/anki/record"  :handler #'browser-anki/record-handler  :body :small}
+   {:method :post :path "/api/web/anki/pull"    :handler #'browser-anki/pull-handler    :body :small}
+   {:method :post :path "/api/web/anki/deleted" :handler #'browser-anki/deleted-handler :body :small}
+   {:method :post :path "/api/web/anki/finish"  :handler #'browser-anki/finish-handler  :body :small}
+   {:method :get  :path "/api/web/anki/conflicts" :handler #'browser-anki/conflicts-handler}
+   {:method :post :path "/api/web/anki/conflicts" :handler #'browser-anki/resolve-handler :body :small}
    {:method :get  :path "/api/desktop/feed"     :handler #'update-feed/feed-handler}
    {:method :post :path "/api/desktop/id-block" :handler #'desktop-auth/id-block-handler :body :small}
    {:method :post :path "/api/announcements"    :handler #'announcements/handler :body :small}

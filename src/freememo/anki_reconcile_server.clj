@@ -18,14 +18,70 @@
    conflict."
   (:require
    [clojure.string :as str]
+   [freememo.activity :as activity]
    [freememo.db :as db]
    [freememo.commands :as commands]
    [freememo.anki-digest :as digest]
    [freememo.anki-reconcile :as rec]
    [freememo.anki-sync-helpers :as helpers]
    [freememo.anki-sync-server :as sync-server]
+   [freememo.anki-subtree-request :as subtree]
    [freememo.anki-lease :as lease]
    [taoensso.telemere :as tel]))
+
+;; ---------------------------------------------------------------------------
+;; The start and the end of a run
+;; ---------------------------------------------------------------------------
+
+(defn claim-run!
+  "Take the lease for a run (`lease/claim!`). `root-id` is the branch a branch run
+   is scoped to, or nil for the whole collection.
+
+   The newest ended Activity row is read BEFORE the claim, because the claim
+   nudges the reporter, which may open this run's row at once. `release-run!`
+   hands it back, so a cancelled run's summary lands on this run's row only.
+
+   This lives here, not in `anki-lease`: `activity` reaches `anki-lease` through
+   the registry, so the lease requiring `activity` would be a cycle."
+  [user-id root-id]
+  (lease/claim! user-id root-id
+    (activity/newest-ended-row-id user-id :anki-reconcile (subtree/work-key root-id))))
+
+(defn release-run!
+  "End the run: record its outcome for the reporter, drop the lease, and put
+   `summary` on a row that already ended.
+
+   A Cancel terminates the row before the run drains its last batch, so the
+   reporter's close, which carries the summary for every other ending, finds
+   nothing to close. `record-summary!` is the path for that row; on a row still
+   in flight it changes nothing, and the reporter writes the same text.
+
+   Pre : `summary` is nil or non-blank.
+   Post: as `lease/release!`; when it answers :released and `summary` is
+         non-nil, `activity/record-summary!` ran for this run's own row."
+  [user-id run-id error summary]
+  (let [{:keys [work-key activity-floor]} (lease/owned-run user-id run-id)
+        released (lease/release! user-id run-id error summary)]
+    (when (and (= :released released) work-key activity-floor summary)
+      (activity/record-summary! user-id :anki-reconcile work-key
+        activity-floor summary))
+    released))
+
+(defn record-refused!
+  "Record the cards Anki refused as one failure the banner strip shows. The
+   Activity summary is visible only inside the popover, and a refused card is
+   a failure the user has to act on (plans/remove-toasts.md 2.4.2).
+
+   Pre : `refused` is a count.
+   Post: one `:action-failure` row when `refused` is positive, none otherwise.
+         Returns nil."
+  [user-id refused]
+  (when (pos? refused)
+    (activity/record-failure! user-id
+      {:what "Anki sync"
+       :error (str refused (if (= 1 refused) " card" " cards")
+                " Anki refused. Check the cards in Anki and sync again.")}))
+  nil)
 
 ;; ---------------------------------------------------------------------------
 ;; Planning
@@ -37,8 +93,9 @@
    pre : none beyond ownership.
    post: {:note-ids [n …] :kind-by-note {note-id kind}}. Tombstoned notes appear
          in `:note-ids` with no entry in `:kind-by-note` — they have no card left
-         to take a kind from, so `anki-digest` reads every field for them, which
-         is the conservative choice for a note we only want to delete.
+         to take a kind from. The client takes the kind from the model of the
+         note (`helpers/kind-by-model`), so its digest is comparable with the
+         baseline in the tombstone.
 
    Deliberately small: ids and kind strings, roughly 20 bytes a note against the
    635 the notes themselves cost. The full notes never reach the server.
@@ -134,12 +191,13 @@
 
    pre : `entries` = [{:card-id n :note-id n :anki-digest hex :anki-mod n?} …],
          where `:anki-digest` was computed from a notesInfo read taken AFTER the
-         write — see the namespace invariant.
+         write — see the namespace invariant. An entry with no `:anki-digest` is a
+         new note that nobody could read back: it links its card and stamps nothing.
          `local-digests` = {card-id hex}, the `:local-digests` that
          `anki-write-bundles` returned with the bundles these notes were written
          from. A card missing from it gets no local baseline, so it reads
          unsynced and the next run retries — the safe direction.
-   post: each card holds its note id and both baselines.
+   post: each card holds its note id and, with an `:anki-digest`, both baselines.
          Returns {:success true :count n}.
 
    Two transactions, in this order: the note ids, then the baselines with the
@@ -165,11 +223,12 @@
                        (when note-id [card-id note-id])))
         entries))
     (db/set-card-baselines! user-id
-      (mapv (fn [{:keys [card-id anki-digest anki-mod]}]
-              {:card-id card-id
-               :anki-digest anki-digest
-               :local-digest (get local-digests card-id)
-               :anki-mod anki-mod})
+      (into [] (keep (fn [{:keys [card-id anki-digest anki-mod]}]
+                       (when anki-digest
+                         {:card-id card-id
+                          :anki-digest anki-digest
+                          :local-digest (get local-digests card-id)
+                          :anki-mod anki-mod})))
         entries)
       {:restamp-current? true})
     (commands/bump! user-id :anki-sync)

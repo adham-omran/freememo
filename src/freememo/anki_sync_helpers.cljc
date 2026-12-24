@@ -551,8 +551,7 @@
      "Create an app-owned model if absent, else reconcile it toward canon:
       apply field-name migrations (renames/removals), append any missing owned
       fields, put the fields in canonical ORDER, then restore styling + template
-      on strict-equality drift (same policy as ensure-io-model!/
-      ensure-score-model!).
+      on strict-equality drift.
 
       The three field steps are ordered and each ordering is load-bearing.
       Migrations run BEFORE the append so a rename lands before the new field
@@ -607,90 +606,62 @@
                    :cardTemplates [{:Name template-name :Front front :Back back}]})))
          true))))
 
-#?(:cljs
-   (defn ensure-io-model!
-     "Missionary task: create-or-restore the FreeMemo IO model via
-      ensure-owned-model!. No field NAME migrations are needed (renames/removals
-      empty) — the model was cloned from Image Occlusion Enhanced's \"IO Card\"
-      and no field has ever been renamed or dropped.
+(def owned-models
+  "The definition of each app-owned Anki model, by card kind. `ensure-owned-model!`
+   brings Anki to it, and the browser app gets it from `freememo.browser-anki`.
 
-      Its field ORDER is not stable: `Links` was added at index 7 after the model
-      had shipped, so an already-existing model holds it at 11 until
-      canonicalize-field-order! runs. See that fn for what the reorder is and is
-      not worth. Nothing on the pull side depends on it.
+   :renames and :removals migrate the field NAMES of a model that Anki already has.
+   Occlusion needs none: the model was cloned from Image Occlusion Enhanced's
+   \"IO Card\", and no field was renamed or dropped since. Its field ORDER is not
+   stable: `Links` was added at index 7 after the model had shipped, so an older
+   model holds it at 11 until `canonicalize-field-order!` runs. Nothing on the pull
+   side depends on it."
+  {"occlusion"
+   {:model-name io-model-name :template-name io-template-name
+    :field-names io-field-names :is-cloze false
+    :front io-card-front :back io-card-back
+    :renames [] :removals []}
+   "score"
+   {:model-name score-model-name :template-name score-template-name
+    :field-names score-field-names :is-cloze false
+    :front score-card-front :back score-card-back
+    :renames [["Bibliography" "Links"]] :removals ["Source" "Sources"]}
+   "basic"
+   {:model-name basic-model-name :template-name basic-template-name
+    :field-names basic-field-names :is-cloze false
+    :front basic-card-front :back basic-card-back
+    :renames [["Bibliography" "Links"]] :removals ["Source"]}
+   "cloze"
+   {:model-name cloze-model-name :template-name cloze-template-name
+    :field-names cloze-field-names :is-cloze true
+    :front cloze-card-front :back cloze-card-back
+    :renames [["Bibliography" "Links"]] :removals ["Source"]}
+   "overlapping"
+   {:model-name overlapping-model-name :template-name overlapping-template-name
+    :field-names overlapping-field-names :is-cloze true
+    :front overlapping-card-front :back overlapping-card-back
+    :renames [["Title" "Question"]] :removals ["Direction"]}})
 
-      Drift check is strict string equality — any Anki-side edit is restored.
-      Resolves to true; throws on AnkiConnect errors (the caller's whole push
-      fails with that message)."
-     []
-     (m/sp
-       (let [css (m/? (fetch-text! app-anki-css-url))]
-         (m/? (ensure-owned-model!
-                {:model-name io-model-name :template-name io-template-name
-                 :field-names io-field-names :is-cloze false
-                 :front io-card-front :back io-card-back
-                 :renames [] :removals []}
-                css))))))
+(def kind-by-model
+  "{model name, card kind} of the app-owned models. A note whose card is deleted has
+   no kind on the server, and its model still tells it."
+  (into {} (map (fn [[kind {:keys [model-name]}]] [model-name kind])) owned-models))
 
-#?(:cljs
-   (defn ensure-score-model!
-     "Missionary task: create-or-restore the FreeMemo Score model via
-      ensure-owned-model!, migrating its FIELDS toward canon: legacy
-      'Bibliography' renames to 'Links', legacy 'Source'/'Sources' are removed,
-      and any canonical field the model lacks is appended. Existing Remarks
-      content survives."
-     []
-     (m/sp
-       (let [css (m/? (fetch-text! app-anki-css-url))]
-         (m/? (ensure-owned-model!
-                {:model-name score-model-name :template-name score-template-name
-                 :field-names score-field-names :is-cloze false
-                 :front score-card-front :back score-card-back
-                 :renames [["Bibliography" "Links"]] :removals ["Source" "Sources"]}
-                css))))))
-
-#?(:cljs
-   (defn ensure-basic-model!
-     "Missionary task: create-or-restore the FreeMemo Basic model. Mandatory
-      before any basic note lands — a failure fails the whole push."
-     []
-     (m/sp
-       (let [css (m/? (fetch-text! app-anki-css-url))]
-         (m/? (ensure-owned-model!
-                {:model-name basic-model-name :template-name basic-template-name
-                 :field-names basic-field-names :is-cloze false
-                 :front basic-card-front :back basic-card-back
-                 :renames [["Bibliography" "Links"]] :removals ["Source"]}
-                css))))))
+(def model-order
+  "The order in which a push ensures the models of its cards."
+  ["occlusion" "score" "basic" "cloze" "overlapping"])
 
 #?(:cljs
-   (defn ensure-cloze-model!
-     "Missionary task: create-or-restore the FreeMemo Cloze model (cloze-typed
-      via :isCloze true). Mandatory before any cloze note lands."
-     []
-     (m/sp
-       (let [css (m/? (fetch-text! app-anki-css-url))]
-         (m/? (ensure-owned-model!
-                {:model-name cloze-model-name :template-name cloze-template-name
-                 :field-names cloze-field-names :is-cloze true
-                 :front cloze-card-front :back cloze-card-back
-                 :renames [["Bibliography" "Links"]] :removals ["Source"]}
-                css))))))
+   (defn ensure-kind-model!
+     "Missionary task: create or restore the app-owned model of `kind`. Mandatory
+      before a note of that kind lands: a failure fails the whole push.
 
-#?(:cljs
-   (defn ensure-overlapping-model!
-     "Missionary task: create-or-restore the FreeMemo Overlapping Cloze model
-      (cloze-typed via :isCloze true). Mandatory before any overlapping note
-      lands — a failure fails the whole push."
-     []
+      Drift check is strict string equality, so any Anki-side edit of the template
+      or the styling is restored. A field that the user added stays."
+     [kind]
      (m/sp
        (let [css (m/? (fetch-text! app-anki-css-url))]
-         (m/? (ensure-owned-model!
-                {:model-name overlapping-model-name :template-name overlapping-template-name
-                 :field-names overlapping-field-names :is-cloze true
-                 :front overlapping-card-front :back overlapping-card-back
-                 :renames [["Title" "Question"]] :removals ["Direction"]}
-                css))))))
+         (m/? (ensure-owned-model! (get owned-models kind) css))))))
 
 (defn io-mask-uploads
   "[{:filename :svg} ...] — the Q and A masks of one occlusion card.
@@ -1079,37 +1050,35 @@
                (assoc m k (if (string? v) (clip/stored->anki-html v) v)))
     {} fields))
 
-#?(:cljs
-   (defn build-note
-     "Build an AnkiConnect addNote map, routing by card kind to the app-owned
-      model builder. filename-map = {media-id -> \"<id>.<ext>\"} for src rewrite.
-      Every kind is app-owned: occlusion→IO, score→Score, cloze→FreeMemo Cloze,
-      else→FreeMemo Basic."
-     [card settings filename-map]
-     (-> (cond
-           (occlusion-card? card) (build-io-note card settings filename-map)
-           (score-card? card) (build-score-note card settings filename-map)
-           (overlapping-card? card) (build-overlapping-note card settings filename-map)
-           (= "cloze" (:flashcards/kind card)) (build-cloze-note card settings filename-map)
-           :else (build-basic-note card settings filename-map))
-       (update :fields math->anki-fields (:flashcards/kind card))
-       (update :fields clips->anki-fields))))
+(defn build-note
+  "Build an AnkiConnect addNote map, routing by card kind to the app-owned
+   model builder. filename-map = {media-id -> \"<id>.<ext>\"} for src rewrite.
+   Every kind is app-owned: occlusion→IO, score→Score, cloze→FreeMemo Cloze,
+   else→FreeMemo Basic."
+  [card settings filename-map]
+  (-> (cond
+        (occlusion-card? card) (build-io-note card settings filename-map)
+        (score-card? card) (build-score-note card settings filename-map)
+        (overlapping-card? card) (build-overlapping-note card settings filename-map)
+        (= "cloze" (:flashcards/kind card)) (build-cloze-note card settings filename-map)
+        :else (build-basic-note card settings filename-map))
+    (update :fields math->anki-fields (:flashcards/kind card))
+    (update :fields clips->anki-fields)))
 
-#?(:cljs
-   (defn build-update-fields
-     "FM-owned field map for updating an existing note (content fields only —
-      never Remarks/Back Extra, the user's Anki-side space). Occlusion→IO
-      fields, score→score fields, cloze→cloze content, else→basic content.
-      filename-map = {media-id -> \"<id>.<ext>\"} for src rewrite."
-     [card settings filename-map]
-     (-> (cond
-           (occlusion-card? card) (build-io-fields card settings filename-map)
-           (score-card? card) (build-score-fields card settings filename-map)
-           (overlapping-card? card) (build-overlapping-content-fields card settings filename-map)
-           (= "cloze" (:flashcards/kind card)) (build-cloze-content-fields card settings filename-map)
-           :else (build-basic-content-fields card settings filename-map))
-       (math->anki-fields (:flashcards/kind card))
-       clips->anki-fields)))
+(defn build-update-fields
+  "FM-owned field map for updating an existing note (content fields only —
+   never Remarks/Back Extra, the user's Anki-side space). Occlusion→IO
+   fields, score→score fields, cloze→cloze content, else→basic content.
+   filename-map = {media-id -> \"<id>.<ext>\"} for src rewrite."
+  [card settings filename-map]
+  (-> (cond
+        (occlusion-card? card) (build-io-fields card settings filename-map)
+        (score-card? card) (build-score-fields card settings filename-map)
+        (overlapping-card? card) (build-overlapping-content-fields card settings filename-map)
+        (= "cloze" (:flashcards/kind card)) (build-cloze-content-fields card settings filename-map)
+        :else (build-basic-content-fields card settings filename-map))
+    (math->anki-fields (:flashcards/kind card))
+    clips->anki-fields))
 
 (defn owned-model-name
   "The app-owned Anki model name for a card kind. Every kind is app-owned."
@@ -1121,7 +1090,7 @@
     "overlapping" overlapping-model-name
     basic-model-name))
 
-(def ^:private migrate-carry-fields
+(def migrate-carry-fields
   "Per kind, the field names an updateNoteModel migration must re-supply from the
    note's CURRENT Anki values. build-update-fields omits these (user Anki-side
    space) and updateNoteModel wipes omitted fields, so without re-supplying them
@@ -1200,6 +1169,21 @@
    :fields field-map
    :tags (merge-note-tags current-tags settings-tags)})
 
+(defn kinds-to-ensure
+  "The card kinds whose model a push of `cards` needs in Anki, as a set.
+   An occlusion or a score card counts by its group, because without one no note
+   can be built. A kind with no model of its own goes to the basic one."
+  [cards]
+  (into #{}
+    (keep (fn [{kind :flashcards/kind :as card}]
+            (cond
+              (:occlusion-group card) "occlusion"
+              (:score-group card) "score"
+              (contains? #{"occlusion" "score"} kind) nil
+              (contains? owned-models kind) kind
+              :else "basic")))
+    cards))
+
 #?(:cljs
    (defn do-anki-push!
      "Push cards to Anki. Returns Missionary task resolving to result map.
@@ -1225,9 +1209,7 @@
            ;; dirtiness group-scoped.
            io-cards (vec (filter :occlusion-group cards))
            score-cards (vec (filter :score-group cards))
-           has-basic? (some #(= "basic" (:flashcards/kind %)) cards)
-           has-cloze? (some #(= "cloze" (:flashcards/kind %)) cards)
-           has-overlapping? (some #(= "overlapping" (:flashcards/kind %)) cards)]
+           kinds (kinds-to-ensure cards)]
        (log/log-debug (str "[anki-push] do-anki-push! starting"
                         " new=" (count new-cards)
                         " update=" (count changed-cards)
@@ -1240,16 +1222,10 @@
          ;; and matches canon BEFORE any note lands. A failure here fails the
          ;; whole push with the AnkiConnect error — by design: "mandatory" means
          ;; no note is ever created against a missing or drifted model.
-         (when (seq io-cards)
-           (m/? (ensure-io-model!)))
-         (when (seq score-cards)
-           (m/? (ensure-score-model!)))
-         (when has-basic?
-           (m/? (ensure-basic-model!)))
-         (when has-cloze?
-           (m/? (ensure-cloze-model!)))
-         (when has-overlapping?
-           (m/? (ensure-overlapping-model!)))
+         (loop [[kind & more] (filter kinds model-order)]
+           (when kind
+             (m/? (ensure-kind-model! kind))
+             (recur more)))
          ;; Phase 0: collect all unique media IDs across every card, upload each once,
          ;; build filename-map {id -> "<id>.<ext>"} for src rewriting.
          (let [all-media-ids (reduce (fn [acc card] (into acc (collect-card-media-ids card)))

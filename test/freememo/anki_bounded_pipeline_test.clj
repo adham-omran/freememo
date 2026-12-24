@@ -6,6 +6,8 @@
             [freememo.anki-reconcile-client :as client]
             [freememo.anki-finish-io :as finish]
             [freememo.anki-digest :as digest]
+            [freememo.anki-reconcile :as reconcile]
+            [freememo.anki-sync-helpers :as helpers]
             [freememo.task-request :as request]))
 
 (defn await! [task]
@@ -49,6 +51,24 @@
     (is (= #{:digests :mods :absent} (set (keys result))))
     (is (= [123] (:absent result)))
     (is (= 1000 (count (:digests result))))))
+
+(deftest the-note-of-a-deleted-card-digests-as-its-card-did
+  ;; Its card is gone, so the server sends no kind. The baseline in the tombstone
+  ;; is the digest that the card got as a card of its kind.
+  (let [baseline #(digest/anki-digest (:fields (note %)) "basic")
+        scan (await! (client/scan-notes!
+                       (fn [_ {:keys [notes]}]
+                         (m/sp (mapv #(assoc (note %) :modelName (if (= % 3) "Basic" helpers/basic-model-name)) notes)))
+                       [1 2 3] {}))
+        tombstone (fn [nid digest] {:anki_note_tombstones/anki_note_id nid
+                                    :anki_note_tombstones/anki_baseline_digest digest})
+        outcomes (->> (reconcile/plan-run {:cards [] :tombstones [(tombstone 1 (baseline 1))
+                                                                  (tombstone 2 (baseline 9))
+                                                                  (tombstone 3 (baseline 3))]}
+                        (:digests scan) #{})
+                   :tombstones (mapv :outcome))]
+    (is (= [:delete-anki :conflict :conflict] outcomes)
+      "a note that changed in Anki stays, and so does one that is on a model of the user")))
 
 (deftest typed-overlay-sends-one-content-fingerprint-and-only-active-flags
   (let [result (await! (overlay/read-overlay!

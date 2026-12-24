@@ -9886,7 +9886,7 @@
    for a never-pushed card both digests can be NULL, and `NULL IS DISTINCT FROM
    NULL` is FALSE — so without it a new card would read as synced.
 
-   One definition, four readers: the two counts below, `synced_cards` in the
+   One definition, five readers: the two counts and the list below, `synced_cards` in the
    document summary refresh, and `card-components/sync-state` (the Clojure
    restatement, which reads the same two columns off the row).
 
@@ -9912,6 +9912,16 @@
                         WHERE topic_id = ? AND " (unsynced-sql))
                   topic-id])]
     (or (:cnt result) 0)))
+
+(defn list-unsynced-cards
+  "The ids of each unsynced card of `user-id`, for a client that holds no digest
+   of its own. See `unsynced-sql`."
+  [user-id]
+  (mapv :flashcards/id
+    (jdbc/execute! ds
+      [(str "SELECT f.id FROM flashcards f JOIN topics root ON root.id = f.root_topic_id
+             WHERE root.user_id = ? AND " (unsynced-sql "f."))
+       user-id])))
 
 (defn get-unsynced-card-count-for-root
   "Count unsynced cards for an entire root topic tree. See `unsynced-sql`."

@@ -32,7 +32,6 @@
    [freememo.anki-reconcile :as rec]
    [freememo.task-request :as request]
    [freememo.logging :as log]
-   #?(:clj [freememo.activity :as activity])
    #?(:clj [freememo.anki-reconcile-server :as recon])
    #?(:clj [freememo.anki-sync-server :as sync])))
 
@@ -72,22 +71,10 @@
                     (t))))))))))
 
 (defn record-refused!*
-  "Record the cards Anki refused as one failure the banner strip shows. The
-   Activity summary is visible only inside the popover, and a refused card is
-   a failure the user has to act on (plans/remove-toasts.md 2.4.2).
-
-   Pre : `refused` is a count.
-   Post: one `:action-failure` row when `refused` is positive, none otherwise.
-         Returns nil, so a `case` over the call sequences the next step."
+  "The cards that Anki refused, for the banner strip (`recon/record-refused!`).
+   Post: nil, so a `case` over the call sequences the next step."
   [user-id refused]
-  #?(:clj (do (when (pos? refused)
-                (activity/record-failure!
-                  user-id
-                  {:what "Anki sync"
-                   :error (str refused (if (= 1 refused) " card" " cards")
-                            " Anki refused. Check the cards in Anki and sync again.")}))
-              nil)
-     :cljs nil))
+  #?(:clj (recon/record-refused! user-id refused) :cljs nil))
 
 ;; --- plain transitions --------------------------------------------------------
 
@@ -131,37 +118,13 @@
   (count (:errors tally)))
 
 (defn outcome-summary
-  "The run's closing line, for the Activity row's summary. Nil for a failed
-   run: its error reaches the row through the lease release, and a summary
-   beside it would say the run did something.
-
-   The text reports what HAPPENED, never what the plan intended. A run that
-   planned 46 creates and wrote none must not say 46. That was the shape of the
-   first defect here, where `anki-write-bundles` (then filtering to already-
-   pushed cards) silently dropped every create while the message read them off
-   the plan and claimed success.
-
-   Cards Anki refused are NOT in the summary. A refusal is a failure, and the
-   summary is visible only inside the Activity popover, so `record-refused!*`
-   sends it to the banner strip. Cards that need a decision stay here: they
-   are a state to resolve in Library, not a failure (plans/remove-toasts.md
-   A-13). A cancelled run reports how far it got."
+  "The run's closing line, for the Activity row's summary (`rec/closing-line`)."
   [phase {:keys [result plan tally branch?]}]
-  (let [written (:written tally 0)]
-    (case phase
-      :error nil
-      :cancelled (str "Sync cancelled. " written " of "
-                   (count (:write-card-ids plan)) " cards sent to Anki.")
-      (if (nil? result)
-        (str "Dry run, nothing applied. " (:report plan))
-        (let [conflicts (get-in result [:counts :conflicts] 0)]
-          (str (when branch? "This branch: ")
-            (rec/outcome-text (assoc (:counts result) :writes written))
-            (when (pos? conflicts)
-              (str ". " conflicts
-                (if (= 1 conflicts) " card needs" " cards need")
-                " a decision in Library"))
-            "."))))))
+  (rec/closing-line phase {:counts (:counts result)
+                           :report (:report plan)
+                           :planned (count (:write-card-ids plan))
+                           :written (:written tally 0)
+                           :branch? branch?}))
 
 ;; --- phases -----------------------------------------------------------------
 

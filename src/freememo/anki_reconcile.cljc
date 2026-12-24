@@ -320,6 +320,38 @@
                 (str n " " label))]
     (if (seq parts) (str/join ", " parts) "already in sync")))
 
+(defn closing-line
+  "What a run says at its end, or nil for a failed run: its error reaches the
+   Activity row through the lease release, and a line beside it would say that the
+   run did something.
+
+   pre : `phase` is :done, :cancelled or :error. `counts` is `finish-run!`'s
+         `:counts`, or nil for a dry run, which then says its `report`. `planned`
+         and `written` count the cards to send and the cards sent. `decide-at`
+         names the place where the person resolves a conflict.
+   post: the text reports what HAPPENED, never what the plan intended. A run that
+         planned 46 creates and wrote none must not say 46.
+
+   Cards that Anki refused are NOT in it. A refusal is a failure, and the line is
+   visible only inside the Activity popover, so the caller sends it to the banner
+   strip. Cards that need a decision stay here: they are a state to resolve, not a
+   failure (plans/remove-toasts.md A-13)."
+  [phase {:keys [counts report planned written branch? decide-at]
+          :or {written 0 planned 0 decide-at "in Library"}}]
+  (case phase
+    :error nil
+    :cancelled (str "Sync cancelled. " written " of " planned " cards sent to Anki.")
+    (if (nil? counts)
+      (str "Dry run, nothing applied. " report)
+      (let [conflicts (get counts :conflicts 0)]
+        (str (when branch? "This branch: ")
+          (outcome-text (assoc counts :writes written))
+          (when (pos? conflicts)
+            (str ". " conflicts
+              (if (= 1 conflicts) " card needs" " cards need")
+              " a decision " decide-at))
+          ".")))))
+
 ;; ---------------------------------------------------------------------------
 ;; Batches (plans/anki-sync-lease-batches.md §4.3)
 ;; ---------------------------------------------------------------------------
