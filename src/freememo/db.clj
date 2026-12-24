@@ -3717,6 +3717,9 @@
   ;; the token, and no request can change it.
   (jdbc/execute! ds ["ALTER TABLE desktop_tokens ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'desktop'
                       CHECK (kind IN ('desktop', 'web'))"])
+  ;; When the server wrote the log line about the copy of the data that the browser
+  ;; deleted (browser-sign-in/token-handler). NULL: no line. One copy gives one line.
+  (jdbc/execute! ds ["ALTER TABLE desktop_tokens ADD COLUMN IF NOT EXISTS deleted_copy_logged_at TIMESTAMPTZ"])
 
   ;; PKCE authorization codes (3.1). Single use, 60 seconds.
   (jdbc/execute! ds ["

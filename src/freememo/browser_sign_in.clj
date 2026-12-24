@@ -18,13 +18,15 @@
    never the token. A browser can
    delete the data of a page and keep the cookies. So the cookie with no data tells
    the server that this happened (`old-sign-in`). The page then says when the old
-   token was last used. A change that was not sent before that time can be lost."
+   token was last used. A change that was not sent before that time can be lost.
+   The server also writes one log line for the beta (`browser-beta/log-deleted-copy!`)."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [freememo.commands :as commands]
             [freememo.config :as config]
             [freememo.db :as db]
             [freememo.desktop-auth :as desktop-auth]
+            [freememo.browser-beta :as beta]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]))
 
@@ -106,6 +108,16 @@
   (desktop-auth/revoke-token! user-id token-id)
   (refresh-settings! user-id))
 
+(defn- log-deleted-copy-once!
+  "Write the log line about the deleted copy of the sign-in `old` (`old-sign-in`).
+   Post: one line for each sign-in that had a use. An answer can be lost, and the browser
+         then asks again with the same cookie. The row remembers the line."
+  [{:keys [id user_id used_ms]}]
+  (when (and used_ms
+          (jdbc/execute-one! db/ds ["UPDATE desktop_tokens SET deleted_copy_logged_at = now()
+                                     WHERE id = ? AND deleted_copy_logged_at IS NULL RETURNING id" id] opts))
+    (beta/log-deleted-copy! {:user-id user_id :token-id id} used_ms)))
+
 (defn token-handler
   "POST /api/web/token — trade the web session for a token.
    `account` in the body is the account whose data this browser holds. A browser
@@ -115,8 +127,9 @@
          answer also has a new id block: a browser with no data takes its first
          block after the first download.
          A token that the request carries is revoked, because the new one replaces
-         it in this browser. So is the token of a deleted copy. If that copy was of
-         the same account, `deleted_copy_ms` is the last use of its token.
+         it in this browser. So is the token of a deleted copy, and the log has a
+         line about that copy. If the copy was of the same account,
+         `deleted_copy_ms` is the last use of its token.
          401 without a session. 409 `other-account`, with the name of the session's
          account and no token, when `account` is a different one: the data of two
          accounts never mixes in one browser."
@@ -141,6 +154,7 @@
         (when (desktop-auth/browser? replaced)
           (revoke! (:user-id replaced) (:token-id replaced)))
         (when old
+          (log-deleted-copy-once! old)
           (revoke! (:user_id old) (:id old)))
         (refresh-settings! user-id)
         (assoc (json-response 200 (cond-> {:access_token token :user_id user-id :username username}
