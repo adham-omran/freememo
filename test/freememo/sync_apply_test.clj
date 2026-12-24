@@ -477,6 +477,22 @@
           [(update (wire :flashcards {"id" c}) "r" assoc "anki_note_id" nil "anki_synced_at" nil "anki_baseline_digest" nil)])
         (is (= ["web edit" nil nil] (anki-link db/ds c)))))))
 
+(deftest an-anki-run-is-not-an-edit-of-the-card
+  (when (db-up?)
+    (let [{u :user} (account!)
+          t (topic! u)
+          c (card! t "original")
+          stale (wire :flashcards {"id" c})
+          base (xmin)
+          edited (update stale "r" assoc "question" "edited before the run" "mtime" (at 0))
+          baseline (sha64)]
+      (Thread/sleep 20)
+      (jdbc/execute! db/ds ["UPDATE flashcards SET anki_header_text = 'Chapter 1' WHERE id = ?" c])
+      (anki-run! db/ds c 1001 baseline)
+      (upload! u base [edited])
+      (is (= ["edited before the run" 1001 baseline] (anki-link db/ds c))
+        "the run came later, but it changed no text"))))
+
 ;; ── Class 4 (2.9.1) ────────────────────────────────────────────────
 
 (deftest class-4-a-duplicate-media-row-merges-and-references-follow

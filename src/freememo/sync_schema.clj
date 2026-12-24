@@ -119,6 +119,10 @@
                 :columns ["anki_note_id" "anki_synced_at" "anki_baseline_digest" "local_baseline_digest"
                           "baseline_digest_version" "anki_baseline_mod" "anki_conflict_at"]}})
 
+(def anki-settings-columns
+  "The copies of the Anki settings that the last run sent with a card. They are not text of the card."
+  ["anki_header_text" "anki_bibliography_html"])
+
 (def chapter-review-columns
   "One Learn state on study_schedules. Its clock is the last history event,
    since Postpone leaves chapter_last_review_at unchanged. archived_at stays
@@ -445,6 +449,32 @@
 (defn- sql-string-list [xs]
   (str/join ", " (map #(str "'" % "'") xs)))
 
+(defn- keep-mtime-of-anki-runs!
+  "An Anki run is not an edit of the card, so it must not move `mtime`. With the time of the run, an
+   edit from before the run would lose to it, and the text of the person would go.
+   Post: an UPDATE that changes only Anki columns and derived columns of `table` keeps `mtime`. The
+         `usn` still moves, so the row goes to the other peers. The trigger runs after
+         `freememo_sync_stamp`, because PostgreSQL runs triggers in the order of their names."
+  [conn table]
+  (let [quiet (into #{"usn" "mtime"}
+                (concat (get-in anki-link [table :columns]) anki-settings-columns (derived-columns table)))
+        text (into [] (comp (remove :generated?) (map :name) (remove quiet)) (columns conn table))
+        of (fn [row] (str/join ", " (map #(str row "." %) text)))]
+    ;; The columns are in the function and not in a WHEN of the trigger. A WHEN would block a later
+    ;; ALTER COLUMN TYPE.
+    (jdbc/execute! conn [(format "CREATE OR REPLACE FUNCTION freememo_sync_keep_mtime() RETURNS trigger
+                                    LANGUAGE plpgsql AS $$
+                                    BEGIN
+                                      IF NOT freememo_sync_applying()
+                                         AND (%s) IS NOT DISTINCT FROM (%s) THEN
+                                        NEW.mtime := OLD.mtime;
+                                      END IF;
+                                      RETURN NEW;
+                                    END $$" (of "OLD") (of "NEW"))])
+    (jdbc/execute! conn [(format "CREATE OR REPLACE TRIGGER freememo_sync_stamp_keep
+                                    BEFORE UPDATE ON %s FOR EACH ROW
+                                    EXECUTE FUNCTION freememo_sync_keep_mtime()" (name table))])))
+
 (defn- install-table!
   "1.3 columns and index, and 1.5 triggers, on one synced table."
   [conn table]
@@ -462,7 +492,8 @@
     (jdbc/execute! conn [(format "CREATE OR REPLACE TRIGGER freememo_sync_grave
                                     BEFORE DELETE ON %s FOR EACH ROW
                                     EXECUTE FUNCTION freememo_sync_grave(%s)"
-                           t (sql-string-list ks))])))
+                           t (sql-string-list ks))])
+    (when (anki-link table) (keep-mtime-of-anki-runs! conn table))))
 
 (defn- point-ids-at-blocks!
   "1.2.1 — on a desktop, a synced table's serial id column draws from

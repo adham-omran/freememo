@@ -8961,8 +8961,8 @@
          `anki-reconcile/classify` must then read as unknown — see its
          `:needs-baseline` branch. All batches commit in one transaction.
          Returns the count of entries.
-   Also stamps `anki_synced_at`, which is now a display timestamp only — no
-   staleness predicate reads it. `anki_baseline_mod` moves only for an entry that
+   Also stamps `anki_synced_at`. No staleness predicate reads it. The sync does:
+   it is the clock of `sync-schema/anki-link`. `anki_baseline_mod` moves only for an entry that
    carries `:anki-mod`.
 
    Set-based, not per row: every UPDATE statement on flashcards fires the

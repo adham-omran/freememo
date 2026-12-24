@@ -321,9 +321,9 @@
     (if (seq parts) (str/join ", " parts) "already in sync")))
 
 (defn closing-line
-  "What a run says at its end, or nil for a failed run: its error reaches the
-   Activity row through the lease release, and a line beside it would say that the
-   run did something.
+  "What a run says at its end, or nil for a failed run. The error of a failed run
+   reaches the Activity row through the lease release. A line beside it would say
+   that the run did something.
 
    pre : `phase` is :done, :cancelled or :error. `counts` is `finish-run!`'s
          `:counts`, or nil for a dry run, which then says its `report`. `planned`

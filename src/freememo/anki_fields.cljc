@@ -17,12 +17,14 @@
    legacy bibliography suffix, superseded by the `Links` field but still present
    on notes pushed before it existed.
 
-   Three readers, and all need the same list: `strip-push-decorations` (the
-   digest and the pull differ on everything EXCEPT these), `strip-html`
-   (which then removes markup too) and the page of `freememo.browser-anki`, which
-   gets the text of each pattern. So a pattern must mean the same in a browser. A second copy would let one path treat a
-   header as content while the other treats it as decoration, which reads as a
-   card that changed and can never be made to stop."
+   Three readers need the same list:
+   - `strip-push-decorations`. The digest and the pull differ on everything
+     EXCEPT these.
+   - `strip-html`, which then removes markup too.
+   - The page of `freememo.browser-anki`, which gets the text of each pattern. So
+     a pattern must mean the same in a browser.
+   A second copy would let one path treat a header as content while the other
+   treats it as decoration. Such a card reads as changed, and nothing makes it stop."
   [#"<p[^>]*class=\"fm-header\"[^>]*>.*?</p>"
    #"\n?<hr[^>]*class=\"fm-(?:source|bibliography)\"[^>]*>[\s\S]*$"])
 

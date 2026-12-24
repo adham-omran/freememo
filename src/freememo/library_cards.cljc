@@ -48,7 +48,7 @@
 ;; vocabulary differs (:unpushed here, :unsynced there), because this table's
 ;; badges, `:status` sort and delete-danger treatment key on these names.
 ;;
-;; `anki_synced_at` is a DISPLAY timestamp that no predicate reads. `pushed?`
+;; No predicate of a sync state reads the timestamp `anki_synced_at`. `pushed?`
 ;; answers from `anki_note_id` alone, so a card cannot read as :synced without a
 ;; note behind it — the contradiction an older timestamp rule produced, when a
 ;; card could carry the timestamp with no note.

@@ -43,7 +43,10 @@
 (defn- card! [topic kind values]
   (first (db/insert-flashcards! [(merge {:topic_id topic :root_topic_id topic :kind kind} values)])))
 
-(defn- fields [m] (update-vals m (fn [v] {:value v})))
+(defn- fields
+  "What Anki gives for the fields `m`, a map or pairs of a name and a text."
+  [m]
+  (into {} (map-indexed (fn [i [k v]] [k {:value v :order i}])) m))
 (defn- digest-in-anki [kind m] (digest/anki-digest (update-keys (fields m) keyword) kind))
 
 (defmacro ^:private with-account [[user] & body]
@@ -168,6 +171,18 @@
         (is (= "<p>New in <i>Anki</i></p>" (:answer (one "SELECT answer FROM flashcards WHERE id = ?" edited))))
         (is (= {"count" 1} (ask user :post "deleted" {:run run :notes delete})))
         (is (= [] (db/list-anki-tombstones user)))))))
+
+(deftest a-pull-takes-the-first-fields-of-a-note-type-that-the-person-made-longer
+  (with-account [user]
+    (let [card (pushed! (topic! user "Cells") 7251 "<p>Q</p>" "<p>A</p>")
+          run (get (ask user :post "claim" {}) "run")
+          changed [["Front" "<p>Q</p>"] ["Back" "<p>New</p>"] ["Links" ""] ["Remarks" "of the person"] ["Hint" ""]
+                   ["Example" ""] ["Image" ""] ["Audio" ""] ["Source" ""]]
+          digest (digest-in-anki "basic" (into {} changed))
+          {:strs [pull]} (ask user :post "plan" {:run run :digests {7251 digest} :absent []})]
+      (ask user :post "pull" {:run run :pulls [(assoc (first pull) "digest" digest "fields" (fields changed))]})
+      (is (= {:question "<p>Q</p>" :answer "<p>New</p>"} (one "SELECT question, answer FROM flashcards WHERE id = ?" card))
+        "a map with more than 8 entries has no order of its own"))))
 
 (deftest a-conflict-waits-for-the-choice-of-the-person
   (with-account [user]

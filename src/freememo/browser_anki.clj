@@ -122,8 +122,9 @@
 ;; ── The plan ───────────────────────────────────────────────────────
 
 (def ^:private recipe
-  "How the page makes the digest of a note, as `anki-digest/anki-digest` does: the fields of each
-   card kind, the kind for each app-owned model, and the patterns of what a push adds to a field."
+  "How the page makes the digest of a note, as `anki-digest/anki-digest` does. It has the fields of
+   each card kind and the kind for each app-owned model. `:decorations` has the patterns of what a
+   push adds to a field."
   {:fields fields/content-field-names
    :kinds helpers/kind-by-model
    :decorations (mapv str fields/push-decoration-patterns)})
@@ -230,7 +231,7 @@
   (posted (fn [user-id {:strs [run pulls]}]
             (let [pulls (mapv (fn [{:strs [card note local digest fields]}]
                                 {:card (id card) :note (id note) :local (text local) :digest (text digest)
-                                 :fields (into {} (map (fn [[k v]] [(keyword k) {:value (text (get v "value"))}])) (check map? fields))})
+                                 :fields (into {} (map (fn [[k v]] [(keyword k) {:value (text (get v "value")) :order (check int? (get v "order"))}])) (check map? fields))})
                           (check sequential? pulls))
                   by (fn [k f] (into {} (map (juxt k f)) pulls))]
               (counted (recon/finish-request! user-id (text run) nil
