@@ -22,6 +22,7 @@
    [freememo.biblio-import :as biblio-import]
    [freememo.browser-assistant :as browser-assistant]
    [freememo.browser-generate :as browser-generate]
+   [freememo.browser-grade :as browser-grade]
    [freememo.browser-import :as browser-import]
    [freememo.browser-jobs :as browser-jobs]
    [freememo.browser-sign-in :as browser-sign-in]
@@ -1535,6 +1536,9 @@
    {:method :get  :path "/api/web/jobs"         :handler #'browser-jobs/list-handler}
    {:method :post :path "/api/web/jobs/cancel"  :handler #'browser-jobs/cancel-handler :body :small}
    {:method :post :path "/api/web/jobs/generate-cards" :handler #'browser-generate/start-handler :body :small}
+   ;; The AI grade of a card (freememo.browser-grade).
+   {:method :get  :path "/api/web/card-grading" :handler #'browser-grade/funded-handler}
+   {:method :post :path "/api/web/card-grading" :handler #'browser-grade/grade-handler :body :small}
    {:method :get  :path "/api/web/assistant/chat" :handler #'browser-assistant/chat-handler}
    {:method :get  :path "/api/web/assistant/runs" :handler #'browser-assistant/runs-handler}
    {:method :post :path "/api/web/assistant/ask"  :handler #'browser-assistant/ask-handler :body :small}
