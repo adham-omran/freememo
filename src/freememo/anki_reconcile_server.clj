@@ -445,7 +445,9 @@
                                      :local-digest (:flashcards/local_baseline_digest card)})
                         nil))))
             cards)]
-      (db/set-card-baselines! user-id entries)
+      ;; With :freememo, `:local-digest` is not the one of the row. A card that is not in Anki yet
+      ;; must not read as synced.
+      (db/set-card-baselines! user-id entries {:restamp-current? true})
       (db/clear-anki-conflicts! user-id (mapv :card-id entries))
       (commands/bump! user-id :anki-sync)
       {:success true :count (count entries)})

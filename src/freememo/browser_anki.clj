@@ -189,7 +189,7 @@
   (let [cards (mapcat :cards bundles)
         kinds (helpers/kinds-to-ensure cards)
         media (db/get-media-info-for-user user-id (into [] (comp (mapcat helpers/collect-card-media-ids) (distinct) (keep parse-long)) cards))
-        filenames (into {} (map (fn [[media-id {:media/keys [mime_type]}]] [(str media-id) (str media-id "." (util/mime->ext mime_type))])) media)]
+        filenames (into {} (map (fn [[media-id {:keys [mime_type]}]] [(str media-id) (str media-id "." (util/mime->ext mime_type))])) media)]
     {:models (mapv (comp model-for-page helpers/owned-models) (filter kinds helpers/model-order))
      :masks (helpers/io-mask-upload-plan (filter :occlusion-group cards))
      :files filenames

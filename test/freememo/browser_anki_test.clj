@@ -184,6 +184,7 @@
       (is (= [{"card" card "note" 7301 "kind" "basic"}] (get (ask user :get "conflicts") "conflicts")))
       (is (= {"count" 1} (ask user :post "conflicts" {:side "freememo" :cards [card] :digests {7301 there}})))
       (is (= [] (get (ask user :get "conflicts") "conflicts")))
+      (is (= [card] (get (ask user :get "unsynced") "cards")) "the text of FreeMemo is not in Anki yet")
       (let [run (get (ask user :post "claim" {}) "run")]
         (is (= [card] (get (ask user :post "plan" {:run run :digests {7301 there} :absent []}) "write"))
           "the next run sends the text of FreeMemo")))))
@@ -203,6 +204,16 @@
           card (card! topic "basic" {:question "q" :answer "a"})
           run (get (ask user :post "claim" {}) "run")]
       (is (re-find #"No Anki deck is set for \"Cells\"" (get (ask user :post "write" {:run run :cards [card]}) "error"))))))
+
+(deftest an-image-goes-to-anki-with-the-end-of-its-type
+  (with-account [user]
+    (let [image (:id (one "INSERT INTO media (user_id, kind, sha256, mime_type, byte_size, bytes)
+                           VALUES (?, 'image', ?, 'image/png', 1, '\\x00') RETURNING id" user (format "%064x" (System/nanoTime))))
+          card (card! (topic! user "Cells") "basic" {:question (str "<img src=\"/api/media/" image "\">") :answer "a"})
+          run (get (ask user :post "claim" {}) "run")
+          {:strs [files notes]} (ask user :post "write" {:run run :cards [card]})]
+      (is (= {(str image) (str image ".png")} files))
+      (is (str/includes? (get-in notes [0 "add" "fields" "Front"]) (str "src=\"" image ".png\""))))))
 
 (deftest a-run-that-ends-badly-tells-the-electric-app-too
   (with-account [user]
