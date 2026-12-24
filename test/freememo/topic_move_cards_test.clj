@@ -68,7 +68,7 @@
 (defn- let-the-undo-window-pass!
   "Let the undo window of each delete of `u` pass."
   [u]
-  (one "UPDATE undo_log SET occurred_at = now() - interval '13 hours'
+  (one "UPDATE undo_log SET occurred_at = now() - interval '25 hours'
         WHERE user_id = ? AND action_type = 'delete-document'" u))
 
 (defn- purge!
@@ -478,7 +478,7 @@
               d (topic! u nil "D")]
           (run! #(file! u %) [a g])
           (let [[entry-a entry-d] (delete-both! l d)]
-            (one "UPDATE undo_log SET occurred_at = now() - interval '13 hours' WHERE id = ?" entry-d)
+            (one "UPDATE undo_log SET occurred_at = now() - interval '25 hours' WHERE id = ?" entry-d)
             (db/purge-staged-documents!)
             (is (= {a nil b nil g b} (tree a b g d)))
             (when undo? (is (:ok? (undo/undo-entry! u entry-a)))))

@@ -18,6 +18,7 @@
    [freememo.logging :as log]
    [freememo.navigation :as nav]
    [freememo.tooltip :as tooltip]
+   [freememo.undo-window :as undo-window]
    [freememo.save-first :as save-first]
    [freememo.session-card :as session-card]
    #?(:clj [freememo.db :as db])
@@ -29,7 +30,7 @@
    {:success true :parent-id _ :note-ids _ :entry-id _} for the client's
    navigate-up + Anki cleanup, or {:success false :error _} when the topic
    isn't owned by user-id, is already gone, or the stage failed. Reversible
-   for 12h via the undo log.
+   for a time (`freememo.undo-window`) via the undo log.
 
    Stages via freememo.staged-delete/stage-deletion! with refresh? false:
    TopicPage watches :refresh, and bumping it during the same WS tick as this
@@ -248,7 +249,7 @@
                 (dom/On "click" (fn [e] (.stopPropagation e)) nil)
                 (dom/div
                   (dom/props {:class "confirm-modal-body"})
-                  (dom/p (dom/text "Delete this extract and all its cards? You can undo for 12 hours.")))
+                  (dom/p (dom/text (str "Delete this extract and all its cards? You can undo for " undo-window/label "."))))
                 (dom/div
                   (dom/props {:class "confirm-modal-actions"})
                   (dom/button

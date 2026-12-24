@@ -22,6 +22,7 @@
    [freememo.curriculum :as curriculum]
    [freememo.optimistic :as opt]
    [freememo.undo-scope :as scope]
+   [freememo.undo-window :as undo-window]
    [freememo.logging :as log]
    [taoensso.telemere :as tel]))
 
@@ -126,7 +127,7 @@
               {:ok? true :success true :deleted-topic-ids deleted-topic-ids})))
 
         (not (db/undo-entry-within-window? entry-id))
-        (fail "The 12-hour recovery window has ended.")
+        (fail undo-window/ended)
 
         :else
         (let [anki-warn? (boolean (anki-divergence? entry))

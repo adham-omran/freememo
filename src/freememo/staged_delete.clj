@@ -1,6 +1,6 @@
 (ns freememo.staged-delete
   "Forward side of staged document deletion. Stages a topic subtree + binary for
-   deletion (hidden, reversible 12h), hard-deletes its cards (snapshotted).
+   deletion (hidden, reversible for the time in freememo.undo-window), hard-deletes its cards (snapshotted).
    Reverse logic lives in freememo.undo; the background
    hard-delete lives in freememo.db/purge-staged-documents!.
 

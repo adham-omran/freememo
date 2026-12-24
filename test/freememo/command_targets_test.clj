@@ -335,15 +335,15 @@
 
 (deftest the-delete-prompt-states-the-counts-and-the-undo-window
   ;; plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D12, story 21.
-  (is (= "Delete 1 document? You can undo for 12 hours."
+  (is (= "Delete 1 document? You can undo for 24 hours."
          (targets/delete-prompt 1 0)))
-  (is (= "Delete 1 document and its 12 cards? You can undo for 12 hours."
+  (is (= "Delete 1 document and its 12 cards? You can undo for 24 hours."
          (targets/delete-prompt 1 12)))
-  (is (= "Delete 1 document and its 1 card? You can undo for 12 hours."
+  (is (= "Delete 1 document and its 1 card? You can undo for 24 hours."
          (targets/delete-prompt 1 1)))
-  (is (= "Delete 5 documents and their 312 cards? You can undo for 12 hours."
+  (is (= "Delete 5 documents and their 312 cards? You can undo for 24 hours."
          (targets/delete-prompt 5 312)))
-  (is (= "Delete 5 documents? You can undo for 12 hours."
+  (is (= "Delete 5 documents? You can undo for 24 hours."
          (targets/delete-prompt 5 0))))
 
 (deftest the-menu-for-three-documents-lists-the-many-subject-commands

@@ -623,7 +623,7 @@
           (dom/props {:style {:padding "24px" :color "var(--color-text-secondary)"
                               :font-size "13px"}})
           ;; Not "no longer exists": `:not-found` covers a deleted DOCUMENT too,
-          ;; and that schedule is still there and recoverable for twelve hours.
+          ;; and that schedule is still there and recoverable until the undo window ends.
           ;; The pane cannot tell the two causes apart — `get-study-schedule`
           ;; returns nil for both — so the wording has to be true of each, and
           ;; the second sentence names the recoverable one.

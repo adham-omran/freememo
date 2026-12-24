@@ -169,7 +169,7 @@
    :credit_orders "billing of the source deployment"
    :credit_transactions "billing of the source deployment"
    :chapter_confirmations "local retry receipts reference installation-specific schedules and undo IDs"
-   :undo_log "a 12-hour operational window, capped at 100 rows per user"
+   :undo_log "a short operational window (`freememo.undo-window`), capped at 100 rows per user"
    :upload_sessions "in-flight transport state"
    :kg_staged_triples "in-flight extraction state — pass-1 triples a distill run
                        has not linked into kg_facts yet. Safe to drop ONLY because
@@ -303,7 +303,7 @@
   "Subquery for the topics an export covers: the user's own, minus anything
    staged for deletion.
 
-   A staged topic is hidden pending the 12-hour undo window, and `undo_log` is
+   A staged topic is hidden pending the undo window, and `undo_log` is
    excluded from the archive (§5.2.2), so exporting one would resurrect deleted
    content on the target with no way to finish deleting it.
    `freememo.db/stage-topic-for-deletion!` marks the whole subtree, not only its
@@ -318,7 +318,7 @@
   "Subquery for the assistant chats an export covers: the user's live chats on
    documents the export also covers. Binds the user twice.
 
-   A staged chat is hidden pending its 12-hour undo window, and `undo_log` is
+   A staged chat is hidden pending its undo window, and `undo_log` is
    not exported, so it stays behind exactly as a staged topic does. All five
    assistant scopes read through this one string, so none can drift from it."
   (str "SELECT id FROM assistant_chats WHERE user_id = ? AND staged_delete_id IS NULL"

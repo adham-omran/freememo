@@ -1,6 +1,6 @@
 (ns freememo.undo-history-modal
   "Undo/Actions UI: a modal listing the user's recent reversible actions
-   (12h, newest first; staged deletions stay beyond the ordinary 100 cap).
+   (`freememo.undo-window`, newest first; staged deletions stay beyond the ordinary 100 cap).
    Each row reverses one action via the
    :undo-entry command; Cmd-Z dispatches :undo-newest through the
    registry-driven keyboard layer. Rows whose target was touched by a newer
@@ -16,6 +16,7 @@
    [freememo.modal-shell :as modal]
    [freememo.pdf-cache :as pdf-cache]
    [freememo.tooltip :as tooltip]
+   [freememo.undo-window :as undo-window]
    #?(:clj [freememo.activity :as activity])
    #?(:clj [freememo.db :as db])
    #?(:clj [freememo.read-region :as read-region])
@@ -286,4 +287,4 @@
                 (dom/div
                   (dom/props {:style {:text-align "center" :padding "32px 12px"
                                       :color "var(--color-text-secondary)" :font-size "13px"}})
-                  (dom/text "Nothing to undo. Deletes from the last 12 hours show up here."))))))))))
+                  (dom/text (str "Nothing to undo. Deletes from the last " undo-window/label " show up here.")))))))))))

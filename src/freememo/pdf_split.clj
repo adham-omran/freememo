@@ -11,6 +11,7 @@
             [freememo.input-check :as input]
             [freememo.logging :as log]
             [freememo.quota :as quota]
+            [freememo.undo-window :as undo-window]
             [freememo.user-state :as us]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs])
@@ -254,7 +255,7 @@
     (cond
       (nil? entry) {:ok false :error "Action not found"}
       (:undone_at entry) {:ok true :nothing? true}
-      (not (:live entry)) {:ok false :error "The 12-hour recovery window has ended."}
+      (not (:live entry)) {:ok false :error undo-window/ended}
       :else
       (let [{:keys [source-topic-id created-ids was-dismissed?]} (:snapshot entry)
             rows (jdbc/execute! tx

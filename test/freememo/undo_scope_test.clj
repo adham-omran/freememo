@@ -128,7 +128,7 @@
   (testing "an entry past the window"
     (with-undo-stubs (entry "reset-prompt") false
       (fn [marked]
-        (is (= {:ok? false :error "The 12-hour recovery window has ended."}
+        (is (= {:ok? false :error "The 24-hour recovery window has ended."}
               (select-keys (undo/undo-entry! 5 1) [:ok? :error])))
         (is (= [] @marked)))))
   (testing "a restore that throws"

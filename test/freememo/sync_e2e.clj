@@ -77,14 +77,14 @@
     (into {:o o :c c :in-o (card! o "in O") :in-c (card! c "in C")} (synced-library!))))
 
 (defn delete!
-  "Delete a topic as the user does. Returns the undo entry. The purge comes 12 hours later."
+  "Delete a topic as the user does. Returns the undo entry. The purge comes when the undo window ends."
   [topic]
   (:entry-id (staged-delete/stage-deletion! @desktop-user topic true)))
 
 (defn purge!
   "Let the undo window of each delete pass, and run the purge."
   []
-  (jdbc/execute! db/ds ["UPDATE undo_log SET occurred_at = now() - interval '13 hours'
+  (jdbc/execute! db/ds ["UPDATE undo_log SET occurred_at = now() - interval '25 hours'
                          WHERE action_type = 'delete-document'"])
   (db/purge-staged-documents!))
 

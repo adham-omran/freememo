@@ -289,7 +289,7 @@
   (with-book
     (fn [user {:keys [request]}]
       (let [result (split/split! user (request [1 5 "A"] [6 10 "B"]))]
-        (one "UPDATE undo_log SET occurred_at = now() - interval '13 hours' WHERE id=?" (:undo-id result))
+        (one "UPDATE undo_log SET occurred_at = now() - interval '25 hours' WHERE id=?" (:undo-id result))
         (let [r (undo/undo-entry! user (:undo-id result))]
           (is (false? (:ok? r)))
           (is (= 3 (count (roots user)))))))))

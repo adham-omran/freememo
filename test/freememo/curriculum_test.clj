@@ -367,7 +367,7 @@
           (is (some #(= entry-id (:id %)) (db/get-undo-entries user-id))
             "the staged curriculum is not removed by the ordinary 100-entry cap")
           (jdbc/execute-one! db/ds
-            ["UPDATE undo_log SET occurred_at = now() - interval '12 hours 1 minute'
+            ["UPDATE undo_log SET occurred_at = now() - interval '24 hours 1 minute'
               WHERE id = ?" entry-id])
           (is (= 1 (db/purge-staged-curricula!)))
           (is (nil? (jdbc/execute-one! db/ds

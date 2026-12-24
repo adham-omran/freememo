@@ -146,7 +146,7 @@
 
 (def delete-mark-columns
   "The peer-local columns that the server sends all the same: the marks of a delete that
-   the user can undo for 12 hours (`db/stage-topics-for-deletion!`). `staged_delete_id` hides
+   the user can still undo (`db/stage-topics-for-deletion!`). `staged_delete_id` hides
    a topic, and `new_in_delete_id` says that a topic is new in a document that this delete
    hides. The values name a row of `undo_log`, so for a client each one is only the name of
    a delete.

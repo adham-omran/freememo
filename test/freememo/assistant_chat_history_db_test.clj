@@ -160,7 +160,7 @@
           _ (assistant/stage-chat-deletion! owner chat-id)
           entry-id (:staged_delete_id (chat-row chat-id))
           count-of (fn [sql] (:n (jdbc/execute-one! db/ds [sql chat-id] opts)))]
-      (jdbc/execute! db/ds ["UPDATE undo_log SET occurred_at = now() - interval '13 hours'
+      (jdbc/execute! db/ds ["UPDATE undo_log SET occurred_at = now() - interval '25 hours'
                               WHERE id = ?" entry-id])
       (is (pos? (db/purge-staged-assistant-chats!)))
       (is (zero? (count-of "SELECT count(*) n FROM assistant_chats WHERE id = ?")))

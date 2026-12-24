@@ -9,7 +9,8 @@
   (:require
    [clojure.string :as str]
    [freememo.assistant-slash :as slash]
-   [freememo.commands :as commands]))
+   [freememo.commands :as commands]
+   [freememo.undo-window :as undo-window]))
 
 (def sections
   "Every Help section, in reading order.
@@ -448,7 +449,7 @@
              :detail "Open the Assistant panel on the right. ＋ New clears the panel, and your first message starts a saved conversation about the current document. The panel reopens the chat you last had open."
              :commands #{:toggle-assistant-pane :new-assistant-chat}}
             {:label "Find, rename, pin and delete chats"
-             :detail "Select the history button left of the chat title. Chats are grouped as Pinned, Today, Previous 7 days and Older, and the search field filters them by title. Select a title, or press F2 on a row, to rename it. The ⋯ menu or a right-click pins, renames or deletes a chat. A deleted chat can be restored with Undo for 12 hours."
+             :detail (str "Select the history button left of the chat title. Chats are grouped as Pinned, Today, Previous 7 days and Older, and the search field filters them by title. Select a title, or press F2 on a row, to rename it. The ⋯ menu or a right-click pins, renames or deletes a chat. A deleted chat can be restored with Undo for " undo-window/label ".")
              :commands #{:show-assistant-history :edit-assistant-chat-title
                          :delete-active-assistant-chat :rename-assistant-chat
                          :set-assistant-chat-pinned :delete-assistant-chat}}
@@ -522,7 +523,7 @@
              :detail "Each new PDF is in Library and in Learn, with the priority of the original. Each one links to the cards and extracts on the original. The copies count against your storage."
              :commands #{}}
             {:label "Undo the split"
-             :detail "Choose Undo split on the last step, or in Action history for 12 hours. It deletes the new PDFs and restores the original. It stops, and names the PDF, if you made a card or extract in a new PDF."
+             :detail (str "Choose Undo split on the last step, or in Action history for " undo-window/label ". It deletes the new PDFs and restores the original. It stops, and names the PDF, if you made a card or extract in a new PDF.")
              :commands #{}}]}
    {:slug "reading-schedule"
     :title "Planning a reading schedule"
@@ -564,7 +565,7 @@
              :detail "Mark a material studied, build its Anki cards, and pass its exam. The curriculum schedule shows the next tasks and estimated finish."
              :commands #{}}
             {:label "Edit or delete"
-             :detail "Edit schedule controls from the curriculum header. Use the pencil to rename a block. Delete curriculum hides its blocks and exams for 12 hours. Undo restores them. Imported documents stay."
+             :detail (str "Edit schedule controls from the curriculum header. Use the pencil to rename a block. Delete curriculum hides its blocks and exams for " undo-window/label ". Undo restores them. Imported documents stay.")
              :commands #{:curriculum-change :rename-block :delete-curriculum}}]}
    {:slug "curriculum-exams"
     :title "Taking curriculum exams"

@@ -102,7 +102,7 @@
    ["Find the paragraph, not just the card"
     "Full-text search across every topic, with card text filtered separately in the Library. Each card links back to the page it came from."]
    ["Built to be driven"
-    "Use the Cmd/Ctrl-K palette and shortcuts to scan, extract, generate, and push. Action history can undo supported edits and deletions. Topic deletion has a 12-hour undo window; entity merges cannot be undone."]])
+    "Use the Cmd/Ctrl-K palette and shortcuts to scan, extract, generate, and push. Action history can undo supported edits and deletions. Topic deletion has a 24-hour undo window; entity merges cannot be undone."]])
 
 (defn link-props
   "The anchor props of a link part. A path on this site, such as `/availability`,

@@ -173,7 +173,7 @@
         (let [repo-id (import-fixture! user)
               {:keys [entry-id]} (db/stage-topic-for-deletion! user repo-id)]
           (is (git/clone? (git/clone-dir repo-id)) "the undo window keeps the clone")
-          (jdbc/execute! db/ds ["UPDATE undo_log SET occurred_at = now() - interval '13 hours'
+          (jdbc/execute! db/ds ["UPDATE undo_log SET occurred_at = now() - interval '25 hours'
                                   WHERE id = ?" entry-id])
           (db/purge-staged-documents!)
           (is (not (.exists (git/clone-dir repo-id)))))))))

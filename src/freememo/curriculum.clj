@@ -200,7 +200,7 @@
         (cancel)))))
 
 (defn stage-curriculum-for-deletion!
-  "Hide a curriculum for the 12-hour recovery window.
+  "Hide a curriculum for the recovery window (`freememo.undo-window`).
 
    Pre: curriculum-id names a live curriculum owned by user-id.
    Post: one undo entry and one staged root marker commit atomically; blocks,

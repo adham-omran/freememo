@@ -42,6 +42,7 @@
   (:require [clojure.set :as set]
             [clojure.string :as str]
             [freememo.command-targets :as targets]
+            [freememo.undo-window :as undo-window]
             [freememo.util :as util]
             #?(:clj [freememo.user-state :as us])))
 
@@ -706,7 +707,7 @@
                          :target :topic :arity :many :target-if #{:deletable}
                          :menu [9 1] :danger? true
                          :menu-input {:type :confirm :confirm-label "Delete"
-                                      :prompt "Delete this topic and its cards? You can undo for 12 hours."}
+                                      :prompt (str "Delete this topic and its cards? You can undo for " undo-window/label ".")}
                          ;; staged-delete/stage-deletion! bumps by what it removed
                          :table #{:topics :flashcards :undo_log :card_versions} :views #{}}
 

@@ -152,7 +152,7 @@
 
 (def grace-days
   "How long a media row must stay unreferenced before the sweep deletes it.
-   `MEDIA_SWEEP_GRACE_DAYS` env, default 14: well past the 12-hour undo window,
+   `MEDIA_SWEEP_GRACE_DAYS` env, default 14: well past the undo window (`freememo.undo-window`),
    and long enough for a cut image to be pasted back or a composer to send the
    image it uploaded."
   (or (some-> (System/getenv "MEDIA_SWEEP_GRACE_DAYS") parse-long) 14))

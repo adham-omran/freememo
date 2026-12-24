@@ -19,7 +19,8 @@
    test's reason. The tests are named here, so the registry stays pure data.
 
    Pure: no requires beyond clojure.string, so a clj test reaches all of it."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [freememo.undo-window :as undo-window]))
 
 (def target-kinds
   "The kinds of thing a target command can act on."
@@ -215,13 +216,14 @@
    holding `cards` cards in all
    (plans/in-documents-view-we-need-a-select-box-to-act-on-m.md D12).
    Pre : `documents` ≥ 1, `cards` ≥ 0.
-   Post: \"Delete 5 documents and their 312 cards? You can undo for 12 hours.\""
+   Post: \"Delete 5 documents and their 312 cards? You can undo for \" and the
+   length of the window."
   [documents cards]
   (let [one? (= 1 documents)]
     (str "Delete " documents (if one? " document" " documents")
          (when (pos? cards)
            (str (if one? " and its " " and their ") cards (if (= 1 cards) " card" " cards")))
-         "? You can undo for 12 hours.")))
+         "? You can undo for " undo-window/label ".")))
 
 (defn shared-input-value
   "The value a :menu-input field opens with for `target`: the subjects'

@@ -1468,7 +1468,7 @@
     {:success false :error "Chat not found."}))
 
 (defn stage-chat-deletion!
-  "Delete an owned chat and its forks with a 12-hour undo window.
+  "Delete an owned chat and its forks with an undo window (`freememo.undo-window`).
    Pre: none — a foreign, missing or already staged chat returns an error.
    Post: the chat and its live descendants are hidden from every chat read, no
    run in them is active, and one live undo entry names them

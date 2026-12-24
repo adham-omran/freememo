@@ -366,8 +366,8 @@
       (doseq [s ["for good" "Nothing survives that step" "Three companies"]]
         (is (not (str/includes? text s)) s)))
     (testing "the updated date is the release date"
-      (is (= "4 November 2026" legal/privacy-updated))
-      (is (str/includes? text "4 November 2026")))))
+      (is (= "24 December 2026" legal/privacy-updated))
+      (is (str/includes? text "24 December 2026")))))
 
 ;; ---------------------------------------------------------------------------
 ;; Who gets the document. A fixed allowlist, never an inverted browser list: an

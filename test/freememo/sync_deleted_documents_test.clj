@@ -51,7 +51,7 @@
   (db/restore-staged-document! u (db/get-undo-entry entry-id)))
 
 (defn- purge! [{:keys [u]}]
-  (one "UPDATE undo_log SET occurred_at = now() - interval '13 hours' WHERE user_id = ?" u)
+  (one "UPDATE undo_log SET occurred_at = now() - interval '25 hours' WHERE user_id = ?" u)
   (db/purge-staged-documents!))
 
 ;; ── The browser ────────────────────────────────────────────────────

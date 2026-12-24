@@ -8,6 +8,7 @@
    [hyperfiddle.router5 :as r]
    [freememo.icons :as icons]
    [freememo.tooltip :as tooltip]
+   [freememo.undo-window :as undo-window]
    [freememo.window-ranges :as ranges]
    [freememo.modal-shell :as modal]
    [freememo.page-title :refer [PageTitle]]
@@ -843,7 +844,7 @@
         "Delete curriculum?"
         (str "Delete \"" (:title (e/watch !confirm-delete)) "\"? The blocks, the "
           "materials, the exams and the exam results will be hidden. You can undo "
-          "this for 12 hours. Imported documents stay. Generated exam charges stay spent.")
+          "this for " undo-window/label ". Imported documents stay. Generated exam charges stay spent.")
         "Delete curriculum" "btn btn-danger-fill"
         ;; The navigate rides `e/on-unmount`, which fires when the modal
         ;; closes after a success, or when the route change tears it down.

@@ -3,7 +3,8 @@
   (:require
    [clojure.java.io :as io]
    [clojure.test :refer [deftest is testing]]
-   [clojure.walk :as walk]))
+   [clojure.walk :as walk]
+   [freememo.undo-window :as undo-window]))
 
 (defn- read-source-forms [path]
   (with-open [reader (java.io.PushbackReader. (io/reader path))]
@@ -157,10 +158,10 @@
                         #(and (seq? %) (= 'modal/ConfirmModal (first %))
                            (= "Delete curriculum?" (nth % 2 nil)))
                         page-source-forms))
-        message (apply str (filter string? (rest (nth dialog 3 nil))))]
+        message (apply str (filter string? (replace {'undo-window/label undo-window/label} (rest (nth dialog 3 nil)))))]
     (is (.contains source "stage-curriculum-for-deletion!")
       "the dialog must stage the root instead of physically deleting it")
-    (is (.contains message "You can undo this for 12 hours.")
+    (is (.contains message "You can undo this for 24 hours.")
       "the dialog must state the recovery deadline")
     (is (.contains message "Imported documents stay.")
       "the dialog must state that imported sources remain")))

@@ -33,6 +33,7 @@
    [freememo.sync-schema :as sync-schema]
    [freememo.text :as text]
    [freememo.topic-kinds :as topic-kinds]
+   [freememo.undo-window :as undo-window]
    [freememo.youtube-clip :as youtube-clip]
    [freememo.youtube-url :as youtube-url])
   (:import [com.zaxxer.hikari HikariDataSource]
@@ -1256,7 +1257,7 @@
    Split out of setup-schema (see 7.4); called from it in order."
   []
   ;; Undo log — per-user action history for the Undo feature.
-  ;; entity_refs/snapshot are JSONB; occurred_at drives the 12h window,
+  ;; entity_refs/snapshot are JSONB; occurred_at drives the window (freememo.undo-window),
   ;; undone_at IS NULL marks an entry still reversible. Ordinary rows are
   ;; capped at 100; staged deletions stay until their root is purged.
   (jdbc/execute! ds ["
@@ -1293,7 +1294,7 @@
                     'assistant-chat'))"])
 
   ;; Staged-delete marker: a topic (and its whole subtree) hidden pending the
-  ;; 12h undo window points at the undo_log entry that staged it. ON DELETE
+  ;; undo window points at the undo_log entry that staged it. ON DELETE
   ;; SET NULL — see prune/purge: only the time-based purge removes a
   ;; delete-document entry, and it hard-deletes the topics first.
   (jdbc/execute! ds ["ALTER TABLE topics ADD COLUMN IF NOT EXISTS staged_delete_id BIGINT
@@ -5318,7 +5319,7 @@
 (declare insert-undo-entry-raw! prune-undo-log!)
 
 (defn stage-assistant-chat-for-deletion!
-  "Hide a live owned chat and its live descendants for the 12-hour undo
+  "Hide a live owned chat and its live descendants for the undo
    window, stopping every active run among them.
 
    Pre: none — a foreign, missing or already staged chat returns nil.
@@ -11434,7 +11435,7 @@
         ordered))))
 
 ;; ---------------------------------------------------------------------------
-;; Undo log — per-user action history (12h window; ordinary entries ≤100).
+;; Undo log — per-user action history (freememo.undo-window; ordinary entries ≤100).
 ;; Forward (log) writes happen at delete time; reverse (restore) replays a
 ;; snapshot. Restores are idempotent via ON CONFLICT (id) DO NOTHING, so a
 ;; double-undo cannot resurrect a row twice.
@@ -11470,24 +11471,24 @@
     row ts-cols))
 
 (defn prune-undo-log!
-  "Drop user-id's undo entries older than 12h or beyond the 100 most recent.
+  "Drop user-id's undo entries older than the undo window or beyond the 100 most recent.
    Idempotent; called after every insert to keep the log bounded.
    Excludes staged-delete entries entirely: removing one would SET NULL its
    root marker and resurface data whose dependent rows may already be gone.
    The staged purges delete their roots first, then remove their entries."
   [conn user-id]
   (jdbc/execute! conn
-    ["DELETE FROM undo_log
+    [(str "DELETE FROM undo_log
       WHERE user_id = ?
         AND action_type NOT IN ('delete-document', 'delete-curriculum',
                                 'delete-assistant-chat')
-        AND (occurred_at < now() - interval '12 hours'
+        AND (occurred_at < " undo-window/start-sql "
              OR id IN (SELECT id FROM undo_log
                        WHERE user_id = ?
                          AND action_type NOT IN ('delete-document', 'delete-curriculum',
                                 'delete-assistant-chat')
                        ORDER BY occurred_at DESC
-                       OFFSET 100))"
+                       OFFSET 100))")
      user-id user-id]))
 
 (defn insert-undo-entry-raw!
@@ -11521,7 +11522,7 @@
   "The card rows inside an undo snapshot, whichever shape it has.
    A card delete writes a MAP (insert-card-delete-undo!) so it can carry the
    group rows the delete destroyed; entries written before groups collapsed
-   hold a bare vector of card rows, and those stay readable for the 12h the log
+   hold a bare vector of card rows, and those stay readable while the log
    keeps them. Every reader of a 'flashcard' snapshot goes through here."
   [snapshot]
   (if (map? snapshot) (:cards snapshot) snapshot))
@@ -11551,7 +11552,7 @@
     (update :snapshot pgobject->clj)))
 
 (defn get-undo-entries
-  "Live (not-yet-undone) undo entries for user-id within the 12h window,
+  "Live (not-yet-undone) undo entries for user-id within the undo window,
    newest first. Ordinary entries are capped by prune-undo-log!, while staged
    deletions stay visible until their own purges run."
   [user-id]
@@ -11562,7 +11563,7 @@
                    :where [:and
                            [:= :user_id user-id]
                            [:is :undone_at nil]
-                           [:> :occurred_at [:raw "now() - interval '12 hours'"]]]
+                           [:> :occurred_at [:raw undo-window/start-sql]]]
                    :order-by [[:occurred_at :desc]]})
       {:builder-fn rs/as-unqualified-maps})))
 
@@ -11576,12 +11577,12 @@
 
 (defn lock-split-pdf-undo
   "Read this reader's PDF split entry, holding it until commit. `live` is true
-   inside the 12-hour window. nil for another reader's or another kind of entry."
+   inside the undo window. nil for another reader's or another kind of entry."
   [tx user-id entry-id]
   (some-> (jdbc/execute-one! tx
-            ["SELECT *, occurred_at > now() - interval '12 hours' AS live
+            [(str "SELECT *, occurred_at > " undo-window/start-sql " AS live
                 FROM undo_log WHERE id=? AND user_id=? AND action_type='split-pdf'
-                FOR UPDATE" entry-id user-id]
+                FOR UPDATE") entry-id user-id]
             {:builder-fn rs/as-unqualified-maps})
     parse-undo-row))
 
@@ -11594,16 +11595,16 @@
                   {:builder-fn rs/as-unqualified-maps}))))
 
 (defn undo-entry-within-window?
-  "True when entry-id remains live in the database's 12-hour Undo window.
+  "True when entry-id remains live in the Undo window, by the clock of the database.
    The server, not a stale client, owns the deadline check."
   [entry-id]
   (boolean (:exists
              (jdbc/execute-one! ds
-               ["SELECT EXISTS (
+               [(str "SELECT EXISTS (
                     SELECT 1 FROM undo_log
                      WHERE id = ?
                        AND undone_at IS NULL
-                       AND occurred_at > now() - interval '12 hours') AS exists"
+                       AND occurred_at > " undo-window/start-sql ") AS exists")
                 entry-id]
                {:builder-fn rs/as-unqualified-maps}))))
 
@@ -11740,7 +11741,7 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Staged document deletion — soft-hide a topic subtree + its binary, hard-
-;; delete its cards (snapshotted), reversible for 12h as one undo_log entry.
+;; delete its cards (snapshotted), reversible for the undo window as one undo_log entry.
 ;; A background scheduler hard-deletes staged subtrees once the window elapses.
 ;; ---------------------------------------------------------------------------
 
@@ -12143,7 +12144,7 @@
 
 (defn keep-topics-that-moved-out!
   "Take each topic of `topic-ids` that moved out of a deleted document out of that delete
-   (plans/sync-correctness ticket 10). The other peer shows a deleted document for 12 hours,
+   (plans/sync-correctness ticket 10). The other peer shows a deleted document until the undo window ends,
    so the user can move a topic out of it there. The mark of the delete stays on the topic,
    and with it the purge deletes the topic at its new place.
    The cards go out of the snapshot of the undo entry. With them in it, a later undo of the
@@ -12310,12 +12311,12 @@
 
 (def ^:private expired-deletes-sql
   "The deletes of documents that the user can no longer undo. The purge owes them."
-  "SELECT id FROM undo_log
-   WHERE action_type = 'delete-document' AND occurred_at < now() - interval '12 hours'")
+  (str "SELECT id FROM undo_log
+   WHERE action_type = 'delete-document' AND occurred_at < " undo-window/start-sql))
 
 (defn- keep-topics-that-moved-in!
   "Before the purge deletes a document, take out each topic that moved into it after the
-   user deleted it. The other peer still shows such a document for 12 hours, so a sync can
+   user deleted it. The other peer still shows such a document until the undo window ends, so a sync can
    bring the move. The user who deleted the document never saw the topic in it, and the
    cascade would take it (plans/sync-correctness ticket 05).
    No peer knows the earlier place of the topic. So it goes to the top level, with
@@ -12379,14 +12380,14 @@
         (keep-topics-that-moved-out! tx user-id topic-ids)))))
 
 (defn purge-staged-documents!
-  "Hard-delete topic subtrees whose staging entry has aged past the 12h window,
+  "Hard-delete topic subtrees whose staging entry has aged past the undo window,
    then drop those entries. CASCADE clears the binary + remaining rows.
    A topic that moved in after the delete stays (`keep-topics-that-moved-in!`), and so does one
    that moved out (`keep-topics-that-moved-out!`).
    usage_bytes is untouched (already freed at stage time). Returns topics deleted.
 
    §4.7 7.1 — this is where video large objects are unlinked, NOT at staging
-   time: staging is reversible for 12 h, and `restore-staged-document!` must be
+   time: staging is reversible for a time, and `restore-staged-document!` must be
    able to hand back a playable video. The OIDs are read before the DELETE (the
    topic_videos rows cascade away with the topics) and unlinked after it, in the
    same transaction. A purged repository node's git clone is removed once that
@@ -12429,40 +12430,40 @@
     n))
 
 (defn purge-staged-curricula!
-  "Hard-delete curricula whose staged Undo entries are older than 12 hours.
+  "Hard-delete curricula whose staged Undo entries are older than the undo window.
    Delete the root before its entry because the entry owns the staged marker."
   []
   (jdbc/with-transaction [tx ds]
     (let [deleted (jdbc/execute! tx
-                    ["DELETE FROM curricula
+                    [(str "DELETE FROM curricula
                       WHERE staged_delete_id IN
                         (SELECT id FROM undo_log
                           WHERE action_type = 'delete-curriculum'
-                            AND occurred_at < now() - interval '12 hours')"])
+                            AND occurred_at < " undo-window/start-sql ")")])
           n (or (some-> deleted first ::jdbc/update-count) 0)]
       (jdbc/execute! tx
-        ["DELETE FROM undo_log
+        [(str "DELETE FROM undo_log
           WHERE action_type = 'delete-curriculum'
-            AND occurred_at < now() - interval '12 hours'"])
+            AND occurred_at < " undo-window/start-sql)])
       n)))
 
 (defn purge-staged-assistant-chats!
-  "Hard-delete chats whose staged undo entries are older than 12 hours, then
+  "Hard-delete chats whose staged undo entries are older than the undo window, then
    those entries. The chat goes first because the entry owns its marker. The
    cascade removes messages, runs, checkpoints and evidence."
   []
   (jdbc/with-transaction [tx ds]
     (let [deleted (jdbc/execute! tx
-                    ["DELETE FROM assistant_chats
+                    [(str "DELETE FROM assistant_chats
                       WHERE staged_delete_id IN
                         (SELECT id FROM undo_log
                           WHERE action_type = 'delete-assistant-chat'
-                            AND occurred_at < now() - interval '12 hours')"])
+                            AND occurred_at < " undo-window/start-sql ")")])
           n (or (some-> deleted first ::jdbc/update-count) 0)]
       (jdbc/execute! tx
-        ["DELETE FROM undo_log
+        [(str "DELETE FROM undo_log
           WHERE action_type = 'delete-assistant-chat'
-            AND occurred_at < now() - interval '12 hours'"])
+            AND occurred_at < " undo-window/start-sql)])
       n)))
 
 (defn purge-orphan-video-objects!

@@ -97,7 +97,7 @@
 (def privacy-updated
   "The date the privacy text last changed. Edit it whenever `privacy-sections`
    changes, so a reader can tell a revision from a redeploy."
-  "4 November 2026")
+  "24 December 2026")
 
 (def privacy-sections
   "The privacy policy, in the order a reader meets it.
@@ -142,7 +142,7 @@
 
    {:heading "How long FreeMemo keeps it"
     :body [{:p "FreeMemo keeps your material for as long as your account exists. It has no automatic expiry, because a reading queue that deleted itself would be useless."}
-           {:p "When you delete a document, FreeMemo holds it for 12 hours so that you can undo the deletion. Then FreeMemo removes it from the live service."}
+           {:p "When you delete a document, FreeMemo holds it for 24 hours so that you can undo the deletion. Then FreeMemo removes it from the live service."}
            {:p "When you ask to close your account, FreeMemo deletes everything you own from the live service."}
            {:p "FreeMemo backs up its database every night. A backup keeps a copy of deleted data for up to 6 months, and then the copy is gone. Nobody reads a backup except to restore the service after a failure."}]}
 
