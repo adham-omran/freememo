@@ -793,6 +793,8 @@
           download! (fn [& rows]
                       (apply/with-apply-tx d
                         #(apply/apply-rows! % {:peer :desktop :user-id u :blob-file (constantly nil)} rows)))]
+      ;; The older text goes to the card history, and that row needs a new id.
+      (desktop-id-block! d)
       (download! {"t" "topics" "k" {"id" t}
                   "r" {"id" t "user_id" u "title" "T" "usn" 77 "mtime" "2026-01-01T00:00:00Z"}}
         {"t" "flashcards" "k" {"id" c} "r" card})
