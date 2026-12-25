@@ -29,6 +29,10 @@ Format contract (see freememo.changelog):
   You can undo the delete for 24 hours. If you keep the card, the next sync
   adds it to Anki again. The first sync after this update can ask about all
   the cards that you deleted in Anki before it.
+- Bug fix: **the viewer could show an old copy of a PDF.** The browser keeps a
+  copy of each PDF. It could show that copy after the file changed and kept its
+  number of pages. On your own server, a new database could also show a PDF of
+  the old one. Each PDF now loads one time again after this update.
 
 ### Technical
 
@@ -40,6 +44,9 @@ Format contract (see freememo.changelog):
 - The outcome `:delete-local` of the Anki reconcile had no code that carried it
   out. The server table `anki_missing_notes` now keeps these cards until the
   user answers (`anki-reconcile-server/settle-missing-notes!`).
+- The key of the browser copy of a PDF has the version of the stored file
+  (`db/topic-file-version`), and not the page count. `pdf-cache/cache-put`
+  deletes the other versions of the topic.
 
 ## v20261223-3e62d39f
 

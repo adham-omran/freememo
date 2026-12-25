@@ -49,7 +49,7 @@
   (e/client
     (let [user-id dctx/user-id pdf-root-id dctx/pdf-root-id
           target-page dctx/target-page is-live? dctx/is-live? pdf-has-file? dctx/pdf-has-file?
-          pdf-page-count dctx/pdf-page-count top-bottom? dctx/top-bottom?
+          top-bottom? dctx/top-bottom?
           top-split-pct dctx/top-split-pct left-pct dctx/left-pct
           !current-page dctx/!current-page !total dctx/!total
           ;; The page the viewer opens at. `dctx/initial-page` is resolved ONCE
@@ -81,7 +81,6 @@
           ;; neither.
           (binding [dctx/has-file? pdf-has-file?
                     dctx/initial-page resume-page
-                    dctx/reload-nonce pdf-page-count
                     dctx/on-total! (fn [n] (reset! !total n))]
             (PdfPane)))))))
 

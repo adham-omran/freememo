@@ -62,7 +62,7 @@
 (e/declare target-page)
 (e/declare page-number)
 (e/declare pdf-page-count)
-(e/declare reload-nonce)       ; PdfViewerComponent's key, ← pdf-page-count
+(e/declare pdf-version)        ; of the stored file (db/topic-file-version). PdfViewerComponent's key
 (e/declare document-id)        ; ← pdf-root-id
 
 ;; ── Content ────────────────────────────────────────────────────────────────

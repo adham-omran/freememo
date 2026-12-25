@@ -30,16 +30,17 @@
   "Renders a PDF viewer for the given document ID and exposes current page number.
    Props: {:document-id <int>, :initial-page <int>, :on-navigate! <fn>,
            :on-total! <fn>, :target-page <int>,
-           :is-live? <bool>, :has-file? <bool>, :reload-nonce <any>}
+           :is-live? <bool>, :has-file? <bool>, :pdf-version <str>}
    The viewer chrome (page-nav, zoom, layout-toggle) lives in PdfToolbar, not
    here; this component renders only the scrollable PDF surface. `on-total!` is
    called with the page count whenever it's known/changes, so PdfToolbar can
    render \"of N\". For a Live Document with no blob yet (is-live? ∧ ¬has-file?)
    the viewer stays un-initialized (PDF.js never fetches a 404); the add-photos
    empty-state is rendered upstream by DocumentBody, which preempts this pane.
-   `reload-nonce` (the page count) is folded into the pdf url as ?v=<nonce>, so
-   when it changes (e.g. a Live Document append) a new PDF.js viewer loads the
-   fresh blob — see the versioned-key reconciliation below.
+   `pdf-version` (db/topic-file-version) is folded into the pdf url as
+   ?v=<version>, so when the stored file changes (e.g. a Live Document append) a
+   new PDF.js viewer loads the fresh blob — see the versioned-key reconciliation
+   below.
    Each load opens at the document's stored fit (settings/get-pdf-fit), read
    again for every versioned key, so a Live Document append keeps a fit chosen
    since the document opened.
@@ -53,14 +54,14 @@
     (let [user-id dctx/user-id document-id dctx/document-id initial-page dctx/initial-page
           on-navigate! dctx/on-navigate! on-total! dctx/on-total!
           target-page dctx/target-page is-live? dctx/is-live?
-          has-file? dctx/has-file? reload-nonce dctx/reload-nonce
+          has-file? dctx/has-file? pdf-version dctx/pdf-version
           seed-page (e/snapshot (or initial-page 1))
           !page (atom seed-page)
           !total (atom 0)
           !container (atom nil)
           !viewer-div (atom nil)
           ;; Per-mount stable refs: !timer-id for unmount clearTimeout;
-          ;; !requested-doc-id holds the versioned doc key (id + reload-nonce)
+          ;; !requested-doc-id holds the versioned doc key (id + pdf-version)
           ;; already loaded, so init runs exactly once per (doc, version).
           !timer-id (atom nil)
           !requested-doc-id (atom nil)
@@ -122,15 +123,17 @@
               (dom/props {:class "pdfViewer"})
               (reset! !viewer-div dom/node)
 
-              ;; The pdf url carries ?v=<reload-nonce> so a byte change (a
-              ;; Live Document append bumps the page count) yields a NEW versioned
-              ;; key: a distinct IndexedDB cache key, which forces a fresh fetch.
+              ;; The pdf url carries ?v=<pdf-version>, the version of the stored
+              ;; file. So another file, or new bytes of the same one, yields a NEW
+              ;; versioned key: a distinct IndexedDB cache key, which forces a fresh
+              ;; fetch. A topic id alone does not name a file: another database
+              ;; behind the same address has the same ids.
               ;; !requested-doc-id holds the versioned key, so init runs exactly
-              ;; once per (doc, version). A reload-nonce change re-evaluates
+              ;; once per (doc, version). A pdf-version change re-evaluates
               ;; this let. document-id /
-              ;; reload-nonce / initial-page appear only here or inside the
+              ;; pdf-version / initial-page appear only here or inside the
               ;; on-ready closure (Electric treats fn bodies as opaque).
-              (let [version  (or reload-nonce 0)
+              (let [version  (or pdf-version 0)
                     pdf-url  (str "/api/pdf/" document-id "?v=" version)
                     desired-key (str document-id "?v=" version)
                     ;; The stored fit, paired with the key it was read for.

@@ -6848,9 +6848,21 @@
                          :from [:topic_files]
                          :where [:and [:= :topic_id topic-id] [:= :role role]]})))))
 
+(defn topic-file-version
+  "The version of the main file of `topic-id`: \"<mtime in microseconds>-<size>\", or nil with no file.
+
+   Post: two stored files have two versions, also when they are in two databases with equal topic
+   ids. `freememo_sync_stamp` moves `mtime` with each write. A row from before that trigger has the
+   mtime 0, so the size is there too. The PDF viewer keys its browser copy on this."
+  [topic-id]
+  (:v (jdbc/execute-one! ds
+        ["SELECT concat((extract(epoch FROM mtime) * 1000000)::bigint, '-', coalesce(file_size, 0)) AS v
+            FROM topic_files WHERE topic_id = ? AND role = 'main'" topic-id]
+        {:builder-fn rs/as-unqualified-maps})))
+
 (defn count-pages
   "Number of kind='page' child topics under `parent-id` (excludes staged
-   deletes). Drives the live-doc viewer's reload trigger."
+   deletes)."
   [parent-id]
   (or (:c (jdbc/execute-one! ds
             (sql/format {:select [[[:count :*] :c]]

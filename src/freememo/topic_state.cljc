@@ -100,10 +100,11 @@
             :code-has-source? (and (= kind "code") (some? (:topics/repo_path topic))
                                 (db/topic-code-exists? topic-id))
             ;; Live Document: drives the viewer's add-photos affordance,
-            ;; empty-state, and (via page count) post-append reload.
+            ;; empty-state, and (via the version of its file) post-append reload.
             :is-live? (boolean (:topics/is_live pdf-root-topic))
             :pdf-has-file? (boolean (and pdf-root-id (db/topic-file-exists? pdf-root-id)))
             :pdf-page-count (when pdf-root-id (db/count-pages pdf-root-id))
+            :pdf-version (when pdf-root-id (db/topic-file-version pdf-root-id))
             :root-topic-id root-id
             :title (:topics/title topic)
             :root-title (or (:topics/title root) (:topics/title topic))
@@ -470,7 +471,7 @@
        :is-code? (boolean (:is-code? overview))
        :code-has-source? (boolean (:code-has-source? overview))
        :is-live? (:is-live? overview) :pdf-has-file? (:pdf-has-file? overview)
-       :pdf-page-count pdf-page-count :root-topic-id root-topic-id
+       :pdf-page-count pdf-page-count :pdf-version (:pdf-version overview) :root-topic-id root-topic-id
        :source-line (:source-line overview)
        :extract-status (:status overview) :static-content static-content
        :static-content-topic-id static-content-topic-id

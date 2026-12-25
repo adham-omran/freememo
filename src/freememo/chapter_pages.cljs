@@ -2,8 +2,8 @@
   "Each preview owns only its loading task and its individual canvas renders.")
 
 (defn- matching-bytes? [^js doc digest]
-  ;; The Viewer cache key is a page count. A replacement can have the same
-  ;; count, so prove the identity of the borrowed bytes before showing them.
+  ;; The Viewer can still have an earlier version of the file, so prove the
+  ;; identity of the borrowed bytes before showing them.
   ;; Without Web Crypto, use the uncached HTTP path instead.
   (-> (js/Promise.resolve)
     (.then #(.getData doc))

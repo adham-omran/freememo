@@ -33,8 +33,7 @@
   (e/client
     (let [pdf-root-id dctx/pdf-root-id initial-page dctx/initial-page
           target-page dctx/target-page is-live? dctx/is-live? has-file? dctx/has-file?
-          reload-nonce dctx/reload-nonce on-page-change! dctx/on-page-change!
-          on-total! dctx/on-total!
+          on-page-change! dctx/on-page-change! on-total! dctx/on-total!
           !current-page   (atom (or initial-page 1))
           current-page    (e/watch !current-page)]
 

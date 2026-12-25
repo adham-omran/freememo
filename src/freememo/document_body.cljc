@@ -24,7 +24,7 @@
               dctx/scan-dpi (:scan-dpi m) dctx/scanning-pages (:scanning-pages m) dctx/ocr-errors (:ocr-errors m)
               dctx/phone? (:phone? m) dctx/!current-page (:!current-page m) dctx/toggle-layout! (:toggle-layout! m)
               dctx/bib-topic-id (:bib-topic-id m) dctx/initial-page (:initial-page m) dctx/target-page (:target-page m)
-              dctx/pdf-has-file? (:pdf-has-file? m) dctx/pdf-page-count (:pdf-page-count m) dctx/top-pct (:top-pct m)
+              dctx/pdf-has-file? (:pdf-has-file? m) dctx/pdf-page-count (:pdf-page-count m) dctx/pdf-version (:pdf-version m) dctx/top-pct (:top-pct m)
               dctx/card-table-open? (:card-table-open? m) dctx/cards-in-hierarchy? (:cards-in-hierarchy? m)
               dctx/top-bottom? (:top-bottom? m) dctx/top-split-pct (:top-split-pct m) dctx/left-pct (:left-pct m)
               dctx/transcript-pct (:transcript-pct m) dctx/!transcript-pct (:!transcript-pct m)

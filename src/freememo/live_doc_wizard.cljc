@@ -347,8 +347,8 @@
                                   (.then (fn [^js d]
                                            (reset! !busy false)
                                            (if (.-success d)
-                                             ;; Server bumped page count → reload-nonce versions the pdf
-                                             ;; url; the viewer swaps the fresh blob in place. Empty-state
+                                             ;; The stored file has a new version, and the pdf url carries
+                                             ;; it; the viewer loads the fresh blob. Empty-state
                                              ;; gate flips once the doc has a file, restoring normal layout.
                                              (do (revoke-all!) (reset! !staged [])
                                                  (reset! !active-id nil) (reset! !open? false))
