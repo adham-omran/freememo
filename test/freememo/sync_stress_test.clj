@@ -70,8 +70,9 @@
 ;; ── 2.2 ────────────────────────────────────────────────────────────
 
 (def ^:private writer-ds
-  "One connection per transaction, so 50 writers really hold 50 transactions
-   open at once. The app pool holds 10."
+  "One connection for each writer, so 50 writers really hold 50 transactions
+   open at once. The app pool holds 10. A new connection for each transaction
+   kept 25,000 of the 28,000 local ports waiting, and one run had a reset."
   (delay (jdbc/get-datasource {:dbtype "postgresql" :host (or (System/getenv "DB_HOST") "localhost")
                                :port (parse-long (or (System/getenv "DB_PORT") "5432"))
                                :dbname (or (System/getenv "DB_NAME") "cardmaker")
@@ -83,20 +84,21 @@
    held open for a random time, one in twenty for most of a second."
   [user-id ^java.util.concurrent.atomic.AtomicBoolean stop counts]
   (future
-    (let [rnd (java.util.Random.)]
-      (while (not (.get stop))
-        (jdbc/with-transaction [tx @writer-ds]
-          (let [roll (.nextInt rnd 100)
-                pick #(:id (jdbc/execute-one! tx ["SELECT id FROM topics WHERE user_id = ? ORDER BY random() LIMIT 1"
-                                                  user-id] opts))]
-            (cond
-              (< roll 60) (jdbc/execute! tx ["INSERT INTO topics (user_id, title) VALUES (?, ?)" user-id
-                                             (str "w" (.nextInt rnd 1000000))])
-              (< roll 90) (when-let [id (pick)]
-                            (jdbc/execute! tx ["UPDATE topics SET title = ? WHERE id = ?" (str "r" (.nextInt rnd 1000000)) id]))
-              :else (when-let [id (pick)] (jdbc/execute! tx ["DELETE FROM topics WHERE id = ?" id])))
-            (Thread/sleep (long (if (zero? (.nextInt rnd 20)) (+ 300 (.nextInt rnd 600)) (.nextInt rnd 30))))))
-        (swap! counts inc)))))
+    (with-open [connection (jdbc/get-connection @writer-ds)]
+      (let [rnd (java.util.Random.)]
+        (while (not (.get stop))
+          (jdbc/with-transaction [tx connection]
+            (let [roll (.nextInt rnd 100)
+                  pick #(:id (jdbc/execute-one! tx ["SELECT id FROM topics WHERE user_id = ? ORDER BY random() LIMIT 1"
+                                                    user-id] opts))]
+              (cond
+                (< roll 60) (jdbc/execute! tx ["INSERT INTO topics (user_id, title) VALUES (?, ?)" user-id
+                                               (str "w" (.nextInt rnd 1000000))])
+                (< roll 90) (when-let [id (pick)]
+                              (jdbc/execute! tx ["UPDATE topics SET title = ? WHERE id = ?" (str "r" (.nextInt rnd 1000000)) id]))
+                :else (when-let [id (pick)] (jdbc/execute! tx ["DELETE FROM topics WHERE id = ?" id])))
+              (Thread/sleep (long (if (zero? (.nextInt rnd 20)) (+ 300 (.nextInt rnd 600)) (.nextInt rnd 30))))))
+          (swap! counts inc))))))
 
 (deftest fifty-interleaved-writers-over-a-thousand-syncs-lose-no-row
   (when (enabled?)
