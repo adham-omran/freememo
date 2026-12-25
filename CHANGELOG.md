@@ -9,7 +9,7 @@ Format contract (see freememo.changelog):
   `### Technical` never leaves the repo — put developer-facing notes there.
 -->
 
-## v20261224-3ce6e6d0
+## v20261225-52f2e22d
 
 ### For users
 
@@ -33,6 +33,31 @@ Format contract (see freememo.changelog):
   copy of each PDF. It could show that copy after the file changed and kept its
   number of pages. On your own server, a new database could also show a PDF of
   the old one. Each PDF now loads one time again after this update.
+- Bug fix: **a card that you deleted in FreeMemo stayed in Anki.** The next Anki
+  sync now deletes its note too. If you changed the note in Anki, it stays.
+  - **The first sync after this update also deletes the notes of all the cards
+    that you deleted before it.** FreeMemo cannot bring these notes back. To
+    keep them, make a backup in Anki before you sync.
+- Bug fix: **an edit in the desktop app could make a second note in Anki.** This
+  happened when the desktop app did not have your last Anki sync yet. The card
+  now keeps its note.
+- Bug fix: **a card with a conflict showed as synced too early.** This happened
+  when you kept the text of FreeMemo. The card now shows as unsynced until its
+  text is in Anki.
+- Bug fix: **a page scan that you canceled could still cost credits.** This
+  happened when you canceled it in its first seconds. The scan now stops before
+  it asks the AI model.
+- Bug fix: **a topic that you moved out of a document in the desktop app was
+  lost** when you then deleted the document on the web, with no sync between.
+  The topic now stays.
+- Bug fix: **a web page that you imported two times at the same moment made two
+  documents.** It now makes one.
+
+### Known issues
+
+- **A topic can still go with a deleted document** when you moved it out on the
+  web, and then deleted the document in the desktop app, with no sync between.
+  Sync after you move a topic, and before you delete its old document.
 
 ### Technical
 
@@ -47,6 +72,14 @@ Format contract (see freememo.changelog):
 - The key of the browser copy of a PDF has the version of the stored file
   (`db/topic-file-version`), and not the page count. `pdf-cache/cache-put`
   deletes the other versions of the topic.
+- The scan of the Anki notes gave the note of a deleted card no kind, so its
+  digest never equalled the one of the delete, and the plan made a conflict. The
+  model of the note now gives the kind.
+- The columns of an Anki run are one group in a sync upload. When both sides
+  changed the row, the group of the later run wins.
+- The mark of a delete, and its undo, keep the `mtime` of each topic and card.
+- `setup-schema` holds an advisory lock of PostgreSQL, so two servers that start
+  together set up the database one after the other.
 
 ## v20261223-3e62d39f
 
