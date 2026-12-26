@@ -9,6 +9,25 @@ Format contract (see freememo.changelog):
   `### Technical` never leaves the repo — put developer-facing notes there.
 -->
 
+## v20261226-0ca3fbb3
+
+### For users
+
+- Bug fix: **the Quiz stopped after the AI graded your answer.** The page said
+  that FreeMemo lost its connection to the server, and you had to reload it. The
+  Quiz now shows the grade and goes on to the next card. Your reviews were
+  saved, so you do not need to do them again.
+- **If a grade fails, the Quiz now says why.** Your answer stays in the box, and
+  you can press Submit again.
+
+### Technical
+
+- `quiz-card-turn/AnswerForm` had a local with the name of the function
+  `grade-error`, so the call went to nil and ended the Electric process. The
+  defect came on 2026-11-02 with e5970e1e. `called_local_test` reads each source
+  file and fails for this shape.
+- `sync_stress_test` keeps one connection for each writer.
+
 ## v20261225-52f2e22d
 
 ### For users
