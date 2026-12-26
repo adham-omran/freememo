@@ -191,7 +191,8 @@
    at once (no server round-trip per keystroke); Submit grades on the server."
   [user-id card-id ord !draft draft !grading? grading? !feedback started-at]
   (e/client
-    (let [!grade-error (atom nil) grade-error (e/watch !grade-error)]
+    ;; Not `grade-error`: that local would hide the function, and the call below would stop the page.
+    (let [!failure (atom nil) failure (e/watch !failure)]
     (dom/div
       (e/for [[t edit] (e/amb
                          (forms/Input! :card/answer draft :as :textarea
@@ -210,7 +211,7 @@
             (if (str/blank? answer)
               (t) ; defence in depth — the button is disabled for this
               (do (reset! !grading? true)
-                (reset! !grade-error nil)
+                (reset! !failure nil)
                 ;; Client scope: pass the number, never the mark inside the
                 ;; server-sited closure (docs/electric-patterns.md, unserializable capture).
                 (let [ms (timing/elapsed-ms started-at)
@@ -218,10 +219,10 @@
                             (e/Offload #(grade-card-answer!* user-id card-id ord answer ms)))]
                   (case res ; wait on the value — `do` would race the token
                     (do (reset! !grading? false)
-                      (reset! !grade-error (grade-error res))
+                      (reset! !failure (grade-error res))
                       (reset! !feedback (graded-feedback res answer))
                       (t)))))))))
-      (inline-error/InlineError grade-error)))))
+      (inline-error/InlineError failure)))))
 
 (e/defn RatingBar
   "Self arm: the four ratings. The rating IS the grade, so pressing one records the
